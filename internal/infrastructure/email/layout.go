@@ -5,7 +5,9 @@ import (
 	"fmt"
 	"html/template"
 	"os"
+	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/akarso/shopanda/internal/domain/mail"
 )
@@ -23,6 +25,9 @@ type layoutData struct {
 type LayoutRenderer struct {
 	layout *template.Template
 }
+
+// Compile-time check: LayoutRenderer satisfies mail.Layout (PR-1210).
+var _ mail.Layout = (*LayoutRenderer)(nil)
 
 // NewLayoutRenderer parses _layout.html from dir.
 // If the layout file does not exist, Wrap returns the body unchanged.
@@ -54,7 +59,7 @@ func (lr *LayoutRenderer) Wrap(body string, ed mail.EmailData) (string, error) {
 	ld := layoutData{
 		StoreName:    ed.StoreName,
 		StoreURL:     ed.StoreURL,
-		LogoURL:      ed.LogoURL,
+		LogoURL:      emailLogoURL(ed.LogoURL),
 		StoreAddress: ed.StoreAddress,
 		Body:         template.HTML(body),
 	}
@@ -64,4 +69,17 @@ func (lr *LayoutRenderer) Wrap(body string, ed mail.EmailData) (string, error) {
 		return "", fmt.Errorf("email: render layout: %w", err)
 	}
 	return buf.String(), nil
+}
+
+// emailLogoURL drops an SVG logo (PR-1962b): most mail clients (Gmail,
+// Outlook) do not show SVG, and the layout then shows the store name.
+func emailLogoURL(u string) string {
+	p := u
+	if i := strings.IndexAny(p, "?#"); i >= 0 {
+		p = p[:i]
+	}
+	if strings.EqualFold(path.Ext(p), ".svg") {
+		return ""
+	}
+	return u
 }

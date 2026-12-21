@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -19,6 +20,7 @@ import (
 
 	adminapp "github.com/akarso/shopanda/internal/application/admin"
 	"github.com/akarso/shopanda/internal/domain/catalog"
+	"github.com/akarso/shopanda/internal/domain/download"
 	"github.com/akarso/shopanda/internal/domain/identity"
 	"github.com/akarso/shopanda/internal/domain/inventory"
 	"github.com/akarso/shopanda/internal/domain/pricing"
@@ -91,6 +93,26 @@ func adminFakeTxDBConn() *sql.DB {
 		adminFakeTxDB = db
 	})
 	return adminFakeTxDB
+}
+
+// zeroConfigurableBindingCounts satisfies the type-change binding guard.
+// n is how many binding rows the guard sees.
+type zeroConfigurableBindingCounts struct{ n int }
+
+func (c zeroConfigurableBindingCounts) CountByProductID(context.Context, string) (int, error) {
+	return c.n, nil
+}
+func (zeroConfigurableBindingCounts) ListByProductID(context.Context, string) ([]catalog.ConfigurableVariantBinding, error) {
+	return []catalog.ConfigurableVariantBinding{}, nil
+}
+func (zeroConfigurableBindingCounts) Replace(context.Context, string, []catalog.ConfigurableVariantBinding) error {
+	return nil
+}
+func (zeroConfigurableBindingCounts) FindByProductIDAndCombinationKey(context.Context, string, string) (string, error) {
+	return "", nil
+}
+func (c zeroConfigurableBindingCounts) WithTx(*sql.Tx) catalog.ConfigurableVariantBindingRepository {
+	return c
 }
 
 // --- mock for admin tests ---
@@ -628,6 +650,124 @@ func TestProductAdminHandler_List_InvalidTypeFilter(t *testing.T) {
 	}
 }
 
+func TestProductAdminHandler_List_WeightMissingFilter(t *testing.T) {
+	for _, tc := range []struct {
+		query string
+		want  bool
+	}{
+		{"", false},
+		{"?weight_missing=true", true},
+		{"?weight_missing=1", true},
+		{"?weight_missing=false", false},
+		{"?weight_missing=0", false},
+		{"?weight_missing=", false},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			called := false
+			repo := &mockAdminProductRepo{
+				listFn: func(_ context.Context, filter catalog.ListFilter) ([]catalog.Product, error) {
+					called = true
+					if filter.WeightMissing != tc.want {
+						t.Errorf("WeightMissing = %v, want %v", filter.WeightMissing, tc.want)
+					}
+					return nil, nil
+				},
+			}
+			h := admin.NewProductAdminHandler(repo, testAdminBus())
+			rec := httptest.NewRecorder()
+			newAdminRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/admin/products"+tc.query, nil))
+			if rec.Code != http.StatusOK || !called {
+				t.Fatalf("status = %d, called = %v; body: %s", rec.Code, called, rec.Body.String())
+			}
+		})
+	}
+}
+
+func TestProductAdminHandler_List_WeightMissingInvalid(t *testing.T) {
+	repo := &mockAdminProductRepo{
+		listFn: func(_ context.Context, _ catalog.ListFilter) ([]catalog.Product, error) {
+			t.Fatal("List must not be called for an invalid weight_missing value")
+			return nil, nil
+		},
+	}
+	h := admin.NewProductAdminHandler(repo, testAdminBus())
+	rec := httptest.NewRecorder()
+	newAdminRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/admin/products?weight_missing=maybe", nil))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body: %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "weight_missing") {
+		t.Fatalf("body = %s, want weight_missing in the message", rec.Body.String())
+	}
+}
+
+func TestProductAdminHandler_List_WeightMissingAuditDetails(t *testing.T) {
+	sink := &auditSink{}
+	repo := &mockAdminProductRepo{
+		listFn: func(_ context.Context, _ catalog.ListFilter) ([]catalog.Product, error) {
+			return []catalog.Product{}, nil
+		},
+	}
+	h := admin.NewProductAdminHandlerWithAuditor(repo, testAdminBus(), adminapp.NewAuditor(sink), logger.NewWithWriter(io.Discard, "info"))
+	rec := httptest.NewRecorder()
+	req := testhelper.AdminRequest(httptest.NewRequest("GET", "/api/v1/admin/products?weight_missing=true", nil), "admin-1")
+	newAdminRouterWithAudit(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body: %s", rec.Code, rec.Body.String())
+	}
+	if got := sink.Last(t).context["detail_weight_missing"]; got != true {
+		t.Errorf("detail_weight_missing = %v, want true", got)
+	}
+}
+
+func TestProductAdminHandler_List_Search(t *testing.T) {
+	var got catalog.ListFilter
+	repo := &mockAdminProductRepo{
+		listFn: func(_ context.Context, filter catalog.ListFilter) ([]catalog.Product, error) {
+			got = filter
+			return nil, nil
+		},
+	}
+	sink := &auditSink{}
+	h := admin.NewProductAdminHandlerWithAuditor(repo, testAdminBus(), adminapp.NewAuditor(sink), logger.NewWithWriter(io.Discard, "info"))
+	rec := httptest.NewRecorder()
+	req := testhelper.AdminRequest(httptest.NewRequest("GET", "/api/v1/admin/products?q=+Boot+&limit=50", nil), "admin-1")
+	newAdminRouterWithAudit(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d; body: %s", rec.Code, rec.Body.String())
+	}
+	if got.Search != "Boot" || got.Limit != 50 {
+		t.Errorf("filter = %+v, want Search Boot, Limit 50", got)
+	}
+	if d := sink.Last(t).context["detail_search"]; d != "Boot" {
+		t.Errorf("detail_search = %v, want Boot", d)
+	}
+}
+
+func TestProductAdminHandler_List_SearchTooLong(t *testing.T) {
+	repo := &mockAdminProductRepo{
+		listFn: func(_ context.Context, _ catalog.ListFilter) ([]catalog.Product, error) {
+			t.Fatal("List must not be called for a search over 100 characters")
+			return nil, nil
+		},
+	}
+	h := admin.NewProductAdminHandler(repo, testAdminBus())
+	rec := httptest.NewRecorder()
+	q := strings.Repeat("ż", 101)
+	newAdminRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/admin/products?q="+url.QueryEscape(q), nil))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body: %s", rec.Code, rec.Body.String())
+	}
+
+	ok := strings.Repeat("ż", 100)
+	repo.listFn = func(_ context.Context, f catalog.ListFilter) ([]catalog.Product, error) { return nil, nil }
+	rec = httptest.NewRecorder()
+	newAdminRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/api/v1/admin/products?q="+url.QueryEscape(ok), nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("100 characters: status = %d, want 200", rec.Code)
+	}
+}
+
 func TestProductAdminHandler_List_EmptyTypeQueryIgnored(t *testing.T) {
 	repo := &mockAdminProductRepo{
 		listFn: func(_ context.Context, filter catalog.ListFilter) ([]catalog.Product, error) {
@@ -967,6 +1107,7 @@ func TestProductAdminHandler_Update_TypeChangeOffBundleOmitsStockMode(t *testing
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", jsonBody(t, map[string]interface{}{"type": "simple"}))
@@ -986,8 +1127,7 @@ type adminOwnStock struct {
 func (m adminOwnStock) GetStock(_ context.Context, variantID string) (inventory.StockEntry, error) {
 	return inventory.StockEntry{VariantID: variantID, Quantity: m.qty[variantID]}, nil
 }
-func (adminOwnStock) SetStock(context.Context, *inventory.StockEntry) error   { return nil }
-func (adminOwnStock) SetStocks(context.Context, []inventory.StockEntry) error { return nil }
+func (adminOwnStock) SetStock(context.Context, *inventory.StockEntry) error { return nil }
 func (adminOwnStock) ListStock(context.Context, int, int) ([]inventory.StockEntry, error) {
 	return nil, nil
 }
@@ -1021,6 +1161,7 @@ func TestProductAdminHandler_Update_DynamicRejectsOwnStock(t *testing.T) {
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn()).
 		WithVariantPrices(adminOwnPriceVariants{variants: []catalog.Variant{{ID: "v1", ProductID: "p1"}}}, adminOwnPrices{}).
 		WithVariantStock(stock)
@@ -1062,8 +1203,7 @@ type txVisibleStock struct {
 func (txVisibleStock) GetStock(context.Context, string) (inventory.StockEntry, error) {
 	return inventory.StockEntry{Quantity: 0}, nil
 }
-func (txVisibleStock) SetStock(context.Context, *inventory.StockEntry) error   { return nil }
-func (txVisibleStock) SetStocks(context.Context, []inventory.StockEntry) error { return nil }
+func (txVisibleStock) SetStock(context.Context, *inventory.StockEntry) error { return nil }
 func (txVisibleStock) ListStock(context.Context, int, int) ([]inventory.StockEntry, error) {
 	return nil, nil
 }
@@ -1092,9 +1232,6 @@ func (b *txVisibleStockBound) GetStockForUpdate(context.Context, string) (invent
 	return inventory.StockEntry{Quantity: b.src.inTx}, nil
 }
 func (txVisibleStockBound) SetStock(context.Context, *inventory.StockEntry) error { return nil }
-func (txVisibleStockBound) SetStocks(context.Context, []inventory.StockEntry) error {
-	return nil
-}
 func (txVisibleStockBound) ListStock(context.Context, int, int) ([]inventory.StockEntry, error) {
 	return nil, nil
 }
@@ -1127,6 +1264,7 @@ func TestProductAdminHandler_Update_DynamicOwnStockReadsTxQuantity(t *testing.T)
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn()).
 		WithVariantPrices(adminOwnPriceVariants{variants: []catalog.Variant{{ID: "v1", ProductID: "p1"}}}, adminOwnPrices{}).
 		WithVariantStock(stock)
@@ -1266,6 +1404,7 @@ func TestProductAdminHandler_Update_TypeChangeUsesLockedPricingMode(t *testing.T
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn()).
 		WithVariantPrices(adminOwnPriceVariants{}, adminOwnPrices{})
 	rec := httptest.NewRecorder()
@@ -1300,6 +1439,7 @@ func TestProductAdminHandler_Update_TypeChangeOffBundleOmitsMode(t *testing.T) {
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", jsonBody(t, map[string]interface{}{"type": "simple"}))
@@ -1390,6 +1530,7 @@ func TestProductAdminHandler_Update_DynamicRejectsOwnPrices(t *testing.T) {
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn()).
 		WithVariantPrices(adminOwnPriceVariants{variants: []catalog.Variant{{ID: "v1", ProductID: "p1"}}}, prices)
 
@@ -1902,6 +2043,8 @@ func TestProductAdminHandler_Update_Type(t *testing.T) {
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithGrantSettings(&grantSettingsCleaner{missing: true}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "downloadable"})
@@ -1934,6 +2077,7 @@ func TestProductAdminHandler_Update_TypeChangeBundleWithComponentsRejected(t *te
 		WithBundleComponents(&mockBundleComponentGuard{bundleCount: 2}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "simple"})
@@ -1966,6 +2110,7 @@ func TestProductAdminHandler_Update_TypeChangeUsedAsComponentRejected(t *testing
 		WithBundleComponents(&mockBundleComponentGuard{componentCount: 1}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "grouped"})
@@ -2001,6 +2146,7 @@ func TestProductAdminHandler_Update_TypeChangeUsesLockedGroupedType(t *testing.T
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{groupCount: 2}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "simple"})
@@ -2036,6 +2182,7 @@ func TestProductAdminHandler_Update_TypeChangeIllicitGroupedRowsRejected(t *test
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{groupCount: 1}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "virtual"})
@@ -2071,6 +2218,7 @@ func TestProductAdminHandler_Update_TypeChangeIllicitBundleRowsRejected(t *testi
 		WithBundleComponents(&mockBundleComponentGuard{bundleCount: 2}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "virtual"})
@@ -2106,6 +2254,7 @@ func TestProductAdminHandler_Update_TypeChangeUsesLockedType(t *testing.T) {
 		WithBundleComponents(&mockBundleComponentGuard{bundleCount: 2}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "grouped"})
@@ -2139,6 +2288,7 @@ func TestProductAdminHandler_Update_TypeChangeBundleWithZeroComponentsAllowed(t 
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "simple"})
@@ -2172,6 +2322,7 @@ func TestProductAdminHandler_Update_TypeChangeLeafToLeafWhileUsedAsComponentAllo
 		WithBundleComponents(&mockBundleComponentGuard{componentCount: 1}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "virtual"})
@@ -2285,6 +2436,7 @@ func TestProductAdminHandler_Update_ActiveDownloadableWithoutFileRejected(t *tes
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{fileCount: 0}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"status": "active"})
@@ -2377,6 +2529,7 @@ func TestProductAdminHandler_Update_TypeToDownloadableOnActiveSimpleRejected(t *
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{fileCount: 0}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "downloadable"})
@@ -2410,6 +2563,7 @@ func TestProductAdminHandler_Update_NameOnlyLegacyActiveDownloadableWithoutFileA
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{fileCount: 0}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"name": "Legacy Ebook Renamed"})
@@ -2448,6 +2602,7 @@ func TestProductAdminHandler_Update_NameOnlyUsesLockedStatusNotStaleActive(t *te
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{fileCount: 0}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"name": "Legacy Ebook Renamed"})
@@ -2481,6 +2636,7 @@ func TestProductAdminHandler_Update_ActiveDownloadableWithoutFileToDraftAllowed(
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{fileCount: 0}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"status": "draft"})
@@ -2513,6 +2669,7 @@ func TestProductAdminHandler_Update_LeaveDownloadableWithFilesRejected(t *testin
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{fileCount: 2}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "simple"})
@@ -2525,6 +2682,187 @@ func TestProductAdminHandler_Update_LeaveDownloadableWithFilesRejected(t *testin
 	}
 	if !strings.Contains(rec.Body.String(), "downloadable files") {
 		t.Fatalf("body = %s, want downloadable files message", rec.Body.String())
+	}
+}
+
+type grantSettingsCleaner struct {
+	removed []string
+	missing bool
+}
+
+func (c *grantSettingsCleaner) FindByProductID(context.Context, string) (*download.GrantSettings, error) {
+	return nil, nil
+}
+func (c *grantSettingsCleaner) Upsert(context.Context, *download.GrantSettings) error { return nil }
+func (c *grantSettingsCleaner) ListDownloadable(context.Context) ([]download.GrantSettingsRow, error) {
+	return nil, nil
+}
+func (c *grantSettingsCleaner) Remove(_ context.Context, productID string) error {
+	if c.missing {
+		return apperror.NotFound("downloadable grant settings not found")
+	}
+	c.removed = append(c.removed, productID)
+	return nil
+}
+func (c *grantSettingsCleaner) WithTx(*sql.Tx) download.SettingsRepository { return c }
+
+func TestProductAdminHandler_Update_LeaveDownloadableClearsGrantSettings(t *testing.T) {
+	var updated *catalog.Product
+	repo := &mockAdminProductRepo{
+		findByIDFn: func(_ context.Context, id string) (*catalog.Product, error) {
+			return &catalog.Product{
+				ID: id, Name: "Ebook", Slug: "ebook", Status: catalog.StatusDraft, Type: catalog.TypeDownloadable,
+				VisibilityModes: catalog.DefaultVisibilityAxes(),
+			}, nil
+		},
+		updateFn: func(_ context.Context, p *catalog.Product) error {
+			updated = p
+			return nil
+		},
+	}
+	settings := &grantSettingsCleaner{}
+	h := admin.NewProductAdminHandler(repo, testAdminBus()).
+		WithBundleComponents(&mockBundleComponentGuard{}).
+		WithGroupedMembers(&mockGroupedMemberGuard{}).
+		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithGrantSettings(settings).
+		WithTxStarter(adminFakeTxDBConn())
+
+	body := jsonBody(t, map[string]interface{}{"type": "simple"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", body)
+	newAdminRouter(h).ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+	if updated == nil || updated.Type != catalog.TypeSimple {
+		t.Fatalf("type = %#v, want simple", updated)
+	}
+	if len(settings.removed) != 1 || settings.removed[0] != "p1" {
+		t.Fatalf("removed = %#v, want p1", settings.removed)
+	}
+}
+
+func TestProductAdminHandler_Update_DownloadableNameKeepsGrantSettings(t *testing.T) {
+	repo := &mockAdminProductRepo{
+		findByIDFn: func(_ context.Context, id string) (*catalog.Product, error) {
+			return &catalog.Product{
+				ID: id, Name: "Ebook", Slug: "ebook", Status: catalog.StatusDraft, Type: catalog.TypeDownloadable,
+				VisibilityModes: catalog.DefaultVisibilityAxes(),
+			}, nil
+		},
+		updateFn: func(_ context.Context, p *catalog.Product) error { return nil },
+	}
+	settings := &grantSettingsCleaner{}
+	h := admin.NewProductAdminHandler(repo, testAdminBus()).
+		WithBundleComponents(&mockBundleComponentGuard{}).
+		WithGroupedMembers(&mockGroupedMemberGuard{}).
+		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithGrantSettings(settings).
+		WithTxStarter(adminFakeTxDBConn())
+	body := jsonBody(t, map[string]interface{}{"name": "Ebook renamed"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", body)
+	newAdminRouter(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if len(settings.removed) != 0 {
+		t.Fatalf("removed = %#v, want the override kept", settings.removed)
+	}
+}
+
+func TestProductAdminHandler_Update_EnterDownloadableClearsOrphanGrantSettings(t *testing.T) {
+	var updated *catalog.Product
+	repo := &mockAdminProductRepo{
+		findByIDFn: func(_ context.Context, id string) (*catalog.Product, error) {
+			return &catalog.Product{
+				ID: id, Name: "Card", Slug: "card", Status: catalog.StatusDraft, Type: catalog.TypeSimple,
+				VisibilityModes: catalog.DefaultVisibilityAxes(),
+			}, nil
+		},
+		updateFn: func(_ context.Context, p *catalog.Product) error {
+			updated = p
+			return nil
+		},
+	}
+	settings := &grantSettingsCleaner{}
+	h := admin.NewProductAdminHandler(repo, testAdminBus()).
+		WithBundleComponents(&mockBundleComponentGuard{}).
+		WithGroupedMembers(&mockGroupedMemberGuard{}).
+		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithGrantSettings(settings).
+		WithTxStarter(adminFakeTxDBConn())
+
+	body := jsonBody(t, map[string]interface{}{"type": "downloadable"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", body)
+	newAdminRouter(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if updated == nil || updated.Type != catalog.TypeDownloadable {
+		t.Fatalf("type = %#v", updated)
+	}
+	if len(settings.removed) != 1 || settings.removed[0] != "p1" {
+		t.Fatalf("removed = %#v, want the orphan override cleared", settings.removed)
+	}
+}
+
+func TestProductAdminHandler_Update_LeaveDownloadableWithoutSettingsRow(t *testing.T) {
+	repo := &mockAdminProductRepo{
+		findByIDFn: func(_ context.Context, id string) (*catalog.Product, error) {
+			return &catalog.Product{
+				ID: id, Name: "Ebook", Slug: "ebook", Status: catalog.StatusDraft, Type: catalog.TypeDownloadable,
+				VisibilityModes: catalog.DefaultVisibilityAxes(),
+			}, nil
+		},
+		updateFn: func(_ context.Context, p *catalog.Product) error { return nil },
+	}
+	h := admin.NewProductAdminHandler(repo, testAdminBus()).
+		WithBundleComponents(&mockBundleComponentGuard{}).
+		WithGroupedMembers(&mockGroupedMemberGuard{}).
+		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithGrantSettings(&grantSettingsCleaner{missing: true}).
+		WithTxStarter(adminFakeTxDBConn())
+
+	body := jsonBody(t, map[string]interface{}{"type": "virtual"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", body)
+	newAdminRouter(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestProductAdminHandler_Update_LeaveDownloadableWithoutGrantRepoFailsClosed(t *testing.T) {
+	repo := &mockAdminProductRepo{
+		findByIDFn: func(_ context.Context, id string) (*catalog.Product, error) {
+			return &catalog.Product{
+				ID: id, Name: "Ebook", Slug: "ebook", Status: catalog.StatusDraft, Type: catalog.TypeDownloadable,
+				VisibilityModes: catalog.DefaultVisibilityAxes(),
+			}, nil
+		},
+		updateFn: func(_ context.Context, _ *catalog.Product) error { return nil },
+	}
+	h := admin.NewProductAdminHandler(repo, testAdminBus()).
+		WithBundleComponents(&mockBundleComponentGuard{}).
+		WithGroupedMembers(&mockGroupedMemberGuard{}).
+		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithTxStarter(adminFakeTxDBConn())
+
+	body := jsonBody(t, map[string]interface{}{"type": "simple"})
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("PUT", "/api/v1/admin/products/p1", body)
+	newAdminRouter(h).ServeHTTP(rec, req)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500; body: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -2545,6 +2883,7 @@ func TestProductAdminHandler_Update_TypeChangeGroupedWithMembersRejected(t *test
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{groupCount: 2}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "simple"})
@@ -2577,6 +2916,7 @@ func TestProductAdminHandler_Update_TypeChangeUsedAsMemberRejected(t *testing.T)
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{memberCount: 1}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "bundle"})
@@ -2610,6 +2950,7 @@ func TestProductAdminHandler_Update_TypeChangeGroupedWithZeroMembersAllowed(t *t
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "simple"})
@@ -2643,6 +2984,8 @@ func TestProductAdminHandler_Update_TypeChangeLeafToLeafWhileUsedAsMemberAllowed
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{memberCount: 1}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
+		WithGrantSettings(&grantSettingsCleaner{missing: true}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "downloadable"})
@@ -2702,7 +3045,8 @@ func TestProductAdminHandler_Update_EmptyTypeRejected(t *testing.T) {
 	h := admin.NewProductAdminHandler(repo, testAdminBus()).
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
-		WithDownloadableFiles(&mockDownloadableFileGuard{})
+		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{})
 
 	body := jsonBody(t, map[string]interface{}{"type": "  "})
 	rec := httptest.NewRecorder()
@@ -2731,6 +3075,7 @@ func TestProductAdminHandler_Update_RequestInvalidType(t *testing.T) {
 		WithBundleComponents(&mockBundleComponentGuard{}).
 		WithGroupedMembers(&mockGroupedMemberGuard{}).
 		WithDownloadableFiles(&mockDownloadableFileGuard{}).
+		WithConfigurableOptions(&stubAdminConfigurableOptions{}).WithConfigurableVariantBindings(zeroConfigurableBindingCounts{}).
 		WithTxStarter(adminFakeTxDBConn())
 
 	body := jsonBody(t, map[string]interface{}{"type": "kit"})

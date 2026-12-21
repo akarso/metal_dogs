@@ -76,9 +76,11 @@ func (q *stockImportFakeQueue) Enqueue(_ context.Context, job domainjobs.Job) er
 	return nil
 }
 func (q *stockImportFakeQueue) Dequeue(context.Context) (*domainjobs.Job, error) { return nil, nil }
-func (q *stockImportFakeQueue) Complete(context.Context, string, int) error           { return nil }
-func (q *stockImportFakeQueue) Fail(context.Context, string, int, error) error { return nil }
-func (q *stockImportFakeQueue) Requeue(context.Context, string, int, ...jobs.RequeueOption) error { return nil }
+func (q *stockImportFakeQueue) Complete(context.Context, string, int) error      { return nil }
+func (q *stockImportFakeQueue) Fail(context.Context, string, int, error) error   { return nil }
+func (q *stockImportFakeQueue) Requeue(context.Context, string, int, ...domainjobs.RequeueOption) error {
+	return nil
+}
 
 func newTestReindexService(t *testing.T, queue *stockImportFakeQueue) *searchApp.ReindexService {
 	t.Helper()
@@ -220,13 +222,16 @@ func (m *mockStockRepo) SetStock(_ context.Context, entry *inventory.StockEntry)
 	return nil
 }
 
-func (m *mockStockRepo) SetStocks(ctx context.Context, entries []inventory.StockEntry) error {
+// SetStocksNetOfHolds records each entry like SetStock (no holds in the mock).
+func (m *mockStockRepo) SetStocksNetOfHolds(ctx context.Context, entries []inventory.StockEntry) ([]inventory.HeldStockSet, error) {
+	out := make([]inventory.HeldStockSet, 0, len(entries))
 	for i := range entries {
 		if err := m.SetStock(ctx, &entries[i]); err != nil {
-			return err
+			return nil, err
 		}
+		out = append(out, inventory.HeldStockSet{VariantID: entries[i].VariantID, Entered: entries[i].Quantity, Quantity: entries[i].Quantity})
 	}
-	return nil
+	return out, nil
 }
 
 func (m *mockStockRepo) ListStock(_ context.Context, offset, limit int) ([]inventory.StockEntry, error) {

@@ -3,6 +3,7 @@ package admin_test
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"regexp"
 	"strings"
 	"testing"
@@ -37,8 +38,14 @@ func TestAdminHandler_IndexHTML(t *testing.T) {
 	if !strings.Contains(body, "admin-layout") {
 		t.Fatalf("expected admin-layout in body")
 	}
+	if !strings.Contains(body, `id="admin-toasts"`) || !strings.Contains(body, `id="admin-confirm"`) || !strings.Contains(body, `aria-live="polite"`) {
+		t.Fatal("index.html must host the toast region and the confirm dialog")
+	}
 	if !strings.Contains(body, "admin-context-store") || !strings.Contains(body, "admin-context-language") || !strings.Contains(body, "admin-context-currency") {
-		t.Fatalf("expected global context switcher controls in index html")
+		t.Fatalf("expected context switcher controls in index html")
+	}
+	if !strings.Contains(body, `id="admin-nav-toggle"`) || !strings.Contains(body, `id="admin-sidebar"`) || !strings.Contains(body, "/admin/icons.svg#shopping-bag") {
+		t.Fatalf("expected nav toggle, sidebar id, and a nav icon")
 	}
 	if !strings.Contains(body, "Sales") || !strings.Contains(body, "Catalog") {
 		t.Fatalf("expected grouped domain navigation labels in index html")
@@ -54,6 +61,122 @@ func TestAdminHandler_IndexHTML(t *testing.T) {
 	}
 	if !strings.Contains(body, "/admin/marketing/abandoned-cart") || !strings.Contains(body, "Abandoned Cart") {
 		t.Fatalf("expected abandoned cart nav link in index html")
+	}
+	if !strings.Contains(body, "/admin/content/email-templates") || !strings.Contains(body, "Email Templates") {
+		t.Fatalf("expected email templates nav link in index html")
+	}
+	if strings.Contains(body, "cdn.jsdelivr") {
+		t.Fatalf("expected no jsDelivr reference in index html")
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if strings.Contains(line, "<link") && strings.Contains(line, "https:") {
+			t.Fatalf("expected no remote stylesheet, got %s", strings.TrimSpace(line))
+		}
+	}
+	if !strings.Contains(body, "/admin/vendor/pico.min.css") {
+		t.Fatalf("expected vendored Pico stylesheet in index html")
+	}
+	if !strings.Contains(body, "/admin/icons.svg#layout-dashboard") {
+		t.Fatalf("expected icon sprite smoke usage in index html")
+	}
+	statusPos := strings.Index(body, `src="/admin/admin_status.js"`)
+	feedbackPos := strings.Index(body, `src="/admin/admin_feedback.js"`)
+	adminPos := strings.Index(body, `src="/admin/admin.js"`)
+	listPos := strings.Index(body, `src="/admin/assignment_admin_ui.js"`)
+	if statusPos < 0 || adminPos < 0 || listPos < 0 || statusPos > listPos || statusPos > adminPos {
+		t.Fatal("index.html must load admin_status.js before the list UI scripts and admin.js")
+	}
+	if feedbackPos < 0 || feedbackPos > adminPos {
+		t.Fatal("index.html must load admin_feedback.js before admin.js")
+	}
+	if moneyPos := strings.Index(body, `src="/admin/admin_money.js"`); moneyPos < 0 || moneyPos > adminPos {
+		t.Fatal("index.html must load admin_money.js before admin.js (PR-2204)")
+	}
+}
+
+func TestAdminHandler_VendoredAssets(t *testing.T) {
+	h := newAdminHandler(t)
+
+	cssReq := httptest.NewRequest(http.MethodGet, "/admin/vendor/pico.min.css", nil)
+	cssRec := httptest.NewRecorder()
+	h.ServeHTTP(cssRec, cssReq)
+	if cssRec.Code != http.StatusOK {
+		t.Fatalf("pico css: expected 200, got %d", cssRec.Code)
+	}
+	if !strings.Contains(cssRec.Header().Get("Content-Type"), "css") {
+		t.Fatalf("pico css: expected css content-type, got %s", cssRec.Header().Get("Content-Type"))
+	}
+	picoBody := cssRec.Body.String()
+	if strings.Contains(picoBody, "<!DOCTYPE html") || !strings.Contains(picoBody, "--pico-primary") {
+		t.Fatalf("pico css: expected the stylesheet, not the SPA fallback")
+	}
+
+	iconReq := httptest.NewRequest(http.MethodGet, "/admin/icons.svg", nil)
+	iconRec := httptest.NewRecorder()
+	h.ServeHTTP(iconRec, iconReq)
+	if iconRec.Code != http.StatusOK {
+		t.Fatalf("icons: expected 200, got %d", iconRec.Code)
+	}
+	if !strings.Contains(iconRec.Header().Get("Content-Type"), "svg") {
+		t.Fatalf("icons: expected svg content-type, got %s", iconRec.Header().Get("Content-Type"))
+	}
+	sprite := iconRec.Body.String()
+	if !strings.Contains(sprite, `id="layout-dashboard"`) {
+		t.Fatalf("icons: expected layout-dashboard symbol")
+	}
+	indexReq := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	indexRec := httptest.NewRecorder()
+	h.ServeHTTP(indexRec, indexReq)
+	iconRefs := regexp.MustCompile(`/admin/icons\.svg#([A-Za-z0-9-]+)`).FindAllStringSubmatch(indexRec.Body.String(), -1)
+	if len(iconRefs) == 0 {
+		t.Fatal("expected icon sprite references in index html")
+	}
+	for _, ref := range iconRefs {
+		if !strings.Contains(sprite, `id="`+ref[1]+`"`) {
+			t.Fatalf("index references icons.svg#%s with no symbol", ref[1])
+		}
+	}
+
+	jsReq := httptest.NewRequest(http.MethodGet, "/admin/admin.js", nil)
+	jsRec := httptest.NewRecorder()
+	h.ServeHTTP(jsRec, jsReq)
+	jsBody := jsRec.Body.String()
+	for _, needle := range []string{
+		"function bindNavDrawer",
+		"function setNavOpen",
+		"function setDrawerBlocked",
+		"function drawerFocusable",
+		"closeAndReturn",
+		`setAttribute("aria-expanded"`,
+		`setAttribute("inert"`,
+		"content.style.overflow",
+		"--admin-header-offset",
+		"function statusBadge",
+		"function statusTone",
+		"function emptyStateCell",
+	} {
+		if !strings.Contains(jsBody, needle) {
+			t.Fatalf("admin.js missing drawer behavior %q", needle)
+		}
+	}
+
+	for _, path := range []string{"/admin/vendor/LICENSE.txt", "/admin/icons-LICENSE.txt"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s: expected 200, got %d", path, rec.Code)
+		}
+		if strings.Contains(rec.Body.String(), "<!DOCTYPE html") {
+			t.Fatalf("%s: license fell through to the SPA", path)
+		}
+	}
+
+	missing := httptest.NewRequest(http.MethodGet, "/admin/vendor/missing.css", nil)
+	missingRec := httptest.NewRecorder()
+	h.ServeHTTP(missingRec, missing)
+	if missingRec.Code != http.StatusOK || !strings.Contains(missingRec.Header().Get("Content-Type"), "text/html") {
+		t.Fatalf("missing vendor file: expected SPA html fallback, got %d %s", missingRec.Code, missingRec.Header().Get("Content-Type"))
 	}
 }
 
@@ -75,6 +198,36 @@ func TestAdminHandler_StaticCSS(t *testing.T) {
 	if !strings.Contains(body, "admin-sidebar") {
 		t.Fatalf("expected admin-sidebar in CSS")
 	}
+	for _, needle := range []string{".admin-table {", ".admin-toolbar {", ".admin-pagination {", ".empty-state {", ".badge-warning {", ".badge-success {", ".badge-danger {"} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("admin.css missing list style %q", needle)
+		}
+	}
+	for _, needle := range []string{
+		".admin-form-actions,",
+		".admin-form-actions button,",
+		".admin-button-danger:focus-visible",
+		`label:has(textarea), label:has(input[type="checkbox"])`,
+		".admin-form-section > .product-media-field",
+		"#product-form label:has(:required)::before",
+		"--pico-form-element-selected-background-color:",
+		"--pico-contrast-hover-background: var(--surface-wash)",
+	} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("admin.css missing form style %q", needle)
+		}
+	}
+	if strings.Contains(body, ".admin-content button,") {
+		t.Fatal("button width must stay on .admin-form-actions, not every content button")
+	}
+	if strings.Contains(body, ".admin-content form :disabled") || strings.Contains(body, ".admin-content form label:has(:required)") {
+		t.Fatal("disabled dimming and required asterisks must stay on the forms this PR lays out")
+	}
+	for _, needle := range []string{".stat-card-primary p", ".admin-section-title", ".admin-alert-danger", ".admin-toast", "dialog.admin-confirm > article", "dialog.admin-confirm::backdrop", ".admin-skeleton span"} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("admin.css missing dashboard style %q", needle)
+		}
+	}
 	if !strings.Contains(body, "admin-context-switcher") {
 		t.Fatalf("expected context switcher styles in CSS")
 	}
@@ -84,8 +237,163 @@ func TestAdminHandler_StaticCSS(t *testing.T) {
 	if !strings.Contains(body, "admin-tree-list") || !strings.Contains(body, "product-category-picker") {
 		t.Fatalf("expected category tree picker styles in CSS")
 	}
+	if !strings.Contains(body, `max-width: 640px`) || !strings.Contains(body, `[data-nav="open"]`) || !strings.Contains(body, "--accent-soft") || !strings.Contains(body, "order: 1") || !strings.Contains(body, "order: 2") {
+		t.Fatalf("expected the mobile drawer, two-row header, and active nav token")
+	}
 	if !strings.Contains(body, "nav-group") {
 		t.Fatalf("expected grouped nav styles in CSS")
+	}
+	if !strings.Contains(body, "--surface:") || !strings.Contains(body, "--pico-primary-background: var(--accent)") {
+		t.Fatalf("expected admin tokens mapped onto Pico variables")
+	}
+	if !strings.Contains(body, "--shadow-popover:") || !strings.Contains(body, "--danger-soft: #f8e1e1") || !strings.Contains(body, "--overlay:") || !strings.Contains(body, "--surface-wash: #ededee") {
+		t.Fatalf("expected recorded shadow, soft, and overlay tokens")
+	}
+	root := body[:strings.Index(body, `:root:not([data-theme="dark"])`)]
+	if !strings.Contains(root, "--admin-sidebar-width:") || !strings.Contains(root, "--admin-header-height:") {
+		t.Fatalf("expected shell geometry on plain :root, before the light-only selector")
+	}
+}
+
+func TestAdminDashboard_Feedback(t *testing.T) {
+	js, err := os.ReadFile("dist/admin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(js)
+	for _, needle := range []string{
+		"stat-card-primary",
+		"stat-card-attention",
+		"adminSkeletonRows",
+		"showAdminToast",
+		"function confirmAdmin",
+		"adminAlertHTML",
+		"ShopandaAdminFeedback.confirmAdmin",
+	} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("admin.js missing %q", needle)
+		}
+	}
+	if strings.Contains(body, "window.confirm") || strings.Contains(body, "stat-card-secondary") || strings.Contains(body, "dialog.open") {
+		t.Fatal("admin.js must use the feedback dialog, not window.confirm or a forced dialog close")
+	}
+	if !strings.Contains(body, `if (choice !== "confirm" && choice !== "cancel")`) {
+		t.Fatal("downloadable replace must ignore an empty confirm choice")
+	}
+	feedback, err := os.ReadFile("dist/admin_feedback.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	feedbackJS := string(feedback)
+	if !strings.Contains(feedbackJS, "browserWindow.confirm") || !strings.Contains(feedbackJS, "dialog.returnValue = \"\"") || strings.Contains(feedbackJS, "dialog.open") {
+		t.Fatal("admin_feedback.js must reset returnValue, fall back through window.confirm, and not force-close an open dialog")
+	}
+}
+
+func TestAdminA11y_Scheme(t *testing.T) {
+	h := newAdminHandler(t)
+	req := httptest.NewRequest(http.MethodGet, "/admin", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	body := rec.Body.String()
+	for _, needle := range []string{
+		`class="admin-skip" href="#admin-content"`,
+		`id="admin-theme-toggle"`,
+		`id="admin-theme-value"`,
+		`Color scheme`,
+		`aria-label="Admin"`,
+		`id="admin-content" class="admin-content" tabindex="-1"`,
+		`aria-labelledby="admin-confirm-message"`,
+		`name="theme-color"`,
+		`localStorage.getItem("shopanda-admin-theme")`,
+	} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("index.html missing %q", needle)
+		}
+	}
+	if strings.Contains(body, `id="admin-theme-toggle" aria-pressed`) || strings.Contains(body, `aria-label="Switch to`) {
+		t.Fatal("scheme control must not mix an action name with aria-pressed")
+	}
+	if !strings.Contains(body, `id="admin-theme-value">System<`) {
+		t.Fatal("scheme label must start as System, not a false Light")
+	}
+	bootPos := strings.Index(body, `window.ShopandaAdminThemeBoot`)
+	picoPos := strings.Index(body, `/admin/vendor/pico.min.css`)
+	togglePos := strings.Index(body, `id="admin-theme-toggle"`)
+	themePos := strings.Index(body, `src="/admin/admin_theme.js"`)
+	if bootPos < 0 || picoPos < 0 || bootPos > picoPos {
+		t.Fatal("inline scheme boot must run before stylesheets")
+	}
+	headerEnd := strings.Index(body, "</header>")
+	bodyPos := strings.Index(body, `class="admin-body"`)
+	if strings.Count(body, "window.ShopandaAdminThemeBoot =") != 1 {
+		t.Fatal("ShopandaAdminThemeBoot must be assigned once in index.html")
+	}
+	if togglePos < 0 || headerEnd < togglePos || themePos < headerEnd || bodyPos < themePos {
+		t.Fatal("admin_theme.js must run just after the header, before the sidebar and main")
+	}
+	themeReq := httptest.NewRequest(http.MethodGet, "/admin/admin_theme.js", nil)
+	themeRec := httptest.NewRecorder()
+	h.ServeHTTP(themeRec, themeReq)
+	if themeRec.Code != http.StatusOK {
+		t.Fatalf("admin_theme.js: expected 200, got %d", themeRec.Code)
+	}
+	themeBody := themeRec.Body.String()
+	if strings.Contains(themeBody, "<!DOCTYPE html") || !strings.Contains(themeBody, "ShopandaAdminTheme") || !strings.Contains(themeBody, "bootAdminTheme") || !strings.Contains(themeBody, "activateSkipLink") || !strings.Contains(themeBody, "bindAdminSkipLink()") || !strings.Contains(themeBody, "ShopandaAdminThemeBoot(stored, !!systemDark)") {
+		t.Fatal("admin_theme.js was not served, or it does not call ShopandaAdminThemeBoot")
+	}
+	css, err := os.ReadFile("dist/admin.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet := string(css)
+	for _, needle := range []string{
+		`:root[data-theme="dark"]`,
+		"--surface: #101418",
+		"--link: #7eb6d6",
+		"--focus-ring: #7eb6d6",
+		"color-scheme: dark",
+		".admin-skip:focus",
+		".admin-content a:focus-visible",
+		".admin-nav-scrim:focus-visible",
+		".admin-theme-toggle {\n    position: relative;",
+		"rgb(92, 111, 130)",
+		"overscroll-behavior: contain",
+	} {
+		if !strings.Contains(sheet, needle) {
+			t.Fatalf("admin.css missing %q", needle)
+		}
+	}
+	js, err := os.ReadFile("dist/admin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(js), "ShopandaAdminTheme.bindAdminThemeToggle") || !strings.Contains(string(js), "ShopandaAdminTheme.bindAdminSkipLink") {
+		t.Fatal("admin.js must bind the scheme control and the skip link")
+	}
+}
+
+func TestAdminForms_ActionBars(t *testing.T) {
+	js, err := os.ReadFile("dist/admin.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(js)
+	for _, needle := range []string{
+		`class="admin-form-actions"><button type="submit">' + (productID ? 'Save Product'`,
+		`class="admin-form-actions"><button type="submit">Save Store Information</button>`,
+		`class="admin-button-danger">Cancel shipment`,
+	} {
+		if !strings.Contains(body, needle) {
+			t.Fatalf("admin.js missing form action markup %q", needle)
+		}
+	}
+	tax, err := os.ReadFile("dist/tax_rates_admin_ui.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(tax), `class="admin-form-actions"><button type="submit">Save rate</button>`) {
+		t.Fatal("tax rate save is not in .admin-form-actions")
 	}
 }
 
@@ -107,8 +415,10 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 	if !strings.Contains(normalizedBody, "default credentials") {
 		t.Fatalf("expected login credential guidance in JS")
 	}
-	if !strings.Contains(normalizedBody, "{currency}") || !strings.Contains(normalizedBody, "{amount}") {
-		t.Fatalf("expected currency display format hint in JS")
+	// PR-2202: the unused display format setting is gone; prices follow the
+	// store's language and country.
+	if strings.Contains(normalizedBody, "currency.display_format") || !strings.Contains(normalizedBody, "formatted for the store language and country") {
+		t.Fatalf("expected currency format hint without display_format in JS")
 	}
 	if strings.Contains(normalizedBody, "admin@example.com") {
 		t.Fatalf("expected no hardcoded seeded admin email in JS")
@@ -151,7 +461,6 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 		"aria-label=\"Assign category",
 		"clampPagedOffset",
 		"<th scope=\"col\">SKU</th><th scope=\"col\">Name</th><th scope=\"col\">Weight</th><th scope=\"col\">' + priceHeader + '</th><th scope=\"col\">Action</th>",
-		"<th scope=\"col\">ID</th><th scope=\"col\">Customer</th><th scope=\"col\">Total</th><th scope=\"col\">Status</th><th scope=\"col\">Payment</th><th scope=\"col\">Date</th><th scope=\"col\">Action</th>",
 		"aria-label=\"Save variant",
 	}
 	for _, expected := range expectedProductAssignmentWiring {
@@ -162,22 +471,28 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 	if !strings.Contains(normalizedBody, "renderCategoriesPage") || !strings.Contains(normalizedBody, "/admin/catalog/categories") || !strings.Contains(normalizedBody, "/admin/categories") {
 		t.Fatalf("expected categories admin surface wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "renderCategoryForm") || !strings.Contains(normalizedBody, "/admin/categories/new") || !strings.Contains(normalizedBody, "Delete Category") || !strings.Contains(normalizedBody, "Move up") || !strings.Contains(normalizedBody, "Move down") || !strings.Contains(normalizedBody, "aria-label=\"Move category") || !strings.Contains(normalizedBody, "aria-label=\"Delete category") {
+	if !strings.Contains(normalizedBody, "renderCategoryForm") || !strings.Contains(normalizedBody, "/admin/categories/new") || !strings.Contains(normalizedBody, "Delete Category") || !strings.Contains(normalizedBody, "Move up") || !strings.Contains(normalizedBody, "Move down") || !strings.Contains(normalizedBody, "'category ' + categoryName") || !strings.Contains(normalizedBody, "'Delete category ' + categoryName") {
 		t.Fatalf("expected category CRUD routing in JS")
+	}
+	// PR-1977b: categories are dragged into a tree; Move in/out are the keyboard alternative.
+	for _, expected := range []string{"bindCategoryTreeMoves", "saveCategoryTreeMove", "ShopandaTreeDrag.flattenTree", `data-tree-id="' + esc(String(node.id`} {
+		if !strings.Contains(normalizedBody, expected) {
+			t.Fatalf("expected category drag wiring %q in JS", expected)
+		}
 	}
 	if !strings.Contains(normalizedBody, "renderProductsGrid") || !strings.Contains(normalizedBody, "renderVariants") || !strings.Contains(normalizedBody, "renderOrdersGrid") {
 		t.Fatalf("expected product, variant, and orders admin surface wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "/admin/categories/") || !strings.Contains(normalizedBody, "/admin/products?offset=") || !strings.Contains(normalizedBody, "Assign Product") || !strings.Contains(normalizedBody, "Product removed from category.") || !strings.Contains(normalizedBody, "Previous Product Page") || !strings.Contains(normalizedBody, "Next Product Page") || !strings.Contains(normalizedBody, "Previous Assigned Page") || !strings.Contains(normalizedBody, "Next Assigned Page") || !strings.Contains(normalizedBody, "Assigned products page") || !strings.Contains(normalizedBody, "loadAllAssignedProducts") || !strings.Contains(normalizedBody, "Filter products") {
+	if !strings.Contains(normalizedBody, "/admin/categories/") || !strings.Contains(normalizedBody, "ShopandaProductGridPicker") || !strings.Contains(normalizedBody, "Assign selected") || !strings.Contains(normalizedBody, "Remove selected") || !strings.Contains(normalizedBody, "not_in_category_id: categoryID") {
 		t.Fatalf("expected category product assignment wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "Your account does not have categories access.") || !strings.Contains(normalizedBody, "Failed to load categories.") || !strings.Contains(normalizedBody, "Failed to load category form.") || !strings.Contains(normalizedBody, "Category meta must be a JSON object.") || !strings.Contains(normalizedBody, "Category order saved.") || !strings.Contains(normalizedBody, "Failed to save category order.") || !strings.Contains(normalizedBody, "Failed to load assigned products.") || !strings.Contains(normalizedBody, "Failed to assign product.") || !strings.Contains(normalizedBody, "Failed to remove product.") || !strings.Contains(normalizedBody, "Your account does not have products access, so product assignment is unavailable.") || !strings.Contains(normalizedBody, "Failed to load assigned categories.") || !strings.Contains(normalizedBody, "Failed to assign category.") || !strings.Contains(normalizedBody, "Failed to remove category.") || !strings.Contains(normalizedBody, "Your account does not have categories access, so category assignment is unavailable.") {
+	if !strings.Contains(normalizedBody, "Your account does not have categories access.") || !strings.Contains(normalizedBody, "Failed to load categories.") || !strings.Contains(normalizedBody, "Failed to load category form.") || !strings.Contains(normalizedBody, "Category meta must be a JSON object.") || !strings.Contains(normalizedBody, "Category order saved.") || !strings.Contains(normalizedBody, "Failed to save category order.") || !strings.Contains(normalizedBody, "Failed to load assigned categories.") || !strings.Contains(normalizedBody, "Failed to assign category.") || !strings.Contains(normalizedBody, "Failed to remove category.") || !strings.Contains(normalizedBody, "Your account does not have categories access, so category assignment is unavailable.") {
 		t.Fatalf("expected categories admin messages in JS")
 	}
 	if !strings.Contains(normalizedBody, "Your account does not have customer access.") {
 		t.Fatalf("expected customer permission error message in JS")
 	}
-	if !strings.Contains(normalizedBody, "renderPagesGrid") || !strings.Contains(normalizedBody, "/admin/pages?offset=0&limit=50") {
+	if !strings.Contains(normalizedBody, "renderPagesGrid") || !strings.Contains(normalizedBody, "ShopandaPagesGrid.mount") {
 		t.Fatalf("expected pages admin surface wiring in JS")
 	}
 	if !strings.Contains(normalizedBody, "renderNavigationGrid") || !strings.Contains(normalizedBody, "/admin/menus") {
@@ -187,8 +502,16 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 		"renderNavigationEdit",
 		"/admin/content/navigation/",
 		"menu-items-editor",
-		"add-menu-item-btn",
+		// PR-1961 replaced the single "Add item" button with source lists.
+		"menu-source-add",
+		"add-custom-link",
 		"menu-item-remove-btn",
+		// PR-1977: drag tree, keyboard moves, and the category tree checkbox.
+		"bindMenuItemMoves",
+		"window.ShopandaTreeDrag",
+		"data-tree-handle",
+		`name="show_category_tree"`,
+		"Show category tree",
 		"Failed to load menus.",
 		"Failed to load menu form.",
 		"Menu not found.",
@@ -199,7 +522,7 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 			t.Fatalf("expected navigation CRUD wiring %q in JS", expected)
 		}
 	}
-	if !strings.Contains(normalizedBody, "renderBlocksGrid") || !strings.Contains(normalizedBody, "/admin/content-blocks?offset=0&limit=50") {
+	if !strings.Contains(normalizedBody, "renderBlocksGrid") || !strings.Contains(normalizedBody, "ShopandaContentBlocksGrid.mount") {
 		t.Fatalf("expected content blocks admin surface wiring in JS")
 	}
 	expectedContentBlockCrudWiring := []string{
@@ -251,10 +574,10 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 			t.Fatalf("expected block placement wiring %q in JS", expected)
 		}
 	}
-	if !strings.Contains(normalizedBody, "renderCouponsGrid") || !strings.Contains(normalizedBody, "/admin/coupons?offset=0&limit=50") {
+	if !strings.Contains(normalizedBody, "renderCouponsGrid") || !strings.Contains(normalizedBody, "ShopandaCouponsGrid.mount({") {
 		t.Fatalf("expected coupons admin surface wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "renderPromotionsGrid") || !strings.Contains(normalizedBody, "/admin/promotions?offset=0&limit=50") {
+	if !strings.Contains(normalizedBody, "renderPromotionsGrid") || !strings.Contains(normalizedBody, "ShopandaPromotionsGrid.mount({") {
 		t.Fatalf("expected promotions admin surface wiring in JS")
 	}
 	if !strings.Contains(normalizedBody, "renderAttributesGrid") || !strings.Contains(normalizedBody, "/admin/attributes") {
@@ -285,11 +608,11 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 			t.Fatalf("expected attributes CRUD wiring %q in JS", expected)
 		}
 	}
-	if !strings.Contains(normalizedBody, "renderInventoryGrid") || !strings.Contains(normalizedBody, "/admin/inventory?offset=0&limit=50") {
+	if !strings.Contains(normalizedBody, "renderInventoryGrid") || !strings.Contains(normalizedBody, "ShopandaInventoryGrid.mount(") {
 		t.Fatalf("expected inventory admin surface wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "Failed to load inventory.") || !strings.Contains(normalizedBody, "inventory-save-btn") {
-		t.Fatalf("expected inventory admin error/adjust wiring in JS")
+	if !strings.Contains(normalizedBody, "Failed to load inventory.") || strings.Contains(normalizedBody, "inventory-save-btn") {
+		t.Fatalf("expected inventory grid wiring (no per-row Save) in JS")
 	}
 	if !strings.Contains(normalizedBody, "Failed to load promotions.") {
 		t.Fatalf("expected promotions admin error messages in JS")
@@ -378,34 +701,21 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 	if !strings.Contains(normalizedBody, "Your account does not have stores access.") || !strings.Contains(normalizedBody, "Failed to load stores.") {
 		t.Fatalf("expected stores admin error messages in JS")
 	}
-	if !strings.Contains(normalizedBody, "renderStoreDomainsPage") || !strings.Contains(normalizedBody, "/admin/store/domains") {
-		t.Fatalf("expected store domains admin surface wiring in JS")
+	// PR-1971b: Domains, Languages and Currencies were copies of the Stores
+	// list; their URLs redirect to Store → Stores.
+	for _, gone := range []string{"renderStoreDomainsPage", "renderStoreLanguagesPage", "renderStoreCurrenciesPage", "renderStoreSettingsForm"} {
+		if strings.Contains(normalizedBody, gone) {
+			t.Fatalf("admin.js still has %s", gone)
+		}
 	}
-	if !strings.Contains(normalizedBody, "Your account does not have stores access.") || !strings.Contains(normalizedBody, "Failed to load store domains.") {
-		t.Fatalf("expected store domains admin error messages in JS")
-	}
-	if !strings.Contains(normalizedBody, "renderStoreLanguagesPage") || !strings.Contains(normalizedBody, "/admin/store/languages") {
-		t.Fatalf("expected store languages admin surface wiring in JS")
-	}
-	if !strings.Contains(normalizedBody, "Your account does not have stores access.") || !strings.Contains(normalizedBody, "Failed to load store languages.") {
-		t.Fatalf("expected store languages admin error messages in JS")
-	}
-	if !strings.Contains(normalizedBody, "renderStoreCurrenciesPage") || !strings.Contains(normalizedBody, "/admin/store/currencies") {
-		t.Fatalf("expected store currencies admin surface wiring in JS")
-	}
-	if !strings.Contains(normalizedBody, "Your account does not have stores access.") || !strings.Contains(normalizedBody, "Failed to load store currencies.") {
-		t.Fatalf("expected store currencies admin error messages in JS")
-	}
-	if !strings.Contains(normalizedBody, "renderUsersRolesPage") || !strings.Contains(normalizedBody, "/admin/customers?offset=0&limit=50") {
+	if !strings.Contains(normalizedBody, "renderUsersRolesPage") || !strings.Contains(normalizedBody, "usersRolesUI.loadAll(api)") {
 		t.Fatalf("expected users and roles admin surface wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "renderAuditLogPage") || !strings.Contains(normalizedBody, "/admin/audit?offset=0&limit=50") {
+	// PR-1918i: the audit log is a grid module (audit_log_grid_test.js).
+	if !strings.Contains(normalizedBody, "renderAuditLogPage") || !strings.Contains(normalizedBody, "ShopandaAuditLogGrid.mount(") {
 		t.Fatalf("expected audit log admin surface wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "Failed to load audit log.") {
-		t.Fatalf("expected audit log admin messages in JS")
-	}
-	if !strings.Contains(normalizedBody, "Role capabilities reflect the current core RBAC model.") || !strings.Contains(normalizedBody, "Failed to load users and roles.") {
+	if strings.Contains(normalizedBody, "RBAC model") || !strings.Contains(normalizedBody, "Failed to load users and roles.") {
 		t.Fatalf("expected users and roles admin messages in JS")
 	}
 	if !strings.Contains(normalizedBody, "renderIntegrationsPage") || !strings.Contains(normalizedBody, "/admin/config?group=email") || !strings.Contains(normalizedBody, "/admin/config?group=media") || !strings.Contains(normalizedBody, "/admin/config?group=plugins") {
@@ -450,7 +760,7 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 		"/admin/integrations/idempotency",
 		"Inbound Idempotency",
 		"View idempotency records",
-		"Failed to load idempotency records.",
+		"ShopandaIdempotencyGrid.mount(",
 		"Failed to load idempotency record.",
 		"Preview replay response",
 		"idempotency-replay-btn",
@@ -531,6 +841,27 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 			t.Fatalf("expected order invoices wiring %q in JS", expected)
 		}
 	}
+	expectedVouchersWiring := []string{
+		"mountOrderVouchersPanel",
+		"order-vouchers-panel",
+		"downloadVoucherPdf",
+		"refreshVouchersNavVisibility",
+		"vouchers.read",
+		"vouchers.write",
+		"/admin/vouchers/",
+		"/vouchers/pdf",
+		"/vouchers/reissue",
+		"/vouchers/resend-email",
+		"Failed to download voucher PDF.",
+		"Your account does not have voucher access.",
+		"buildHeaders",
+		"note == null",
+	}
+	for _, expected := range expectedVouchersWiring {
+		if !strings.Contains(normalizedBody, expected) {
+			t.Fatalf("expected vouchers wiring %q in JS", expected)
+		}
+	}
 	expectedOrderRefundWiring := []string{
 		"mountOrderRefundPanel",
 		"order-refund-panel",
@@ -558,17 +889,10 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 		"renderBulkPricesGrid",
 		"/admin/catalog/prices",
 		"bulk-price-grid",
-		"bulk-price-save-btn",
-		"bulk-price-scope",
-		"renderBulkPriceScopeBadge",
-		"applyBulkPriceRowData",
-		"loadBulkPriceForRow",
-		"Store override",
-		"Global fallback",
+		"ShopandaBulkPricesGrid.mount(",
+		"container._leaveGuard = function",
 		"Select a currency context in the header switcher to view and edit prices.",
 		"Your account does not have products access.",
-		"Failed to load bulk prices.",
-		"Save price failed",
 	}
 	for _, expected := range expectedBulkPricesWiring {
 		if !strings.Contains(normalizedBody, expected) {
@@ -580,21 +904,14 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 		"/admin/catalog/reviews",
 		"setupProductReviewsPanel",
 		"product-reviews-panel",
-		"moderateReview",
-		"review-approve-btn",
-		"review-reject-btn",
 		"renderReviewStatusBadge",
-		"filterReviewsByProduct",
 		"adminQueryParam",
 		"/admin/reviews",
-		`"/" + action`,
-		"Visible on storefront",
-		"Hidden from storefront",
 		"Moderate product reviews",
 		"Failed to load reviews.",
 		"Failed to load product reviews.",
-		"Review approved.",
-		"Review rejected.",
+		"ShopandaReviewsGrid.mount",
+		"/admin/reviews?product_id=",
 		"products.read",
 		"products.write",
 	}
@@ -732,6 +1049,55 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 			t.Fatalf("expected abandoned cart wiring %q in JS", expected)
 		}
 	}
+	expectedPaymentSettleWiring := []string{
+		"/admin/payments?order_id=",
+		"settle_by_hand",
+		`send("mark-paid"`,
+		`send("mark-failed"`,
+		"order-settle-reference",
+		"Mark payment paid",
+		"Mark payment failed",
+	}
+	for _, expected := range expectedPaymentSettleWiring {
+		if !strings.Contains(normalizedBody, expected) {
+			t.Fatalf("expected payment settle wiring %q in JS", expected)
+		}
+	}
+	if strings.Contains(normalizedBody, `api("/admin/payments?offset=0&limit=200")`) {
+		t.Fatalf("order page still scans the newest 200 payments for the order's payment")
+	}
+	expectedRegionalWiring := []string{
+		"renderRegionalSettingsForm",
+		"/admin/config?group=regional",
+		"settings-regional-form",
+		"locale.time_zone",
+		"locale.weight_unit",
+		"locale.first_day_of_week",
+		"locale.format",
+		"Dates and times are in the time zone of the cart’s store",
+	}
+	for _, expected := range expectedRegionalWiring {
+		if !strings.Contains(normalizedBody, expected) {
+			t.Fatalf("expected regional settings wiring %q in JS", expected)
+		}
+	}
+	if strings.Contains(normalizedBody, "marketing.promotions.time_zone") || strings.Contains(normalizedBody, "promotion-time-zone-form") {
+		t.Fatalf("promotions page still edits the Phase 21 time zone key")
+	}
+	for _, expected := range []string{"promotionLocalTime", "_local", "Start and end are in the shop time zone"} {
+		if !strings.Contains(normalizedBody, expected) {
+			t.Fatalf("expected promotion local time wiring %q in JS", expected)
+		}
+	}
+	if strings.Contains(normalizedBody, ":00Z") {
+		t.Fatalf("promotion form still sends start/end as UTC (:00Z)")
+	}
+	if strings.Contains(normalizedBody, "Dates and times are UTC") {
+		t.Fatalf("rule builder hint still says dates and times are UTC")
+	}
+	if strings.Contains(normalizedBody, "free_shipping_threshold") || strings.Contains(normalizedBody, "free-shipping thresholds are stored") {
+		t.Fatalf("shipping zones still show the zone free-shipping threshold")
+	}
 	if !strings.Contains(normalizedBody, "Customer not found.") || !strings.Contains(normalizedBody, "Failed to load customer.") {
 		t.Fatalf("expected customer detail error messages in JS")
 	}
@@ -744,17 +1110,17 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 	if !strings.Contains(normalizedBody, "Failed to load product grid.") || !strings.Contains(normalizedBody, "Failed to load products.") {
 		t.Fatalf("expected granular products loading error messages in JS")
 	}
-	if !strings.Contains(normalizedBody, "renderCustomersGrid") || !strings.Contains(normalizedBody, "/admin/customers?offset=0&limit=50") || !strings.Contains(normalizedBody, "Failed to load customers.") {
+	if !strings.Contains(normalizedBody, "renderCustomersGrid") || !strings.Contains(normalizedBody, "ShopandaCustomersGrid.mount(") || !strings.Contains(normalizedBody, "Failed to load customers.") {
 		t.Fatalf("expected customers admin surface wiring in JS")
 	}
 	if !strings.Contains(normalizedBody, "X-Admin-Store-ID") || !strings.Contains(normalizedBody, "X-Admin-Language") || !strings.Contains(normalizedBody, "X-Admin-Currency") {
 		t.Fatalf("expected admin scope headers in JS")
 	}
-	if !strings.Contains(normalizedBody, "field_scopes") || !strings.Contains(normalizedBody, "Store-scoped") || !strings.Contains(normalizedBody, "Current settings scope") {
+	if !strings.Contains(normalizedBody, "field_scopes") || !strings.Contains(normalizedBody, "settingsScope.bannerHTML(") || !strings.Contains(normalizedBody, "settingsScope.badgeHTML(") {
 		t.Fatalf("expected scope metadata settings UX wiring in JS")
 	}
-	if !strings.Contains(normalizedBody, "Language: <strong>") || !strings.Contains(normalizedBody, "Currency: <strong>") {
-		t.Fatalf("expected scope banner to include language and currency context in JS")
+	if !strings.Contains(normalizedBody, "language: scope && scope.language") || !strings.Contains(normalizedBody, "currency: scope && scope.currency") {
+		t.Fatalf("expected scope banner to pass language and currency context in JS")
 	}
 	expectedScopedCatalogWiring := []string{
 		"product-scope-banner",
@@ -774,7 +1140,7 @@ func TestAdminHandler_StaticJS(t *testing.T) {
 		"Variant prices edit the",
 		"/price",
 		"variant-price-save-btn",
-		"Price (minor units, ",
+		", smallest unit (",
 		"Select a currency context to edit price.",
 	}
 	for _, expected := range expectedScopedCatalogWiring {
@@ -878,7 +1244,7 @@ func TestAdminHandler_SidebarNavNotPlaceholder(t *testing.T) {
 }
 
 func extractAdminSidebarNavPaths(html string) []string {
-	start := strings.Index(html, `<aside class="admin-sidebar">`)
+	start := strings.Index(html, `class="admin-sidebar"`)
 	if start == -1 {
 		return nil
 	}

@@ -3,9 +3,11 @@ package invoice
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
 	"github.com/akarso/shopanda/internal/domain/shared"
+	"github.com/akarso/shopanda/internal/domain/translation"
 )
 
 // InvoiceStatus represents the state of an invoice.
@@ -37,6 +39,10 @@ type Invoice struct {
 	taxAmount      shared.Money
 	totalAmount    shared.Money
 	createdAt      time.Time
+	seller         SellerBlock // sealed at issue; empty for pre-PR-1205 rows
+	formatLocale   string      // sealed at issue (PR-2202); "" for older rows
+	timeZone       string      // IANA name sealed at issue (PR-2211); "" = UTC
+	labelLanguage  string      // label language sealed at issue (PR-2237b); "" for older rows
 }
 
 // NewInvoice creates an issued invoice with validation.
@@ -122,7 +128,7 @@ func (inv Invoice) Status() InvoiceStatus {
 // Currency returns the invoice currency code.
 func (inv Invoice) Currency() string { return inv.currency }
 
-// SubtotalAmount returns the invoice subtotal (sum of line totals).
+// SubtotalAmount returns the invoice subtotal (sum of line net totals).
 func (inv Invoice) SubtotalAmount() shared.Money { return inv.subtotalAmount }
 
 // TaxAmount returns the invoice tax amount.
@@ -133,6 +139,62 @@ func (inv Invoice) TotalAmount() shared.Money { return inv.totalAmount }
 
 // CreatedAt returns the invoice creation timestamp.
 func (inv Invoice) CreatedAt() time.Time { return inv.createdAt }
+
+// Seller returns the sealed seller identity snapshot (may be empty).
+func (inv Invoice) Seller() SellerBlock { return inv.seller }
+
+// SetSellerSnapshot seals the seller block before Save (issue time only).
+func (inv *Invoice) SetSellerSnapshot(s SellerBlock) {
+	inv.seller = s.SanitizeForPDF()
+}
+
+// FormatLocale returns the BCP 47 tag the PDF formats money with ("pl-PL"),
+// sealed at issue. "" (invoices issued before PR-2202) formats like English.
+func (inv Invoice) FormatLocale() string { return inv.formatLocale }
+
+// SetFormatLocale seals the format locale before Save, or restores it when
+// loading from persistence.
+func (inv *Invoice) SetFormatLocale(tag string) {
+	inv.formatLocale = strings.TrimSpace(tag)
+}
+
+// LabelLanguage returns the language of the PDF labels sealed at issue
+// (PR-2237b): the order language, else the store's; "" for older rows.
+func (inv Invoice) LabelLanguage() string { return inv.labelLanguage }
+
+// SetLabelLanguage seals the label language before Save, or restores it when
+// loading from the database.
+func (inv *Invoice) SetLabelLanguage(lang string) {
+	inv.labelLanguage = strings.TrimSpace(lang)
+}
+
+// TextLanguage is the language the PDF labels are looked up in: the sealed
+// label language; for older invoices the language of the format locale
+// ("pl-PL" → "pl"), else English.
+func (inv Invoice) TextLanguage() string {
+	if inv.labelLanguage != "" {
+		return inv.labelLanguage
+	}
+	if lang := translation.PrimaryLanguage(inv.formatLocale); lang != "" {
+		return lang
+	}
+	return "en"
+}
+
+// TimeZone returns the IANA time zone the PDF date is taken in, sealed at
+// issue from the shop setting (PR-2211). "" (older invoices) means UTC.
+func (inv Invoice) TimeZone() string { return inv.timeZone }
+
+// SetTimeZone seals the time zone before Save, or restores it when loading
+// from persistence.
+func (inv *Invoice) SetTimeZone(name string) {
+	inv.timeZone = strings.TrimSpace(name)
+}
+
+// SetSellerSnapshotFromDB restores the seller snapshot when loading from persistence.
+func (inv *Invoice) SetSellerSnapshotFromDB(s SellerBlock) {
+	inv.seller = s
+}
 
 // NewInvoiceFromDB reconstructs an Invoice from persisted data.
 // Status must be set separately via SetStatusFromDB, and items via SetItemsFromDB.
@@ -211,7 +273,7 @@ func (inv *Invoice) SetItemsFromDB(items []Item) error {
 	return nil
 }
 
-// computeSubtotal sums item line totals with overflow checking.
+// computeSubtotal sums item line net totals with overflow checking.
 func computeSubtotal(items []Item, currency string) (shared.Money, error) {
 	total, err := shared.Zero(currency)
 	if err != nil {

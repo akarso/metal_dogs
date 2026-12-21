@@ -15,12 +15,14 @@ import (
 
 // AvailableQtySources are the reads ResolveAvailableQty needs.
 // Stock, Variants, and Products are required. Components is required when the
-// product is a dynamic-stock bundle.
+// product is a dynamic-stock bundle. Backorders is optional: nil refuses
+// backorders (PR-1982).
 type AvailableQtySources struct {
 	Stock      inventory.StockRepository
 	Variants   catalog.VariantRepository
 	Products   catalog.ProductRepository
 	Components catalog.BundleComponentRepository
+	Backorders BackorderPolicyReader
 }
 
 // RejectQtyAboveAvailable returns a validation error when lineQty is above
@@ -67,18 +69,23 @@ func RejectQtyAboveAvailable(ctx context.Context, src AvailableQtySources, produ
 //
 // Fixed products and non-bundles return that variant's stock quantity. A
 // missing stock row is 0, matching GetStock. Grouped parents return 0.
+// When the product allows backorders (PR-1982) the result is the units the
+// backorder rule still sells (BackorderPolicy.Sellable); a dynamic bundle
+// does not use backorders.
 //
 // A dynamic bundle returns min(floor(componentStock / required quantity))
 // across required components. Optional components are ignored. The bundle's
 // own stock row is not read. The leaf rules are catalogapp.RequiredLeafVariants
 // (active, leaf type, exactly one variant, required count 1–50).
 //
-// Virtual and downloadable required leaves do not gate the minimum: they are
-// skipped. A bundle whose required leaves are all virtual or downloadable
-// returns catalog.MaxDigitalBundleLineQty, a finite anti-abuse line cap,
-// not a stock-row quantity and not an unlimited count. A physical simple
-// leaf still needs a stock row; a missing row or a zero quantity contributes
-// 0 and the bundle is unavailable. When at least one simple leaf gates, the
+// Virtual and downloadable required leaves, and simple leaves whose stock
+// is not tracked (PR-1982b), do not gate the minimum: they are skipped
+// (ClassifyLeaf). An untracked fixed product returns
+// inventory.UntrackedSellable without reading stock. A bundle with no
+// gated leaf returns catalog.MaxDigitalBundleLineQty, a finite anti-abuse
+// line cap, not a stock-row quantity and not an unlimited count. A tracked
+// simple leaf still needs a stock row; a missing row or a zero quantity contributes
+// 0 and the bundle is unavailable. When at least one leaf gates, the
 // result is min(floor(stock / required quantity)) and the digital cap is
 // not applied. Leaf-walk failures use catalog.BundleCannotBeReservedMessage
 // with the component detail on Unwrap.
@@ -131,11 +138,18 @@ func ResolveAvailableQty(ctx context.Context, src AvailableQtySources, productID
 		}
 		stockVariantID = variants[0].ID
 	}
+	policy, err := ResolveBackorderPolicy(ctx, src.Backorders, product.ID)
+	if err != nil {
+		return 0, err
+	}
+	if policy.Untracked {
+		return inventory.UntrackedSellable, nil
+	}
 	entry, err := src.Stock.GetStock(ctx, stockVariantID)
 	if err != nil {
 		return 0, fmt.Errorf("variant %s stock: %w", stockVariantID, err)
 	}
-	return entry.Quantity, nil
+	return policy.Sellable(entry.Quantity), nil
 }
 
 func dynamicBundleAvailableQty(ctx context.Context, src AvailableQtySources, bundleProductID string) (int, error) {
@@ -143,14 +157,19 @@ func dynamicBundleAvailableQty(ctx context.Context, src AvailableQtySources, bun
 	if err != nil {
 		return 0, err
 	}
+	policies, err := LeafPolicies(ctx, src.Backorders, leaves)
+	if err != nil {
+		return 0, err
+	}
 	minKits := math.MaxInt
 	gated := false
 	for _, leaf := range leaves {
-		switch leaf.Product.Type {
-		case catalog.TypeVirtual, catalog.TypeDownloadable:
-			// Digital leaves are not stock-gated. They do not lower minKits.
+		switch ClassifyLeaf(leaf.Product, policies) {
+		case LeafNotGated:
+			// Digital and untracked leaves are not stock-gated. They do
+			// not lower minKits.
 			continue
-		case catalog.TypeSimple:
+		case LeafGated:
 			entry, err := src.Stock.GetStock(ctx, leaf.Variant.ID)
 			if err != nil {
 				return 0, fmt.Errorf("bundle component %s stock: %w", leaf.Component.ComponentProductID, err)

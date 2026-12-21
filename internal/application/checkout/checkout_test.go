@@ -17,6 +17,7 @@ import (
 	"github.com/akarso/shopanda/internal/application/checkout"
 	"github.com/akarso/shopanda/internal/domain/cart"
 	"github.com/akarso/shopanda/internal/domain/shared"
+	"github.com/akarso/shopanda/internal/domain/shipping"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/event"
 	"github.com/akarso/shopanda/internal/platform/id"
@@ -24,6 +25,7 @@ import (
 	"github.com/akarso/shopanda/internal/platform/metrics"
 	"github.com/akarso/shopanda/internal/platform/pluginwrite"
 	"github.com/akarso/shopanda/internal/platform/requestctx"
+	"github.com/akarso/shopanda/internal/testutil"
 )
 
 // --- Mock step ---
@@ -59,6 +61,22 @@ func (r *mockCartRepo) FindRecoveryCandidates(_ context.Context, _ time.Time, _ 
 }
 func (r *mockCartRepo) MarkRecoveryEmailSent(_ context.Context, _ string, _ time.Time) (bool, error) {
 	return false, nil
+}
+func (r *mockCartRepo) ClearRecoveryEmailSent(context.Context, string, time.Time) error { return nil }
+func (r *mockCartRepo) CloseForCheckout(_ context.Context, _ string, v int) (int, error) {
+	if r.cart == nil {
+		return 0, cart.ErrCheckoutStatusConflict
+	}
+	// FindByID hands out r.cart itself; the service mirrors the status on it.
+	c := *r.cart
+	return testutil.CloseCartForCheckout(&c, v)
+}
+func (r *mockCartRepo) ReopenAfterCheckout(_ context.Context, _ string, v int) (int, error) {
+	if r.cart == nil {
+		return 0, cart.ErrCheckoutStatusConflict
+	}
+	c := *r.cart
+	return testutil.ReopenCartAfterCheckout(&c, v)
 }
 
 // --- Helpers ---
@@ -402,7 +420,7 @@ func TestService_StartCheckout_Success(t *testing.T) {
 		return nil
 	}}
 	wf := checkout.NewWorkflow([]checkout.Step{step}, bus, log)
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	result, err := svc.StartCheckout(context.Background(), c.ID, "cust-1", validCheckoutInput())
 	if err != nil {
@@ -432,7 +450,7 @@ func TestService_StartCheckout_PersistsInput(t *testing.T) {
 	c := activeCart(t, "cust-1")
 	repo := &mockCartRepo{cart: c}
 	wf := checkout.NewWorkflow(nil, bus, log)
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	input := validCheckoutInput()
 	input = checkout.Input{
@@ -467,7 +485,7 @@ func TestService_StartCheckout_EmptyCartID(t *testing.T) {
 	bus := testBus(t)
 	log := testLogger()
 	wf := checkout.NewWorkflow(nil, bus, log)
-	svc := checkout.NewService(&mockCartRepo{}, wf, log)
+	svc := checkout.NewService(&mockCartRepo{}, &mockCartRepo{}, wf, log)
 
 	_, err := svc.StartCheckout(context.Background(), "", "cust-1", checkout.Input{})
 	if err == nil {
@@ -482,7 +500,7 @@ func TestService_StartCheckout_EmptyCustomerIDForbiddenForCustomerCart(t *testin
 
 	c := activeCart(t, "cust-1")
 	repo := &mockCartRepo{cart: c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	_, err := svc.StartCheckout(context.Background(), c.ID, "", validCheckoutInput())
 	if err == nil {
@@ -503,7 +521,7 @@ func TestService_StartCheckout_GuestCartSuccess(t *testing.T) {
 		return nil
 	}}
 	wf := checkout.NewWorkflow([]checkout.Step{step}, bus, log)
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	result, err := svc.StartCheckout(context.Background(), c.ID, "", validCheckoutInput())
 	if err != nil {
@@ -527,7 +545,7 @@ func TestService_StartCheckout_GuestCartMissingContactEmail(t *testing.T) {
 
 	c := activeGuestCart(t)
 	repo := &mockCartRepo{cart: c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	input := validCheckoutInput()
 	input.ContactEmail = ""
@@ -544,7 +562,7 @@ func TestService_StartCheckout_MissingAddress(t *testing.T) {
 
 	c := activeCart(t, "cust-1")
 	repo := &mockCartRepo{cart: c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	_, err := svc.StartCheckout(context.Background(), c.ID, "cust-1", checkout.Input{})
 	if err == nil {
@@ -559,7 +577,7 @@ func TestService_StartCheckout_InvalidCountry(t *testing.T) {
 
 	c := activeCart(t, "cust-1")
 	repo := &mockCartRepo{cart: c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	input := validCheckoutInput()
 	input.Address.Country = "Germany"
@@ -569,12 +587,36 @@ func TestService_StartCheckout_InvalidCountry(t *testing.T) {
 	}
 }
 
+func TestService_StartCheckout_CountryNotSold(t *testing.T) {
+	bus := testBus(t)
+	log := testLogger()
+	wf := checkout.NewWorkflow(nil, bus, log)
+
+	c := activeCart(t, "cust-1")
+	repo := &mockCartRepo{cart: c}
+	zone, err := shipping.NewZone("z-pl", "Poland", []string{"PL"}, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := checkout.NewService(repo, repo, wf, log).WithShippingZones(&sellToZoneRepo{zones: []shipping.Zone{zone}})
+
+	input := validCheckoutInput()
+	input.Address.Country = "DE"
+	_, err = svc.StartCheckout(context.Background(), c.ID, "cust-1", input)
+	if err == nil || !strings.Contains(err.Error(), "does not sell") {
+		t.Fatalf("expected sell-to refusal, got %v", err)
+	}
+	if !apperror.Is(err, apperror.CodeValidation) {
+		t.Fatalf("expected validation, got %v", err)
+	}
+}
+
 func TestService_StartCheckout_CartNotFound(t *testing.T) {
 	bus := testBus(t)
 	log := testLogger()
 	wf := checkout.NewWorkflow(nil, bus, log)
 	repo := &mockCartRepo{cart: nil}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	_, err := svc.StartCheckout(context.Background(), "nonexistent", "cust-1", validCheckoutInput())
 	if err == nil {
@@ -592,7 +634,7 @@ func TestService_StartCheckout_InactiveCart(t *testing.T) {
 		t.Fatalf("Checkout: %v", err)
 	}
 	repo := &mockCartRepo{cart: c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	_, err := svc.StartCheckout(context.Background(), c.ID, "cust-1", validCheckoutInput())
 	if err == nil {
@@ -607,7 +649,7 @@ func TestService_StartCheckout_WrongCustomer(t *testing.T) {
 
 	c := activeCart(t, "cust-1")
 	repo := &mockCartRepo{cart: c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	_, err := svc.StartCheckout(context.Background(), c.ID, "cust-OTHER", validCheckoutInput())
 	if err == nil {
@@ -628,7 +670,7 @@ func TestService_StartCheckout_EmptyCart(t *testing.T) {
 		t.Fatalf("SetCustomerID: %v", err)
 	}
 	repo := &mockCartRepo{cart: &c}
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	_, err = svc.StartCheckout(context.Background(), c.ID, "cust-1", validCheckoutInput())
 	if err == nil {
@@ -647,7 +689,7 @@ func TestService_StartCheckout_WorkflowError(t *testing.T) {
 		return errors.New("workflow failure")
 	}}
 	wf := checkout.NewWorkflow([]checkout.Step{step}, bus, log)
-	svc := checkout.NewService(repo, wf, log)
+	svc := checkout.NewService(repo, repo, wf, log)
 
 	result, err := svc.StartCheckout(context.Background(), c.ID, "cust-1", validCheckoutInput())
 	if err == nil {
@@ -1173,3 +1215,26 @@ func TestEventConstants(t *testing.T) {
 		}
 	}
 }
+
+type sellToZoneRepo struct {
+	zones []shipping.Zone
+}
+
+func (r *sellToZoneRepo) ListZones(context.Context) ([]shipping.Zone, error) {
+	return r.zones, nil
+}
+func (r *sellToZoneRepo) FindZoneByID(context.Context, string) (*shipping.Zone, error) {
+	return nil, nil
+}
+func (r *sellToZoneRepo) CreateZone(context.Context, *shipping.Zone) error { return nil }
+func (r *sellToZoneRepo) UpdateZone(context.Context, *shipping.Zone) error { return nil }
+func (r *sellToZoneRepo) DeleteZone(context.Context, string) error         { return nil }
+func (r *sellToZoneRepo) ListRateTiers(context.Context, string) ([]shipping.RateTier, error) {
+	return nil, nil
+}
+func (r *sellToZoneRepo) CreateRateTier(context.Context, *shipping.RateTier) error { return nil }
+func (r *sellToZoneRepo) UpdateRateTier(context.Context, *shipping.RateTier) error { return nil }
+func (r *sellToZoneRepo) FindRateTierByID(context.Context, string) (*shipping.RateTier, error) {
+	return nil, nil
+}
+func (r *sellToZoneRepo) DeleteRateTier(context.Context, string) error { return nil }

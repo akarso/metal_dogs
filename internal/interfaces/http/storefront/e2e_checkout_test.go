@@ -81,13 +81,39 @@ func (r *e2eCartRepo) DeleteEmptyGuestIfUnchanged(_ context.Context, cartID stri
 	return true, nil
 }
 
-
 func (r *e2eCartRepo) FindRecoveryCandidates(_ context.Context, _ time.Time, _ int) ([]*domainCart.Cart, error) {
 	return nil, nil
 }
 
 func (r *e2eCartRepo) MarkRecoveryEmailSent(_ context.Context, _ string, _ time.Time) (bool, error) {
 	return false, nil
+}
+func (r *e2eCartRepo) ClearRecoveryEmailSent(context.Context, string, time.Time) error { return nil }
+
+func (r *e2eCartRepo) CloseForCheckout(_ context.Context, cartID string, expectedVersion int) (int, error) {
+	stored, ok := r.carts[cartID]
+	if !ok {
+		return 0, domainCart.ErrCheckoutStatusConflict
+	}
+	next := *stored // callers may hold the stored pointer; swap, do not mutate
+	v, err := testutil.CloseCartForCheckout(&next, expectedVersion)
+	if err == nil {
+		r.carts[cartID] = &next
+	}
+	return v, err
+}
+
+func (r *e2eCartRepo) ReopenAfterCheckout(_ context.Context, cartID string, expectedVersion int) (int, error) {
+	stored, ok := r.carts[cartID]
+	if !ok {
+		return 0, domainCart.ErrCheckoutStatusConflict
+	}
+	next := *stored // callers may hold the stored pointer; swap, do not mutate
+	v, err := testutil.ReopenCartAfterCheckout(&next, expectedVersion)
+	if err == nil {
+		r.carts[cartID] = &next
+	}
+	return v, err
 }
 
 type e2eVariantRepo struct {
@@ -188,7 +214,6 @@ func (r *e2eOrderRepo) ListCreatedSince(context.Context, time.Time, string, int)
 	return nil, nil
 }
 
-
 func e2eLogger() logger.Logger {
 	return logger.NewWithWriter(io.Discard, "error")
 }
@@ -227,10 +252,10 @@ func setupE2ECheckout(t *testing.T, seed func(variants *e2eVariantRepo, prices *
 	reserveStep := checkoutApp.NewReserveInventoryStep(reservations, &mockStorefrontRepo{}, variants, cartApp.EmptyBundleComponents())
 	createOrderStep := checkoutApp.NewCreateOrderStep(orders, variants, nil, nil, &mockStorefrontRepo{}, cartApp.EmptyBundleComponents(), prices)
 	workflow := checkoutApp.NewWorkflow([]checkoutApp.Step{
-		validateStep, pricingStep, reserveStep, createOrderStep,
+		validateStep, pricingStep, freeShippingQuoteStep(), reserveStep, createOrderStep,
 	}, bus, log)
 
-	checkoutSvc := checkoutApp.NewService(carts, workflow, log)
+	checkoutSvc := checkoutApp.NewService(carts, carts, workflow, log)
 	checkoutHandler := storefront.NewCheckoutHandler(checkoutSvc, nil)
 
 	mux := http.NewServeMux()

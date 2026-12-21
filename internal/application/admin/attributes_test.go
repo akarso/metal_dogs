@@ -55,7 +55,7 @@ func TestAttributeStore_CreateAndList(t *testing.T) {
 		Code:    "color",
 		Label:   "Color",
 		Type:    catalog.AttributeTypeSelect,
-		Options: []string{"red", "blue"},
+		Options: catalog.AttributeOptionsFromValues("red", "blue"),
 	}); err != nil {
 		t.Fatalf("CreateAttribute: %v", err)
 	}
@@ -275,12 +275,23 @@ func TestAttributeStore_RejectsReservedFacetCode(t *testing.T) {
 func TestAttributeToFormField(t *testing.T) {
 	field, err := adminApp.AttributeToFormField(catalog.Attribute{
 		Code: "size", Label: "Size", Type: catalog.AttributeTypeSelect,
-		Required: true, Options: []string{"S", "M"},
+		Required: true, Options: catalog.AttributeOptionsFromValues("S", "M"),
 	})
 	if err != nil {
 		t.Fatalf("AttributeToFormField: %v", err)
 	}
 	if field.Type != "select" || field.Name != "size" || !field.Required || len(field.Options) != 2 {
 		t.Fatalf("field = %+v", field)
+	}
+}
+
+// PR-1993: a select may start without options (the seeded Brand: the merchant
+// adds their own brands later).
+func TestAttributeStore_AllowsSelectWithoutOptions(t *testing.T) {
+	store := adminApp.NewAttributeStore(newMockConfigRepo())
+	if err := store.CreateAttribute(context.Background(), catalog.Attribute{
+		Code: "brand", Label: "Brand", Type: catalog.AttributeTypeSelect,
+	}); err != nil {
+		t.Fatalf("CreateAttribute: %v", err)
 	}
 }

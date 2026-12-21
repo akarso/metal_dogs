@@ -15,6 +15,9 @@ import (
 // Compile-time check that CartRepo implements cart.CartRepository.
 var _ cart.CartRepository = (*CartRepo)(nil)
 
+// Compile-time check that CartRepo implements cart.CheckoutStatusWriter.
+var _ cart.CheckoutStatusWriter = (*CartRepo)(nil)
+
 // CartRepo implements cart.CartRepository using PostgreSQL.
 type CartRepo struct {
 	db *sql.DB
@@ -159,15 +162,19 @@ func (r *CartRepo) Save(ctx context.Context, c *cart.Cart) error {
 
 	if len(c.Items) > 0 {
 		const insertItem = `INSERT INTO cart_items (cart_id, variant_id, quantity, unit_price, currency, created_at, updated_at,
-			assignment_parent_product_id, assignment_parent_unit_id, assignment_deferred)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)`
+			assignment_parent_product_id, assignment_parent_unit_id, assignment_deferred, assignment_leaves)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`
 		for i := range c.Items {
 			item := &c.Items[i]
+			leaves, err := cart.EncodeAssignmentLeaves(item.AssignmentLeaves)
+			if err != nil {
+				return err
+			}
 			_, err = tx.ExecContext(ctx, insertItem,
 				c.ID, item.VariantID, item.Quantity,
 				item.UnitPrice.Amount(), item.UnitPrice.Currency(),
 				item.CreatedAt, item.UpdatedAt,
-				item.AssignmentParent(), item.AssignmentUnit(), item.AssignmentDeferred,
+				item.AssignmentParent(), item.AssignmentUnit(), item.AssignmentDeferred, leaves,
 			)
 			if err != nil {
 				return fmt.Errorf("cart_repo: insert item %q: %w", item.VariantID, err)
@@ -217,6 +224,40 @@ func (r *CartRepo) DeleteEmptyGuestIfUnchanged(ctx context.Context, cartID strin
 		return false, fmt.Errorf("cart_repo: delete empty guest: rows affected: %w", err)
 	}
 	return n > 0, nil
+}
+
+// CloseForCheckout moves a cart from active to checked_out (status-only
+// compare-and-set on id, version and status; bumps the version).
+func (r *CartRepo) CloseForCheckout(ctx context.Context, cartID string, expectedVersion int) (int, error) {
+	return r.swapCheckoutStatus(ctx, "close for checkout", cartID, expectedVersion,
+		cart.CartStatusActive, cart.CartStatusCheckedOut)
+}
+
+// ReopenAfterCheckout moves a cart from checked_out back to active
+// (status-only compare-and-set on id, version and status; bumps the version).
+func (r *CartRepo) ReopenAfterCheckout(ctx context.Context, cartID string, expectedVersion int) (int, error) {
+	return r.swapCheckoutStatus(ctx, "reopen after checkout", cartID, expectedVersion,
+		cart.CartStatusCheckedOut, cart.CartStatusActive)
+}
+
+func (r *CartRepo) swapCheckoutStatus(ctx context.Context, op, cartID string, expectedVersion int, from, to cart.CartStatus) (int, error) {
+	if cartID == "" {
+		return 0, fmt.Errorf("cart_repo: %s: empty id", op)
+	}
+	const q = `
+		UPDATE carts
+		SET status = $4, version = version + 1, updated_at = $5
+		WHERE id = $1 AND version = $2 AND status = $3
+		RETURNING version`
+	var newVersion int
+	err := r.db.QueryRowContext(ctx, q, cartID, expectedVersion, string(from), string(to), time.Now().UTC()).Scan(&newVersion)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, cart.ErrCheckoutStatusConflict
+	}
+	if err != nil {
+		return 0, fmt.Errorf("cart_repo: %s: %w", op, err)
+	}
+	return newVersion, nil
 }
 
 // FindRecoveryCandidates returns active customer carts with items that are stale and unemailed.
@@ -284,10 +325,33 @@ func (r *CartRepo) MarkRecoveryEmailSent(ctx context.Context, cartID string, sen
 	return n == 1, nil
 }
 
+// ClearRecoveryEmailSent clears recovery_email_sent_at only when it still
+// matches sentAt (the timestamp from the mark that is being rolled back).
+func (r *CartRepo) ClearRecoveryEmailSent(ctx context.Context, cartID string, sentAt time.Time) error {
+	if cartID == "" {
+		return fmt.Errorf("cart_repo: clear recovery email sent: empty id")
+	}
+	res, err := r.db.ExecContext(ctx, `
+		UPDATE carts
+		SET recovery_email_sent_at = NULL
+		WHERE id = $1 AND recovery_email_sent_at = $2`, cartID, sentAt)
+	if err != nil {
+		return fmt.Errorf("cart_repo: clear recovery email sent: %w", err)
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("cart_repo: clear recovery email sent rows: %w", err)
+	}
+	if n == 0 {
+		return cart.ErrRecoveryClaimMismatch
+	}
+	return nil
+}
+
 // loadItems fetches all items for a cart, ordered by created_at.
 func loadItems(ctx context.Context, q querier, cartID string) ([]cart.Item, error) {
 	const query = `SELECT variant_id, quantity, unit_price, currency, created_at, updated_at,
-		assignment_parent_product_id, assignment_parent_unit_id, assignment_deferred
+		assignment_parent_product_id, assignment_parent_unit_id, assignment_deferred, assignment_leaves
 		FROM cart_items WHERE cart_id = $1
 		ORDER BY created_at`
 	rows, err := q.QueryContext(ctx, query, cartID)
@@ -306,13 +370,18 @@ func loadItems(ctx context.Context, q querier, cartID string) ([]cart.Item, erro
 		var assignmentParent string
 		var assignmentUnit string
 		var assignmentDeferred bool
+		var assignmentLeaves string
 		if err := rows.Scan(&variantID, &quantity, &priceAmount, &priceCurrency, &createdAt, &updatedAt,
-			&assignmentParent, &assignmentUnit, &assignmentDeferred); err != nil {
+			&assignmentParent, &assignmentUnit, &assignmentDeferred, &assignmentLeaves); err != nil {
 			return nil, fmt.Errorf("cart_repo: scan item: %w", err)
 		}
 		unitPrice, err := shared.NewMoney(priceAmount, priceCurrency)
 		if err != nil {
 			return nil, fmt.Errorf("cart_repo: item money: %w", err)
+		}
+		leaves, err := cart.DecodeAssignmentLeaves(assignmentLeaves)
+		if err != nil {
+			return nil, err
 		}
 		items = append(items, cart.Item{
 			VariantID:                 variantID,
@@ -323,6 +392,7 @@ func loadItems(ctx context.Context, q querier, cartID string) ([]cart.Item, erro
 			AssignmentParentProductID: assignmentParent,
 			AssignmentParentUnitID:    assignmentUnit,
 			AssignmentDeferred:        assignmentDeferred,
+			AssignmentLeaves:          leaves,
 		})
 	}
 	if err := rows.Err(); err != nil {

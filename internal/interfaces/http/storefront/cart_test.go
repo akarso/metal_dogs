@@ -86,7 +86,6 @@ func (r *stubCartRepo) DeleteEmptyGuestIfUnchanged(_ context.Context, cartID str
 	return true, nil
 }
 
-
 func (r *stubCartRepo) FindRecoveryCandidates(_ context.Context, _ time.Time, _ int) ([]*domainCart.Cart, error) {
 	return nil, nil
 }
@@ -94,6 +93,7 @@ func (r *stubCartRepo) FindRecoveryCandidates(_ context.Context, _ time.Time, _ 
 func (r *stubCartRepo) MarkRecoveryEmailSent(_ context.Context, _ string, _ time.Time) (bool, error) {
 	return false, nil
 }
+func (r *stubCartRepo) ClearRecoveryEmailSent(context.Context, string, time.Time) error { return nil }
 
 type stubPriceRepo struct {
 	prices map[string]*pricing.Price // key: "variantID:currency:storeID"
@@ -265,6 +265,19 @@ func cartExtensionSetup(t *testing.T) (*stubCartRepo, *stubPriceRepo, *storefron
 		Access:      domainext.Access{PluginOnlyWrite: true},
 	}); err != nil {
 		t.Fatalf("register plugin-only field: %v", err)
+	}
+	if err := reg.Register(domainext.FieldDef{
+		Code:        "acme.gift.wrap",
+		Label:       "Wrap",
+		Type:        domainext.FieldTypeEnum,
+		Scope:       domainext.TargetCartItem,
+		StorageMode: domainext.StorageStored,
+		Validation: domainext.Validation{
+			Options:      []string{"red", "gold, matte"},
+			OptionLabels: map[string]domainext.OptionLabel{"red": {Label: "Red", Labels: map[string]string{"pl": "Czerwony"}}},
+		},
+	}); err != nil {
+		t.Fatalf("register enum field: %v", err)
 	}
 	values := extensionapp.NewValueService(reg, newCartTestExtensionValueRepo())
 	bus := event.NewBus(cartTestLogger())

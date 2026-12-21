@@ -18,6 +18,49 @@ import (
 	"github.com/akarso/shopanda/internal/platform/logger"
 )
 
+func TestStorefrontCategoryImageURL(t *testing.T) {
+	if got := storefrontCategoryImageURL(map[string]interface{}{"image_url": "  /media/audio.jpg  "}); got != "/media/audio.jpg" {
+		t.Fatalf("image = %q", got)
+	}
+	if got := storefrontCategoryImageURL(map[string]interface{}{"description": "Hi"}); got != "" {
+		t.Fatalf("missing image = %q", got)
+	}
+	parent := "root"
+	tree := storefrontCategoryTree([]catalog.Category{
+		{ID: "root", Name: "Audio", Slug: "audio", Meta: map[string]interface{}{"image_url": "/media/audio.jpg"}},
+		{ID: "child", ParentID: &parent, Name: "Speakers", Slug: "speakers"},
+	})
+	if len(tree) != 1 || tree[0].ImageURL != "/media/audio.jpg" {
+		t.Fatalf("root = %+v", tree)
+	}
+	if len(tree[0].Children) != 1 || tree[0].Children[0].ImageURL != "" {
+		t.Fatalf("child = %+v", tree[0].Children)
+	}
+}
+
+func TestStorefrontProductProperties_SkipsImageAndUsesLabels(t *testing.T) {
+	got := storefrontProductProperties(storefrontText{}, map[string]interface{}{
+		"image_url":      "/media/mouse.jpg",
+		"image_asset_id": "asset-1",
+		"brand":          "Northline",
+		"weight_g":       float64(240),
+		"handmade":       false,
+		"finish":         "  ",
+	}, []catalog.Attribute{{Code: "brand", Label: "Brand"}, {Code: "weight_g", Label: "Weight (g)"}})
+	if len(got) != 3 {
+		t.Fatalf("rows = %+v", got)
+	}
+	if got[0].Label != "Brand" || got[0].Value != "Northline" {
+		t.Fatalf("brand = %+v", got[0])
+	}
+	if got[1].Label != "Weight (g)" || got[1].Value != "240" {
+		t.Fatalf("weight = %+v", got[1])
+	}
+	if got[2].Label != "Handmade" || got[2].Value != "No" {
+		t.Fatalf("handmade = %+v", got[2])
+	}
+}
+
 type countingCategoryRepo struct {
 	catalog.CategoryRepository // nil embed: only FindAll is exercised below
 	calls                      atomic.Int64
@@ -32,6 +75,14 @@ func (r *countingCategoryRepo) FindAll(context.Context) ([]catalog.Category, err
 // TestCachedCategories_CachesWithinTTL pins PR-1040's L1 cache over
 // cachedCategories: a second call within the TTL window must not hit
 // the repository again.
+func TestBuildLayoutData_NilThemeOmitsDisplayFont(t *testing.T) {
+	h := NewStorefrontHandler(nil, nil, nil, nil, nil, nil)
+	layout := h.buildLayoutData(httptest.NewRequest(http.MethodGet, "/", nil), nil, true)
+	if layout.DisplayFontURL != "" || len(layout.FontFaces) != 0 || layout.IconsURL != "" || layout.ShellScriptURL != "" {
+		t.Fatalf("nil theme must omit display face, icons, and shell script: url=%q faces=%d icons=%q script=%q", layout.DisplayFontURL, len(layout.FontFaces), layout.IconsURL, layout.ShellScriptURL)
+	}
+}
+
 func TestCachedCategories_CachesWithinTTL(t *testing.T) {
 	repo := &countingCategoryRepo{categories: []catalog.Category{{ID: "c1", Name: "Electronics"}}}
 	h := &StorefrontHandler{cats: repo, catNav: localcache.New[[]catalog.Category](1, time.Minute)}
@@ -219,7 +270,7 @@ func TestStorefrontBreadcrumbs_StopsOnCycle(t *testing.T) {
 		{ID: "cat-b", ParentID: &parentB, Name: "Headphones", Slug: "headphones"},
 	}
 
-	trail := storefrontBreadcrumbs(all, &all[0])
+	trail := storefrontBreadcrumbs(storefrontText{}, all, &all[0])
 
 	if len(trail) != 3 {
 		t.Fatalf("breadcrumb count = %d, want 3", len(trail))
@@ -237,40 +288,40 @@ func TestStorefrontBreadcrumbs_StopsOnCycle(t *testing.T) {
 
 func TestStorefrontCheckoutErrorMessage_SanitizesServerErrors(t *testing.T) {
 	err := errors.New("db credentials leaked")
-	if got := storefrontCheckoutErrorMessage(err); got != "Sorry, something went wrong. Please try again later." {
+	if got := (&StorefrontHandler{}).storefrontCheckoutErrorMessage(context.Background(), err); got != "Sorry, something went wrong. Please try again later." {
 		t.Fatalf("storefrontCheckoutErrorMessage() = %q", got)
 	}
 }
 
 func TestStorefrontCheckoutErrorMessage_PreservesClientErrors(t *testing.T) {
 	err := apperror.Validation("Select a shipping method to continue.")
-	if got := storefrontCheckoutErrorMessage(err); got != "Select a shipping method to continue." {
+	if got := (&StorefrontHandler{}).storefrontCheckoutErrorMessage(context.Background(), err); got != "Select a shipping method to continue." {
 		t.Fatalf("storefrontCheckoutErrorMessage() = %q, want the customer message", got)
 	}
 	wrapped := apperror.Wrap(apperror.CodeValidation, "bundle cannot be reserved", apperror.New(apperror.CodeConflict, "insufficient stock"))
-	if got := storefrontCheckoutErrorMessage(wrapped); got != "bundle cannot be reserved" {
+	if got := (&StorefrontHandler{}).storefrontCheckoutErrorMessage(context.Background(), wrapped); got != "bundle cannot be reserved" {
 		t.Fatalf("storefrontCheckoutErrorMessage() = %q, want the outer customer message", got)
 	}
 }
 
 func TestStorefrontCartCustomerMessage_SanitizesServerErrors(t *testing.T) {
 	err := errors.New("db credentials leaked")
-	if got := storefrontCartCustomerMessage(err, http.StatusInternalServerError); got != "Sorry, something went wrong. Please try again later." {
-		t.Fatalf("storefrontCartCustomerMessage() = %q", got)
+	if got := (&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), err, http.StatusInternalServerError); got != "Sorry, something went wrong. Please try again later." {
+		t.Fatalf("(&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), ) = %q", got)
 	}
-	if got := storefrontCartCustomerMessage(apperror.New(apperror.CodeInternal, "stock row lock failed"), http.StatusBadGateway); got != "Sorry, something went wrong. Please try again later." {
-		t.Fatalf("storefrontCartCustomerMessage() = %q", got)
+	if got := (&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), apperror.New(apperror.CodeInternal, "stock row lock failed"), http.StatusBadGateway); got != "Sorry, something went wrong. Please try again later." {
+		t.Fatalf("(&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), ) = %q", got)
 	}
 }
 
 func TestStorefrontCartCustomerMessage_PreservesClientErrors(t *testing.T) {
 	err := apperror.Validation("only 2 available")
-	if got := storefrontCartCustomerMessage(err, http.StatusUnprocessableEntity); got != "only 2 available" {
-		t.Fatalf("storefrontCartCustomerMessage() = %q, want the customer message", got)
+	if got := (&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), err, http.StatusUnprocessableEntity); got != "only 2 available" {
+		t.Fatalf("(&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), ) = %q, want the customer message", got)
 	}
 	notFound := apperror.NotFound("cart item not found")
-	if got := storefrontCartCustomerMessage(notFound, http.StatusNotFound); got != "cart item not found" {
-		t.Fatalf("storefrontCartCustomerMessage() = %q, want the customer message", got)
+	if got := (&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), notFound, http.StatusNotFound); got != "cart item not found" {
+		t.Fatalf("(&StorefrontHandler{}).storefrontCartCustomerMessage(context.Background(), ) = %q, want the customer message", got)
 	}
 }
 

@@ -3,15 +3,21 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
 	"time"
 
+	adminApp "github.com/akarso/shopanda/internal/application/admin"
+	cacheApp "github.com/akarso/shopanda/internal/application/cache"
 	catalogApp "github.com/akarso/shopanda/internal/application/catalog"
 	"github.com/akarso/shopanda/internal/application/exporter"
 	"github.com/akarso/shopanda/internal/application/importer"
 	"github.com/akarso/shopanda/internal/application/rewrite"
+	wordingApp "github.com/akarso/shopanda/internal/application/wording"
+	"github.com/akarso/shopanda/internal/domain/download"
+	"github.com/akarso/shopanda/internal/domain/locale"
 	"github.com/akarso/shopanda/internal/domain/routing"
 	"github.com/akarso/shopanda/internal/infrastructure/postgres"
 	"github.com/akarso/shopanda/internal/platform/config"
@@ -61,9 +67,33 @@ func runImportProducts(cfg *config.Config, log logger.Logger) error {
 			return nil, fmt.Errorf("rewrite repo: %w", err)
 		}
 		registerImportProductsBusListeners(bus, rewriteRepo, log)
+		relationRepo, err := postgres.NewProductRelationRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product relation repo: %w", err)
+		}
+		stockSettingsRepo, err := postgres.NewProductStockSettingsRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product stock settings repo: %w", err)
+		}
 		imp := importer.NewProductImporter(productRepo, variantRepo, conn).
 			WithRowHooks(regs.Import).
-			WithBus(bus)
+			WithBus(bus).
+			WithRelations(relationRepo).
+			WithStockSettings(stockSettingsRepo).
+			WithAttributeGroups(adminApp.NewAttributeStore(postgres.NewConfigRepo(conn))) // PR-2157b attribute_group column
+		assetRepo, err := postgres.NewAssetRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("asset repo: %w", err)
+		}
+		documentRepo, err := postgres.NewProductDocumentRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product document repo: %w", err)
+		}
+		if urls := importMediaResolver(regs.ImportApp, cfg, assetRepo, log); urls != nil {
+			imp = imp.WithImageResolver(urls).WithDocuments(documentRepo, urls)
+		} else {
+			imp = imp.WithDocuments(documentRepo, nil)
+		}
 		if reindexSvc, _, reindexConn, err := newSearchReindexService(cfg, log); err == nil {
 			defer reindexConn.Close()
 			imp = imp.WithReindex(reindexSvc)
@@ -120,8 +150,28 @@ func runExportProducts(cfg *config.Config, log logger.Logger) error {
 		if err != nil {
 			return nil, fmt.Errorf("variant repo: %w", err)
 		}
+		relationRepo, err := postgres.NewProductRelationRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product relation repo: %w", err)
+		}
+		documents, err := exportDocumentLister(regs.ExportApp, cfg, conn, productRepo, log)
+		if err != nil {
+			return nil, fmt.Errorf("export: documents: %w", err)
+		}
+		stockSettingsRepo, err := postgres.NewProductStockSettingsRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product stock settings repo: %w", err)
+		}
+		unit, err := shopWeightUnit(ctx, conn)
+		if err != nil {
+			return nil, fmt.Errorf("export: weight unit: %w", err)
+		}
 		result, err := exporter.NewProductExporter(productRepo, variantRepo).
 			WithRowHooks(regs.Export).
+			WithRelations(relationRepo).
+			WithDocuments(documents).
+			WithStockSettings(stockSettingsRepo).
+			WithWeightUnit(unit).
 			Export(ctx, f)
 		if err != nil {
 			return nil, fmt.Errorf("export: %w", err)
@@ -138,6 +188,30 @@ func runExportProducts(cfg *config.Config, log logger.Logger) error {
 			WarningEvent: "export.products.warning",
 		}, nil
 	})
+}
+
+// shopWeightUnit is the shop locale.weight_unit (store-scoped values do not
+// apply: product weights are shared), defaulting from the default store's
+// country, as in the admin (PR-2214). Product export writes its columns
+// (PR-2215).
+func shopWeightUnit(ctx context.Context, conn *sql.DB) (string, error) {
+	storeRepo, err := postgres.NewStoreRepo(conn)
+	if err != nil {
+		return "", fmt.Errorf("store repo: %w", err)
+	}
+	st, err := storeRepo.FindDefault(ctx)
+	if err != nil {
+		return "", err
+	}
+	ref := locale.StoreRef{}
+	if st != nil {
+		ref.Language, ref.Country = st.Language, st.Country
+	}
+	settings, err := locale.ResolveSettings(ctx, postgres.NewConfigRepo(conn), ref)
+	if err != nil {
+		return "", err
+	}
+	return settings.WeightUnit, nil
 }
 
 func runImportStock(cfg *config.Config, log logger.Logger) error {
@@ -204,6 +278,104 @@ func runImportStock(cfg *config.Config, log logger.Logger) error {
 		if err != nil {
 			// Preserve summary (e.g. reindex failure after successful writes).
 			return outcome, fmt.Errorf("import stock: %w", err)
+		}
+		return outcome, nil
+	})
+}
+
+// runImportCatalog imports products_full.csv: category, product, variant,
+// stock and price per row, plus the product-category link (PR-1967,
+// PR-1988). Row hooks are
+// not run (the per-entity commands keep them).
+func runImportCatalog(cfg *config.Config, log logger.Logger) error {
+	path, err := requireIOPath("import:catalog")
+	if err != nil {
+		return err
+	}
+	return runIOCommand(cfg, log, ioCommandOpts{
+		Kind:          ioImport,
+		Path:          path,
+		StartEvent:    "import.catalog.start",
+		CompleteEvent: "import.catalog.complete",
+		RowErrorEvent: "import.catalog.row_error",
+		RowErrorWarn:  true,
+		FailMessage:   "import completed with %d errors",
+	}, func(ctx context.Context, conn *sql.DB, f *os.File, _ ioRegs) (*ioOutcome, error) {
+		categoryRepo, err := postgres.NewCategoryRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("category repo: %w", err)
+		}
+		productRepo, err := postgres.NewProductRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product repo: %w", err)
+		}
+		variantRepo, err := postgres.NewVariantRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("variant repo: %w", err)
+		}
+		stockRepo, err := postgres.NewStockRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("stock repo: %w", err)
+		}
+		storeRepo, err := postgres.NewStoreRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("store repo: %w", err)
+		}
+		priceRepo, err := postgres.NewPriceRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("price repo: %w", err)
+		}
+		priceHistoryRepo, err := postgres.NewPriceHistoryRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("price history repo: %w", err)
+		}
+		rewriteRepo, err := postgres.NewRewriteRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("rewrite repo: %w", err)
+		}
+		// Same bus as import:products: rewrite.Subscriber writes /<slug>.
+		bus := event.NewBus(log)
+		registerImportProductsBusListeners(bus, rewriteRepo, log)
+		imp := importer.NewCatalogImporter(categoryRepo, productRepo, variantRepo, stockRepo, productRepo, conn).
+			WithPrices(storeRepo, priceRepo, priceHistoryRepo).
+			WithBus(bus)
+		if bundleParents, err := postgres.NewBundleComponentRepo(conn); err == nil {
+			imp = imp.WithBundleParents(bundleParents)
+		} else {
+			log.Warn("import.catalog.bundle_parents_unavailable", map[string]interface{}{"error": err.Error()})
+		}
+		if reindexSvc, _, reindexConn, err := newSearchReindexService(cfg, log); err == nil {
+			defer reindexConn.Close()
+			imp = imp.WithReindex(reindexSvc)
+		} else {
+			log.Warn("import.catalog.reindex_service_unavailable", map[string]interface{}{"error": err.Error()})
+		}
+		result, err := imp.Import(ctx, f)
+		bus.BeginShutdown()
+		bus.Drain(10 * time.Second)
+		if result == nil {
+			if err != nil {
+				return nil, fmt.Errorf("import catalog: %w", err)
+			}
+			return &ioOutcome{}, nil
+		}
+		outcome := &ioOutcome{
+			Fields: map[string]interface{}{
+				"rows":               result.Rows,
+				"categories_created": result.CategoriesCreated,
+				"products_created":   result.ProductsCreated,
+				"variants_created":   result.VariantsCreated,
+				"stock_updated":      result.StockUpdated,
+				"prices_written":     result.PricesWritten,
+				"category_links":     result.CategoryLinks,
+				"skipped":            result.Skipped,
+			},
+			Errors:       result.Errors,
+			Warnings:     result.Warnings,
+			WarningEvent: "import.catalog.row_warning",
+		}
+		if err != nil {
+			return outcome, fmt.Errorf("import catalog: %w", err)
 		}
 		return outcome, nil
 	})
@@ -342,8 +514,13 @@ func runImportAttributes(cfg *config.Config, log logger.Logger) error {
 		defer tx.Rollback() //nolint:errcheck // rollback after commit is a no-op
 
 		configRepo := postgres.NewConfigRepo(tx)
+		storeRepo, err := postgres.NewStoreRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("import attributes: store repo: %w", err)
+		}
 		result, err := importer.NewAttributeImporter(configRepo).
 			WithRowHooks(regs.Import).
+			WithLanguages(wordingApp.StoreLanguages{Stores: storeRepo}). // PR-1948c
 			Import(ctx, f)
 		if err != nil {
 			return nil, fmt.Errorf("import attributes: %w", err)
@@ -638,7 +815,7 @@ func parseEprExportArgs(args []string) (filePath string, includeEmpty bool, err 
 }
 
 func runExportOss(cfg *config.Config, log logger.Logger) error {
-	filePath, summary, from, to, err := parseOssExportArgs(ioArgs())
+	filePath, summary, dates, err := parseOssExportArgs(ioArgs())
 	if err != nil {
 		return err
 	}
@@ -657,6 +834,12 @@ func runExportOss(cfg *config.Config, log logger.Logger) error {
 			return nil, err
 		}
 		configRepo := postgres.NewConfigRepo(conn)
+		// Report days in the shop time zone, as in the admin (PR-2212).
+		zone, err := locale.ResolveTimeZone(ctx, configRepo, "")
+		if err != nil {
+			return nil, fmt.Errorf("export oss: time zone: %w", err)
+		}
+		from, to := dates.Range(time.Now(), zone)
 		result, err := exporter.NewOssExporter(orderRepo, configRepo).Export(ctx, f, exporter.OssExportOptions{
 			From:    from,
 			To:      to,
@@ -674,7 +857,7 @@ func runExportOss(cfg *config.Config, log logger.Logger) error {
 	})
 }
 
-func parseOssExportArgs(args []string) (filePath string, summary bool, from, to time.Time, err error) {
+func parseOssExportArgs(args []string) (filePath string, summary bool, dates exporter.ReportDates, err error) {
 	var fromRaw, toRaw string
 	for _, arg := range args {
 		switch {
@@ -685,40 +868,27 @@ func parseOssExportArgs(args []string) (filePath string, summary bool, from, to 
 		case strings.HasPrefix(arg, "--to="):
 			toRaw = strings.TrimPrefix(arg, "--to=")
 		case strings.HasPrefix(arg, "--"):
-			return "", false, time.Time{}, time.Time{}, fmt.Errorf("export:oss: unknown flag %q", arg)
+			return "", false, exporter.ReportDates{}, fmt.Errorf("export:oss: unknown flag %q", arg)
 		default:
 			if filePath != "" {
-				return "", false, time.Time{}, time.Time{}, fmt.Errorf("export:oss: unexpected argument %q", arg)
+				return "", false, exporter.ReportDates{}, fmt.Errorf("export:oss: unexpected argument %q", arg)
 			}
 			filePath = arg
 		}
 	}
 	if filePath == "" {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("usage: app export:oss [--summary] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] <file.csv>")
+		return "", false, exporter.ReportDates{}, fmt.Errorf("usage: app export:oss [--summary] [--from=YYYY-MM-DD] [--to=YYYY-MM-DD] <file.csv>")
 	}
-
-	fromDate, err := exporter.ParseReportDate(fromRaw)
-	if err != nil {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("export:oss: %w", err)
+	dates, err = exporter.ParseReportDates(fromRaw, toRaw)
+	switch {
+	case errors.Is(err, exporter.ErrReportDatesIncomplete):
+		return "", false, exporter.ReportDates{}, fmt.Errorf("export:oss: --from and --to are required unless both are omitted")
+	case errors.Is(err, exporter.ErrReportDatesReversed):
+		return "", false, exporter.ReportDates{}, fmt.Errorf("export:oss: --to must be on or after --from")
+	case err != nil:
+		return "", false, exporter.ReportDates{}, fmt.Errorf("export:oss: %w", err)
 	}
-	toDate, err := exporter.ParseReportDate(toRaw)
-	if err != nil {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("export:oss: %w", err)
-	}
-	if fromDate.IsZero() && toDate.IsZero() {
-		now := time.Now().UTC()
-		year, month, _ := now.Date()
-		quarterStartMonth := time.Month(((int(month)-1)/3)*3 + 1)
-		fromDate = time.Date(year, quarterStartMonth, 1, 0, 0, 0, 0, time.UTC)
-		toDate = now
-	} else if fromDate.IsZero() || toDate.IsZero() {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("export:oss: --from and --to are required unless both are omitted")
-	}
-	toExclusive := exporter.ReportDateRangeEnd(toDate)
-	if !toExclusive.After(fromDate) {
-		return "", false, time.Time{}, time.Time{}, fmt.Errorf("export:oss: --to must be on or after --from")
-	}
-	return filePath, summary, fromDate, toExclusive, nil
+	return filePath, summary, dates, nil
 }
 
 func runImportBundleComponents(cfg *config.Config, log logger.Logger) error {
@@ -741,19 +911,91 @@ func runImportBundleComponents(cfg *config.Config, log logger.Logger) error {
 		if err != nil {
 			return nil, fmt.Errorf("bundle component repo: %w", err)
 		}
-		result, err := importer.NewBundleComponentImporter(productRepo, catalogApp.NewBundleService(productRepo, componentRepo, conn)).Import(ctx, f)
+		imp := importer.NewBundleComponentImporter(productRepo, catalogApp.NewBundleService(productRepo, componentRepo, conn))
+		result, err := imp.Import(ctx, f)
 		if err != nil {
 			return nil, fmt.Errorf("import bundle components: %w", err)
 		}
-		return &ioOutcome{
+		outcome := &ioOutcome{
 			Fields: map[string]interface{}{
 				"added":   result.Added,
 				"skipped": result.Skipped,
 				"errors":  len(result.Errors),
 			},
 			Errors: result.Errors,
-		}, nil
+		}
+		return outcome, fillKitPagePurge(ctx, log, cfg, conn, result.Parents, outcome)
 	})
+}
+
+// fillKitPagePurge records the kit-page purge on outcome. No parents leaves
+// cache_status purged and does not open the cache.
+func fillKitPagePurge(ctx context.Context, log logger.Logger, cfg *config.Config, conn *sql.DB, parents []string, outcome *ioOutcome) error {
+	if outcome.Fields == nil {
+		outcome.Fields = map[string]interface{}{}
+	}
+	if len(parents) == 0 {
+		outcome.Fields["cache_status"] = "purged"
+		outcome.Fields["cache_purged"] = 0
+		return nil
+	}
+	status, purged, warnings, warnEvent, purgeErr := applyKitPagePurge(ctx, log, cfg, conn, parents)
+	outcome.Fields["cache_status"] = status
+	outcome.Fields["cache_purged"] = purged
+	outcome.Warnings = warnings
+	outcome.WarningEvent = warnEvent
+	return purgeErr
+}
+
+// openKitPageCache resolves L2 for the bundle-component import. Tests replace it.
+var openKitPageCache = openConfiguredCache
+
+// kitPagePurgeTimeout is 10s plus 100ms per kit, capped at 5 minutes.
+func kitPagePurgeTimeout(parents int) time.Duration {
+	const floor = 10 * time.Second
+	const per = 100 * time.Millisecond
+	const ceiling = 5 * time.Minute
+	if parents < 0 {
+		parents = 0
+	}
+	extra := time.Duration(parents) * per
+	if extra < 0 || extra > ceiling-floor {
+		return ceiling
+	}
+	return floor + extra
+}
+
+// applyKitPagePurge deletes kit pages for parents before the import connection
+// closes. A listing-shell miss is a warning with cache_status purged: the kit
+// pages are already deleted. Open and kit-page delete failures return an error.
+func applyKitPagePurge(ctx context.Context, log logger.Logger, cfg *config.Config, conn *sql.DB, parents []string) (status string, purged int, warnings []string, warnEvent string, err error) {
+	pageCache, cacheErr := openKitPageCache(cfg, log, conn)
+	if cacheErr != nil {
+		log.Warn("import.bundle_components.cache_unavailable", map[string]interface{}{"error": cacheErr.Error()})
+		return "skipped", 0, nil, "", fmt.Errorf("import bundle components: kit page cache was not purged: %w", cacheErr)
+	}
+	defer closeConfiguredCache(pageCache)
+	purgeCtx, cancel := context.WithTimeout(ctx, kitPagePurgeTimeout(len(parents)))
+	defer cancel()
+	got, purgeErr := cacheApp.PurgeKitPages(purgeCtx, pageCache, parents)
+	if purgeErr != nil {
+		status = "failed"
+		if errors.Is(purgeErr, context.DeadlineExceeded) {
+			status = "timed_out"
+		}
+		log.Warn("import.bundle_components.cache_partial", map[string]interface{}{
+			"cache_status": status,
+			"cache_purged": got.Purged,
+			"error":        purgeErr.Error(),
+		})
+		return status, got.Purged, nil, "", fmt.Errorf("import bundle components: kit page cache was not purged (%d kit page(s) already deleted): %w", got.Purged, purgeErr)
+	}
+	if got.Listing != nil {
+		return "purged", got.Purged, []string{
+			fmt.Sprintf("kit page tags already deleted (%d); listing shells were not: %s", got.Purged, got.Listing.Error()),
+		}, "import.bundle_components.cache_listing", nil
+	}
+	return "purged", got.Purged, nil, "", nil
 }
 
 func runExportBundleComponents(cfg *config.Config, log logger.Logger) error {
@@ -1110,4 +1352,85 @@ func runExportDownloadableFiles(cfg *config.Config, log logger.Logger) error {
 			Errors: result.Errors,
 		}, nil
 	})
+}
+
+func runImportDownloadableGrantSettings(cfg *config.Config, log logger.Logger) error {
+	path, err := requireIOPath("import:downloadable-grant-settings")
+	if err != nil {
+		return err
+	}
+	return runIOCommand(cfg, log, ioCommandOpts{
+		Kind:          ioImport,
+		Path:          path,
+		StartEvent:    "import.downloadable_grant_settings.start",
+		CompleteEvent: "import.downloadable_grant_settings.complete",
+		RowErrorEvent: "import.downloadable_grant_settings.row_error",
+	}, func(ctx context.Context, conn *sql.DB, f *os.File, _ ioRegs) (*ioOutcome, error) {
+		productRepo, err := postgres.NewProductRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("product repo: %w", err)
+		}
+		settingsRepo, err := postgres.NewDownloadableGrantSettingsRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("grant settings repo: %w", err)
+		}
+		result, err := importer.NewDownloadableGrantSettingsImporter(productRepo, settingsRepo).WithTxStarter(conn).Import(ctx, f)
+		if err != nil {
+			return nil, fmt.Errorf("import downloadable grant settings: %w", err)
+		}
+		if len(result.Errors) == 0 {
+			auditGrantSettingsUpserts(ctx, conn, log, result.Applied)
+		}
+		return &ioOutcome{
+			Fields: map[string]interface{}{
+				"added":   result.Added,
+				"updated": result.Updated,
+				"skipped": result.Skipped,
+				"errors":  len(result.Errors),
+			},
+			Errors: result.Errors,
+		}, nil
+	})
+}
+
+func runExportDownloadableGrantSettings(cfg *config.Config, log logger.Logger) error {
+	path, err := requireIOPath("export:downloadable-grant-settings")
+	if err != nil {
+		return err
+	}
+	return runIOCommand(cfg, log, ioCommandOpts{
+		Kind:          ioExport,
+		Path:          path,
+		StartEvent:    "export.downloadable_grant_settings.start",
+		CompleteEvent: "export.downloadable_grant_settings.complete",
+		RowErrorEvent: "export.downloadable_grant_settings.row_error",
+		AtomicExport:  true,
+		TempPrefix:    "downloadable-grant-settings-export-*.csv",
+	}, func(ctx context.Context, conn *sql.DB, f *os.File, _ ioRegs) (*ioOutcome, error) {
+		settingsRepo, err := postgres.NewDownloadableGrantSettingsRepo(conn)
+		if err != nil {
+			return nil, fmt.Errorf("grant settings repo: %w", err)
+		}
+		result, err := exporter.NewDownloadableGrantSettingsExporter(settingsRepo).Export(ctx, f)
+		if err != nil {
+			return nil, fmt.Errorf("export downloadable grant settings: %w", err)
+		}
+		return &ioOutcome{
+			Fields: map[string]interface{}{
+				"rows":    result.Rows,
+				"skipped": result.Skipped,
+				"errors":  len(result.Errors),
+			},
+			Errors: result.Errors,
+		}, nil
+	})
+}
+
+func auditGrantSettingsUpserts(ctx context.Context, conn *sql.DB, log logger.Logger, rows []download.GrantSettings) {
+	for _, row := range rows {
+		auditCLIActionDetails(ctx, conn, log, adminApp.AuditDownloadableSettingsPut, "product", row.ProductID, map[string]interface{}{
+			"expiry_days":    row.ExpiryDays,
+			"download_limit": row.DownloadLimit,
+		}, nil)
+	}
 }

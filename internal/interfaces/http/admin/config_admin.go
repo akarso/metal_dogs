@@ -12,7 +12,10 @@ import (
 
 	"github.com/akarso/shopanda/internal/application/admin"
 	cartApp "github.com/akarso/shopanda/internal/application/cart"
+	catalogApp "github.com/akarso/shopanda/internal/application/catalog"
 	domainCfg "github.com/akarso/shopanda/internal/domain/config"
+	"github.com/akarso/shopanda/internal/domain/locale"
+	"github.com/akarso/shopanda/internal/domain/tax"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	appconfig "github.com/akarso/shopanda/internal/platform/config"
 	"github.com/akarso/shopanda/internal/platform/httpx"
@@ -38,6 +41,7 @@ type ConfigAdminHandler struct {
 	testEmailFunc SMTPTestFunc
 	auditor       *admin.Auditor
 	pluginConfigs *plugin.ConfigRegistry
+	afterSave     func(ctx context.Context, keys []string) error
 }
 
 const redactedSecretValue = "***"
@@ -72,15 +76,27 @@ var configGroupKeys = map[string][]string{
 	},
 	"currency": {
 		"default_currency",
-		"currency.display_format",
 	},
 	"tax": {
 		"tax.default_class",
 		"tax.included",
+		"tax.display_net_price",
+		"tax.display_tax_amount",
+		"tax.display_tax_rate",
 	},
 	"marketing": {
 		"marketing.cart_recovery.enabled",
 		"marketing.cart_recovery.delay_hours",
+		catalogApp.ConfigKeySimilarProductsEnabled,
+		catalogApp.ConfigKeyUpsellEnabled,
+		catalogApp.ConfigKeyCrossSellEnabled,
+	},
+	// PR-2210: regional settings, each a shop value a store can override.
+	"regional": {
+		locale.ConfigKeyFormat,
+		locale.ConfigKeyTimeZone,
+		locale.ConfigKeyWeightUnit,
+		locale.ConfigKeyFirstDayOfWeek,
 	},
 	"legal": {
 		"legal.omnibus_enabled",
@@ -103,9 +119,11 @@ var configKeyScopes = map[string]string{
 	"store.address":                    configScopeStore,
 	"store.logo":                       configScopeStore,
 	"default_currency":                 configScopeStore,
-	"currency.display_format":          configScopeStore,
 	"tax.default_class":                configScopeStore,
 	"tax.included":                     configScopeStore,
+	"tax.display_net_price":            configScopeStore,
+	"tax.display_tax_amount":           configScopeStore,
+	"tax.display_tax_rate":             configScopeStore,
 	"legal.omnibus_enabled":            configScopeStore,
 	"legal.weee_enabled":               configScopeStore,
 	"legal.weee_producer_registration": configScopeStore,
@@ -115,6 +133,10 @@ var configKeyScopes = map[string]string{
 	"legal.gpsr_manufacturer_name":     configScopeStore,
 	"legal.gpsr_manufacturer_contact":  configScopeStore,
 	"legal.oss_enabled":                configScopeStore,
+	locale.ConfigKeyFormat:             configScopeStore,
+	locale.ConfigKeyTimeZone:           configScopeStore,
+	locale.ConfigKeyWeightUnit:         configScopeStore,
+	locale.ConfigKeyFirstDayOfWeek:     configScopeStore,
 }
 
 // NewConfigAdminHandler creates a ConfigAdminHandler.
@@ -222,6 +244,14 @@ func (h *ConfigAdminHandler) Update() http.HandlerFunc {
 			return
 		}
 		storeID := ResolveStoreScopeID(r)
+		if v, ok := entries[locale.ConfigKeyTimeZone]; ok && v == "" && storeID == "" {
+			// Only a store may clear it (to use the shop value); a blank shop
+			// value would bring back the Phase 21 promotion key.
+			err := apperror.Validation(locale.ConfigKeyTimeZone + " must be a time zone name such as " + locale.DefaultTimeZone)
+			h.auditConfigError(r, admin.AuditSettingsChange, "config_group", "", map[string]interface{}{"entries_count": len(entries)}, err)
+			httpshared.JSONError(w, err)
+			return
+		}
 		persisted := make(map[string]interface{}, len(entries))
 		for key, value := range entries {
 			targetKey := key
@@ -233,6 +263,11 @@ func (h *ConfigAdminHandler) Update() http.HandlerFunc {
 
 		if err := h.repo.SetMany(r.Context(), persisted); err != nil {
 			h.restorePluginRuntimeConfig(pluginSnapshot)
+			h.auditConfigError(r, admin.AuditSettingsChange, "config_group", "", map[string]interface{}{"entries_count": len(entries), "store_id": storeID}, err)
+			httpshared.JSONError(w, err)
+			return
+		}
+		if err := h.runAfterSave(r.Context(), entries); err != nil {
 			h.auditConfigError(r, admin.AuditSettingsChange, "config_group", "", map[string]interface{}{"entries_count": len(entries), "store_id": storeID}, err)
 			httpshared.JSONError(w, err)
 			return
@@ -392,7 +427,14 @@ func (h *ConfigAdminHandler) applyPluginRuntimeConfig(entries map[string]interfa
 	if h.pluginConfigs == nil || len(entries) == 0 {
 		return nil
 	}
-	return h.pluginConfigs.ApplyToConfig(h.cfg, entries)
+	// Core keys are not plugin fields; only plugin keys change runtime config.
+	pluginEntries := make(map[string]interface{}, len(entries))
+	for key, value := range entries {
+		if h.pluginConfigs.HasKey(key) {
+			pluginEntries[key] = value
+		}
+	}
+	return h.pluginConfigs.ApplyToConfig(h.cfg, pluginEntries)
 }
 
 func (h *ConfigAdminHandler) snapshotPluginRuntimeConfig(entries map[string]interface{}) map[string]interface{} {
@@ -414,9 +456,12 @@ func (h *ConfigAdminHandler) defaultValue(key string) interface{} {
 		return h.pluginConfigs.ValueFromConfig(h.cfg, key)
 	}
 	switch key {
-	case "store.address", "store.logo", "currency.display_format", "tax.default_class":
+	case "store.address", "store.logo", "tax.default_class":
 		return ""
-	case "tax.included":
+	case tax.PricesIncludeTaxConfigKey, tax.DisplayTaxRateConfigKey:
+		// Unset means on: prices include tax and the rate shows (PR-1913g/d).
+		return true
+	case tax.DisplayNetPriceConfigKey, tax.DisplayTaxAmountConfigKey:
 		return false
 	case "legal.omnibus_enabled":
 		return true
@@ -436,8 +481,12 @@ func (h *ConfigAdminHandler) defaultValue(key string) interface{} {
 		return false
 	case "marketing.cart_recovery.enabled":
 		return true
+	case catalogApp.ConfigKeySimilarProductsEnabled, catalogApp.ConfigKeyUpsellEnabled, catalogApp.ConfigKeyCrossSellEnabled:
+		return true
 	case "marketing.cart_recovery.delay_hours":
 		return 24
+	case locale.ConfigKeyTimeZone:
+		return locale.DefaultTimeZone
 	case "mail.smtp.host":
 		return h.cfg.Mail.SMTP.Host
 	case "mail.smtp.port":
@@ -571,6 +620,38 @@ func (h *ConfigAdminHandler) normalizeUpdateEntries(ctx context.Context, entries
 			normalized[key] = coerced
 			continue
 		}
+		if isTaxSwitchKey(key) {
+			on, ok := value.(bool)
+			if !ok {
+				return nil, apperror.Validation(key + " must be a boolean")
+			}
+			normalized[key] = on
+			continue
+		}
+		if key == tax.DefaultClassConfigKey {
+			class, err := parseTaxDefaultClass(value)
+			if err != nil {
+				return nil, apperror.Validation(err.Error())
+			}
+			normalized[key] = class
+			continue
+		}
+		if parse, ok := regionalParsers[key]; ok {
+			v, err := parse(value)
+			if err != nil {
+				return nil, apperror.Validation(err.Error())
+			}
+			normalized[key] = v
+			continue
+		}
+		if catalogApp.IsRecommendationSwitchKey(key) {
+			on, ok := value.(bool)
+			if !ok {
+				return nil, apperror.Validation(key + " must be a boolean")
+			}
+			normalized[key] = on
+			continue
+		}
 		if key == "marketing.cart_recovery.enabled" {
 			coerced, err := coerceMarketingEnabled(value)
 			if err != nil {
@@ -582,6 +663,49 @@ func (h *ConfigAdminHandler) normalizeUpdateEntries(ctx context.Context, entries
 		normalized[key] = value
 	}
 	return normalized, nil
+}
+
+// isTaxSwitchKey reports the on/off tax settings: prices include tax and
+// the product page VAT note switches (PR-1913d).
+func isTaxSwitchKey(key string) bool {
+	switch key {
+	case tax.PricesIncludeTaxConfigKey, tax.DisplayNetPriceConfigKey, tax.DisplayTaxAmountConfigKey, tax.DisplayTaxRateConfigKey:
+		return true
+	}
+	return false
+}
+
+// parseTaxDefaultClass accepts a known tax class (any case) or "" (a store
+// then uses the shop value; the shop then uses standard). PR-1913c.
+func parseTaxDefaultClass(value interface{}) (string, error) {
+	s, ok := value.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string", tax.DefaultClassConfigKey)
+	}
+	s = strings.ToLower(strings.TrimSpace(s))
+	if s == "" || tax.IsKnownClass(s) {
+		return s, nil
+	}
+	return "", fmt.Errorf("%s must be one of %s", tax.DefaultClassConfigKey, strings.Join(tax.KnownClasses(), ", "))
+}
+
+// regionalParsers validate and normalize the regional settings. "" is
+// allowed: for a store it means "use the shop value", for the shop "the
+// default" (time zone Europe/Warsaw, the rest from the store country).
+var regionalParsers = map[string]func(interface{}) (string, error){
+	locale.ConfigKeyFormat:         locale.ParseFormat,
+	locale.ConfigKeyWeightUnit:     locale.ParseWeightUnit,
+	locale.ConfigKeyFirstDayOfWeek: locale.ParseFirstDayOfWeek,
+	locale.ConfigKeyTimeZone: func(value interface{}) (string, error) {
+		if s, ok := value.(string); ok && strings.TrimSpace(s) == "" {
+			return "", nil
+		}
+		loc, err := locale.ParseTimeZone(value)
+		if err != nil {
+			return "", err
+		}
+		return loc.String(), nil
+	},
 }
 
 func (h *ConfigAdminHandler) redactEntries(entries map[string]interface{}) map[string]interface{} {
@@ -658,13 +782,9 @@ func redactSecretValue(value interface{}) interface{} {
 func keysForGroup(group string, pluginConfigs *plugin.ConfigRegistry) ([]string, error) {
 	if group == "plugins" {
 		if pluginConfigs == nil {
-			return nil, fmt.Errorf("unknown config group")
+			return []string{}, nil
 		}
-		keys := pluginConfigs.Keys()
-		if len(keys) == 0 {
-			return nil, fmt.Errorf("unknown config group")
-		}
-		return keys, nil
+		return pluginConfigs.Keys(), nil
 	}
 	if group == "" {
 		keys := make([]string, 0)

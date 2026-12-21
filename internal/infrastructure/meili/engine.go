@@ -281,6 +281,7 @@ type document struct {
 	VisibleInSearch     bool                   `json:"visible_in_search"`
 	VisibleIndividually bool                   `json:"visible_individually"`
 	Purchasable         bool                   `json:"purchasable"`
+	HiddenAtZeroStock   bool                   `json:"hidden_zero_stock"`
 }
 
 // categoryDocument is the document shape for the categories index.
@@ -325,6 +326,7 @@ func productToDocMap(p search.Product) map[string]interface{} {
 		"visible_in_search":    p.VisibleInSearch,
 		"visible_individually": p.VisibleIndividually,
 		"purchasable":          p.Purchasable,
+		"hidden_zero_stock":    p.HiddenAtZeroStock, // PR-1983
 	}
 	if status := strings.TrimSpace(p.Status); status != "" {
 		doc["status"] = status
@@ -417,6 +419,19 @@ func buildSearchRequest(q search.SearchQuery) searchRequest {
 // always ANDed (defense in depth alongside index-time EffectiveAxis). Visibility
 // bools use MeiliVisibilityEqualsTrue so documents missing the new attrs fail
 // open until reindex (aligned with Postgres DEFAULT true).
+func filterBoundInt64(v interface{}) (int64, bool) {
+	switch n := v.(type) {
+	case int64:
+		return n, true
+	case int:
+		return int64(n), true
+	case float64:
+		return int64(n), true
+	default:
+		return 0, false
+	}
+}
+
 func buildFilterExpression(filters map[string]interface{}, requireActive bool) string {
 	var parts []string
 	if requireActive {
@@ -430,11 +445,35 @@ func buildFilterExpression(filters map[string]interface{}, requireActive bool) s
 			parts = append(parts, fmt.Sprintf("price >= %v", v))
 		case "price_max":
 			parts = append(parts, fmt.Sprintf("price <= %v", v))
-		case "in_stock":
-			parts = append(parts, fmt.Sprintf("in_stock = %v", v))
+		case "price":
+			if priceMap, ok := v.(map[string]interface{}); ok {
+				if n, ok := filterBoundInt64(priceMap["gt"]); ok {
+					parts = append(parts, fmt.Sprintf("price > %d", n))
+				}
+				if n, ok := filterBoundInt64(priceMap["gte"]); ok {
+					parts = append(parts, fmt.Sprintf("price >= %d", n))
+				}
+				if n, ok := filterBoundInt64(priceMap["lt"]); ok {
+					parts = append(parts, fmt.Sprintf("price < %d", n))
+				}
+				if n, ok := filterBoundInt64(priceMap["lte"]); ok {
+					parts = append(parts, fmt.Sprintf("price <= %d", n))
+				}
+			}
+		case search.FilterInStock:
+			// PR-1983b: only true filters; false is not an "out of stock" filter.
+			if search.FilterBoolTrue(v) {
+				parts = append(parts, "in_stock = true")
+			}
 		case search.FilterVisibleInSearch, search.FilterVisibleInCatalog, search.FilterPurchasable:
 			if search.FilterBoolTrue(v) {
 				parts = append(parts, search.MeiliVisibilityEqualsTrue(k))
+			}
+		case search.FilterHideZeroStock:
+			// PR-1983: "!= true" also matches documents indexed before the
+			// field existed (fail-open until reindex).
+			if search.FilterBoolTrue(v) {
+				parts = append(parts, "hidden_zero_stock != true")
 			}
 		case search.FilterType:
 			if typeStr, ok := search.SanitizeFilterType(v); ok {
@@ -526,6 +565,7 @@ func defaultSettings() indexSettings {
 			"category_ids", "price", "in_stock",
 			"type", "status",
 			"visible_in_catalog", "visible_in_search", "visible_individually", "purchasable",
+			"hidden_zero_stock",
 		},
 		SortableAttributes:  []string{"price", "name", "created_at"},
 		DisplayedAttributes: []string{"*"},

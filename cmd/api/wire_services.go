@@ -20,10 +20,12 @@ import (
 	assetsApp "github.com/akarso/shopanda/internal/application/assets"
 	assignmentApp "github.com/akarso/shopanda/internal/application/assignment"
 	authApp "github.com/akarso/shopanda/internal/application/auth"
+	"github.com/akarso/shopanda/internal/application/backinstock"
 	cacheApp "github.com/akarso/shopanda/internal/application/cache"
 	cartApp "github.com/akarso/shopanda/internal/application/cart"
 	catalogApp "github.com/akarso/shopanda/internal/application/catalog"
 	checkoutApp "github.com/akarso/shopanda/internal/application/checkout"
+	checkoutMethodApp "github.com/akarso/shopanda/internal/application/checkoutmethod"
 	cmsApp "github.com/akarso/shopanda/internal/application/cms"
 	"github.com/akarso/shopanda/internal/application/composition"
 	downloadApp "github.com/akarso/shopanda/internal/application/download"
@@ -33,14 +35,18 @@ import (
 	hooksApp "github.com/akarso/shopanda/internal/application/hooks"
 	importctxApp "github.com/akarso/shopanda/internal/application/importctx"
 	integrationApp "github.com/akarso/shopanda/internal/application/integration"
+	inventoryApp "github.com/akarso/shopanda/internal/application/inventory"
+	invoiceapp "github.com/akarso/shopanda/internal/application/invoice"
 	jobsApp "github.com/akarso/shopanda/internal/application/jobs"
 	mediaApp "github.com/akarso/shopanda/internal/application/media"
 	mfaApp "github.com/akarso/shopanda/internal/application/mfa"
 	"github.com/akarso/shopanda/internal/application/notification"
 	orderApp "github.com/akarso/shopanda/internal/application/order"
+	"github.com/akarso/shopanda/internal/application/paymentsettle"
 	"github.com/akarso/shopanda/internal/application/pluginreport"
 	portsapp "github.com/akarso/shopanda/internal/application/ports"
 	appPricing "github.com/akarso/shopanda/internal/application/pricing"
+	refundApp "github.com/akarso/shopanda/internal/application/refund"
 	returnsApp "github.com/akarso/shopanda/internal/application/returns"
 	reviewsApp "github.com/akarso/shopanda/internal/application/reviews"
 	"github.com/akarso/shopanda/internal/application/rewrite"
@@ -48,15 +54,22 @@ import (
 	searchApp "github.com/akarso/shopanda/internal/application/search"
 	setupApp "github.com/akarso/shopanda/internal/application/setup"
 	shippingApp "github.com/akarso/shopanda/internal/application/shipping"
+	"github.com/akarso/shopanda/internal/application/siteidentity"
 	slotsApp "github.com/akarso/shopanda/internal/application/slots"
 	storecreditApp "github.com/akarso/shopanda/internal/application/storecredit"
+	storeidentity "github.com/akarso/shopanda/internal/application/storeidentity"
+	taxapp "github.com/akarso/shopanda/internal/application/tax"
 	themeapp "github.com/akarso/shopanda/internal/application/theme"
+	voucherApp "github.com/akarso/shopanda/internal/application/voucher"
 	webhookApp "github.com/akarso/shopanda/internal/application/webhook"
+	wordingapp "github.com/akarso/shopanda/internal/application/wording"
 	domainadmin "github.com/akarso/shopanda/internal/domain/admin"
 	"github.com/akarso/shopanda/internal/domain/cache"
 	"github.com/akarso/shopanda/internal/domain/catalog"
+	"github.com/akarso/shopanda/internal/domain/checkoutmethod"
 	"github.com/akarso/shopanda/internal/domain/customer"
 	domaindownload "github.com/akarso/shopanda/internal/domain/download"
+	"github.com/akarso/shopanda/internal/domain/i18n"
 	"github.com/akarso/shopanda/internal/domain/invoice"
 	"github.com/akarso/shopanda/internal/domain/jobs"
 	"github.com/akarso/shopanda/internal/domain/mail"
@@ -68,11 +81,14 @@ import (
 	"github.com/akarso/shopanda/internal/domain/rbac"
 	"github.com/akarso/shopanda/internal/domain/search"
 	"github.com/akarso/shopanda/internal/domain/shipping"
+	domainTax "github.com/akarso/shopanda/internal/domain/tax"
 	"github.com/akarso/shopanda/internal/domain/translation"
+	domainvoucher "github.com/akarso/shopanda/internal/domain/voucher"
 	"github.com/akarso/shopanda/internal/infrastructure/imaging"
 	"github.com/akarso/shopanda/internal/infrastructure/invoicepdf"
 	"github.com/akarso/shopanda/internal/infrastructure/postgres"
 	smtpmail "github.com/akarso/shopanda/internal/infrastructure/smtp"
+	"github.com/akarso/shopanda/internal/infrastructure/voucherpdf"
 	"github.com/akarso/shopanda/internal/infrastructure/webhook"
 	"github.com/akarso/shopanda/internal/platform/config"
 	"github.com/akarso/shopanda/internal/platform/event"
@@ -89,6 +105,7 @@ import (
 
 type serveRuntime struct {
 	repos *serveRepos
+	db    *sql.DB
 
 	pluginApp *plugin.App
 	bus       *event.Bus
@@ -103,51 +120,76 @@ type serveRuntime struct {
 
 	metricsRecorder metrics.Recorder
 
+	// messageCatalog is the shop wording catalog (PR-2231): installed packs
+	// above the core packs. Templates and emails read it from PR-2232.
+	messageCatalog *i18n.Catalog
+	// wording is the merchant's wording overrides (PR-2239), the top layer
+	// of messageCatalog; serve reloads it every wording.ReloadInterval.
+	wording      *wordingapp.Service
+	wordingAdmin *admin.WordingAdminHandler
+
 	searchEngine search.SearchEngine
 
 	tokenParser  *authApp.ValidatingTokenParser
 	jwtIssuer    *jwt.Issuer
 	jwtSecretStr string
 
+	// claimAPIOrders / claimAPIAuther override repos.orderRepo and authService for
+	// attachStorefrontClaimAPI in tests (production leaves both nil). Claim and
+	// link services are still constructed unconditionally.
+	claimAPIOrders order.OrderRepository
+	claimAPIAuther orderApp.OrderAuther
+
 	pdp *composition.Pipeline[composition.ProductContext]
 	plp *composition.Pipeline[composition.ListingContext]
 
-	cartService              *cartApp.Service
-	checkoutService          *checkoutApp.Service
-	authService              *authApp.Service
-	accountService           *accountApp.Service
-	returnService            *returnsApp.Service
-	hookRegistry             *hooksApp.Registry
-	extensionValueService    *extensionApp.ValueService
-	setupService             *setupApp.Service
-	bundleService            *catalogApp.BundleService
-	groupedService           *catalogApp.GroupedService
-	linkedEligibilityService *catalogApp.LinkedEligibilityService
-	productAssignmentService *assignmentApp.Service
-	assignmentFlow           *assignmentApp.Flow
-	downloadGrantService     *downloadApp.Service
+	cartService                *cartApp.Service
+	checkoutService            *checkoutApp.Service
+	authService                *authApp.Service
+	accountService             *accountApp.Service
+	returnService              *returnsApp.Service
+	hookRegistry               *hooksApp.Registry
+	extensionValueService      *extensionApp.ValueService
+	setupService               *setupApp.Service
+	bundleService              *catalogApp.BundleService
+	groupedService             *catalogApp.GroupedService
+	configurableBindingService *catalogApp.ConfigurableVariantBindingService
+	linkedEligibilityService   *catalogApp.LinkedEligibilityService
+	productAssignmentService   *assignmentApp.Service
+	assignmentFlow             *assignmentApp.Flow
+	downloadGrantService       *downloadApp.Service
+	voucherService             *voucherApp.Service
 
-	menuResolver    *cmsApp.MenuResolver
-	blockResolver   *cmsApp.BlockResolver
-	visibilityFacts catalog.VisibilityFactsSource
-	visibilityOpts  catalog.VisibilityOptions
-	shippingReg     *shipping.ProviderRegistry
-	payRegistry     *payment.ProviderRegistry
-	slotRegistry    *slotsApp.Registry
-	assetRegistry   *assetsApp.Registry
-	attributeStore  *adminApp.AttributeStore
+	menuResolver       *cmsApp.MenuResolver
+	blockResolver      *cmsApp.BlockResolver
+	visibilityFacts    catalog.VisibilityFactsSource
+	visibilityOpts     catalog.VisibilityOptions
+	methodAvailability *checkoutMethodApp.Availability
+	payRegistry        *payment.ProviderRegistry
+	slotRegistry       *slotsApp.Registry
+	assetRegistry      *assetsApp.Registry
+	attributeStore     *adminApp.AttributeStore
 
 	log logger.Logger
 
 	productHandler                 *storefront.ProductHandler
 	productAdmin                   *admin.ProductAdminHandler
+	productBatchAttributesAdmin    *admin.ProductBatchAttributesHandler
 	productCompositionAdmin        *admin.ProductCompositionAdminHandler
 	linkedEligibilityAdmin         *admin.LinkedEligibilityAdminHandler
+	productRelations               *catalogApp.ProductRelations
+	productRelationsAdmin          *admin.ProductRelationsAdminHandler
+	productDocuments               *catalogApp.ProductDocuments
+	productDocumentsAdmin          *admin.ProductDocumentsAdminHandler
 	downloadableFileAdmin          *admin.DownloadableFileAdminHandler
 	downloadGrantAdmin             *admin.DownloadGrantAdminHandler
+	voucherAdmin                   *admin.VoucherAdminHandler
+	voucherSettingsAdmin           *admin.VoucherSettingsAdminHandler
 	downloadableFileService        *catalogApp.DownloadableFileService
 	productTranslationAdmin        *admin.ProductTranslationAdminHandler
 	productPriceAdmin              *admin.ProductPriceAdminHandler
+	priceCurrencyAdmin             *admin.PriceCurrencyAdminHandler
+	priceGridAdmin                 *admin.PriceGridAdminHandler
 	variantHandler                 *storefront.VariantHandler
 	cartHandler                    *storefront.CartHandler
 	orderHandler                   *storefront.OrderHandler
@@ -178,6 +220,7 @@ type serveRuntime struct {
 	mediaHandler                   *admin.MediaHandler
 	mediaStorage                   media.Storage
 	configAdmin                    *admin.ConfigAdminHandler
+	regionalAdmin                  *admin.RegionalAdminHandler
 	schemaHandler                  *admin.SchemaHandler
 	pageHandler                    *storefront.PageHandler
 	pageAdmin                      *admin.PageAdminHandler
@@ -194,15 +237,38 @@ type serveRuntime struct {
 	extensionSlotAdmin             *admin.ExtensionSlotAdminHandler
 	extensionPortAdmin             *admin.ExtensionPortAdminHandler
 	inventoryAdmin                 *admin.InventoryAdminHandler
+	stockSettingsAdmin             *admin.StockSettingsAdminHandler
+	backInStockAdmin               *admin.BackInStockAdminHandler // PR-2114
+	stockRules                     *inventoryApp.StockRules
+	backInStock                    *backinstock.Service // PR-1984
 	storeAdmin                     *admin.StoreAdminHandler
+	storeIdentitySvc               *storeidentity.Service
+	storeIdentityAdmin             *admin.StoreIdentityAdminHandler
+	storeIdentityHandler           *storefront.StoreIdentityHandler
+	siteIdentitySvc                *siteidentity.Service
+	mediaService                   *mediaApp.Service
+	siteIdentityAdmin              *admin.SiteIdentityAdminHandler
+	taxRateAdmin                   *admin.TaxRateAdminHandler
+	themeCatalog                   *themeapp.Catalog
+	themesAdmin                    *admin.ThemesAdminHandler
+	resolvedThemePath              string
+	defaultStoreID                 string
+	emailTemplateAdmin             *admin.EmailTemplateAdminHandler
+	mailTemplates                  *mail.Templates
+	emailLayout                    mail.Layout
+	mailer                         mail.Mailer
 	auditLogAdmin                  *admin.AuditLogAdminHandler
 	webhookEndpointAdmin           *admin.WebhookEndpointAdminHandler
 	integrationIdempotencyAdmin    *admin.IntegrationIdempotencyAdminHandler
 	shippingZoneAdmin              *admin.ShippingZoneAdminHandler
+	checkoutMethodAdmin            *admin.CheckoutMethodAdminHandler
 	customerAdmin                  *admin.CustomerAdminHandler
 	adminUserHandler               *admin.AdminUserHandler
 	setupHandler                   *shophttp.SetupHandler
 	adminRoleHandler               *admin.AdminRoleHandler
+	adminRoleService               *adminroleApp.Service
+	pendingPaymentExpiry           *paymentsettle.PendingExpiry
+	extensionFieldService          *extensionApp.FieldService
 	storeCreditAdmin               *admin.StoreCreditAdminHandler
 	storeCreditAccount             *storefront.StoreCreditAccountHandler
 	jobAdmin                       *admin.JobAdminHandler
@@ -219,12 +285,48 @@ type serveRuntime struct {
 	checkoutHandler                *storefront.CheckoutHandler
 }
 
+func purgeStorefrontTag(ctx context.Context, backend cache.Cache, obs *cacheApp.FPCObserver, log logger.Logger, tag, event string, fields map[string]interface{}) error {
+	n, err := cacheApp.DeleteTagRetry(ctx, backend, tag)
+	if tag == "" || backend == nil {
+		return nil
+	}
+	if fields == nil {
+		fields = map[string]interface{}{}
+	}
+	fields["tag"] = tag
+	if err != nil {
+		log.Error(event+".failed", err, fields)
+		return err
+	}
+	if n > 0 {
+		if obs != nil {
+			obs.Purge(metrics.FPCPurgeTagInvalidation, n)
+		}
+		fields["deleted"] = n
+		log.Info(event, fields)
+	}
+	return nil
+}
+
+func newProviderRefundHandler(payments payment.PaymentRepository, registry *payment.ProviderRegistry, bus *event.Bus) *admin.RefundHandler {
+	for _, method := range registry.Methods() {
+		if _, ok := registry.Refunder(method); ok {
+			return admin.NewRefundHandler(payments, registry.Refunder, bus)
+		}
+	}
+	return nil
+}
+
 func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos *serveRepos, metricsRecorder metrics.Recorder, initCtx context.Context) (rt *serveRuntime, err error) {
 	if metricsRecorder == nil {
 		metricsRecorder = metrics.Noop()
 	}
 	if initCtx == nil {
 		initCtx = context.Background()
+	}
+	messageCatalog, err := loadMessageCatalog(cfg.I18n.PacksDir, log)
+	if err != nil {
+		return nil, err
 	}
 	// Event bus (created early for plugin init and later handlers).
 	bus := event.NewBus(log)
@@ -238,10 +340,53 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	exportRegistry := exportctxApp.NewRegistry(log)
 	promotionEvaluators := promotion.NewEvaluatorRegistry()
 	slotRegistry := slotsApp.NewRegistry(log)
-	if cfg.Frontend.Enabled && cfg.Frontend.ThemePath != "" {
-		if anchors, anchorErr := themeapp.DeclaredAnchorsFromDir(cfg.Frontend.ThemePath); anchorErr != nil {
+	themeCatalog := &themeapp.Catalog{
+		ThemesDir: cfg.Frontend.ThemesDir,
+		ThemePath: cfg.Frontend.ThemePath,
+		Config:    repos.configRepo,
+		Log:       log,
+		ProbeLoad: func(path string) error {
+			if _, err := themeapp.Load(path); err != nil {
+				return err
+			}
+			if !cfg.Frontend.StrictSlotMarkers {
+				return nil
+			}
+			anchors, err := themeapp.DeclaredAnchorsFromDir(path)
+			if err != nil {
+				return err
+			}
+			_, err = themeapp.ValidateDeclaredAnchors(anchors, true)
+			return err
+		},
+	}
+	themeLoadPath := cfg.Frontend.ThemePath
+	var bootDefaultStoreID string
+	if cfg.Frontend.Enabled {
+		st, storeErr := repos.storeRepo.FindDefault(initCtx)
+		if storeErr != nil {
+			return nil, fmt.Errorf("theme resolve: default store: %w", storeErr)
+		}
+		if st != nil {
+			bootDefaultStoreID = st.ID
+			active, resolveErr := themeCatalog.Resolve(initCtx, st.ID)
+			if resolveErr != nil {
+				return nil, fmt.Errorf("theme resolve: %w", resolveErr)
+			}
+			themeLoadPath = active.Path
+			if active.Warning != "" {
+				log.Warn("theme.resolve.fallback", map[string]interface{}{
+					"code":    active.Code,
+					"path":    active.Path,
+					"warning": active.Warning,
+				})
+			}
+		}
+	}
+	if cfg.Frontend.Enabled && themeLoadPath != "" {
+		if anchors, anchorErr := themeapp.DeclaredAnchorsFromDir(themeLoadPath); anchorErr != nil {
 			log.Warn("slots.theme_markers.load_failed", map[string]interface{}{
-				"theme_path": cfg.Frontend.ThemePath,
+				"theme_path": themeLoadPath,
 				"error":      anchorErr.Error(),
 			})
 		} else {
@@ -249,7 +394,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 			for _, anchor := range unknown {
 				log.Warn("slots.theme.unknown_anchor", map[string]interface{}{
 					"anchor":     anchor,
-					"theme_path": cfg.Frontend.ThemePath,
+					"theme_path": themeLoadPath,
 				})
 			}
 			if valErr != nil {
@@ -314,7 +459,9 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		return nil, fmt.Errorf("load extension fields: %w", err)
 	}
 	pluginApp.WarnUnownedPluginOnlyFields()
-	extensionFieldService := extensionApp.NewFieldService(extensionRegistry, repos.extensionFieldRepo)
+	// Enum option labels may only use store languages (PR-1957).
+	extensionFieldService := extensionApp.NewFieldService(extensionRegistry, repos.extensionFieldRepo).
+		WithLanguages(wordingapp.StoreLanguages{Stores: repos.storeRepo})
 	extensionValueService := extensionApp.NewValueService(extensionRegistry, repos.extensionValueRepo)
 	if ordersPort, ok := pluginApp.OrdersPort(); ok {
 		// Same Attach as runWorker (attachOrderLineExtensions); serve already
@@ -344,8 +491,23 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		return nil, err
 	}
 
+	// PR-2239: merchant wording above every pack; saving purges the cached
+	// pages of that language. The cache comes from setupWorker, which
+	// already needs the catalog, so the purge binds it afterwards.
+	var purgeLanguage func(ctx context.Context, lang string)
+	wordingSvc, servingCatalog, err := newWording(initCtx, messageCatalog, repos.translationRepo, repos.storeRepo,
+		func(ctx context.Context, lang string) {
+			if purgeLanguage != nil {
+				purgeLanguage(ctx, lang)
+			}
+		}, log)
+	if err != nil {
+		return nil, err
+	}
+	messageCatalog = servingCatalog
+
 	// Job queue, worker, mailer, cache — shared setup.
-	jobWorker, jobQueue, appCache, fpcObs, err := setupWorker(conn, cfg, log, pluginApp, metricsRecorder)
+	jobWorker, jobQueue, appCache, fpcObs, err := setupWorker(conn, cfg, log, pluginApp, metricsRecorder, messageCatalog)
 	if err != nil {
 		return nil, err
 	}
@@ -358,6 +520,11 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 			rateLimitClose()
 		}
 	}()
+	purgeLanguage = func(ctx context.Context, lang string) {
+		// A failed purge is logged; those pages expire with their TTL.
+		_ = purgeStorefrontTag(ctx, appCache, fpcObs, log, cacheApp.LanguageTag(lang), "wording.fpc_purged",
+			map[string]interface{}{"language": lang})
+	}
 	if err := integrationApp.RegisterSyncJobEventTriggers(pluginApp, bus, jobQueue, log); err != nil {
 		return nil, fmt.Errorf("sync job event triggers: %w", err)
 	}
@@ -407,10 +574,15 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	if !ok {
 		return nil, fmt.Errorf("queue driver %q does not support job admin actions", cfg.Queue.Driver)
 	}
+	jobsGridPort, ok := jobQueue.(jobs.GridAdmin) // PR-1918g
+	if !ok {
+		return nil, fmt.Errorf("queue driver %q does not support the jobs grid", cfg.Queue.Driver)
+	}
 	jobsService, err := jobsApp.NewService(jobsReader, jobsAdminPort)
 	if err != nil {
 		return nil, fmt.Errorf("jobs service: %w", err)
 	}
+	jobsService.WithGrid(jobsGridPort)
 
 	// Scheduler admin (PR-1030) — always Postgres-backed (List/SetEnabled
 	// work regardless of which process registered/runs the scheduler; see
@@ -431,18 +603,49 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 
 	// Email notifications (needs jobQueue from setupWorker).
 	mailTemplates := mail.NewTemplates()
+	mailTemplates.SetMessages(messageCatalog) // PR-2237: t / tn in emails
 	notification.RegisterTemplates(mailTemplates)
+	backinstock.RegisterTemplates(mailTemplates) // PR-1984
+	emailLayout, err := loadFileEmailTemplates(mailTemplates, defaultEmailTemplatesDir, log)
+	if err != nil {
+		return nil, fmt.Errorf("email templates: %w", err)
+	}
+	mailer, err := resolveMailer(pluginApp, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("mailer: %w", err)
+	}
 
-	invoicePDFRenderer := invoicepdf.NewRenderer()
+	invoicePDFRenderer := invoicepdf.NewRenderer(invoicepdf.WithMessages(messageCatalog)) // PR-2237b
+	voucherPDFRenderer := voucherpdf.NewRenderer()
 
-	notifSvc := notification.New(mailTemplates, repos.customerRepo, repos.orderRepo, jobQueue, log,
+	storeIdentitySvc := storeidentity.NewService(
+		repos.storeIdentityRepo,
+		repos.storeRepo,
+		pluginApp.TaxIdentifierTypes(),
+	).WithWarn(func(msg string, fields map[string]interface{}) {
+		log.Warn(msg, fields)
+	})
+	// Media storage (resolve + bind so BoundMediaStorage matches this instance).
+	mediaStorage, err := resolveAndBindMediaStorage(pluginApp, cfg)
+	if err != nil {
+		return nil, err
+	}
+	invoicePDFReadable, _ := mediaStorage.(media.ReadableStorage)
+
+	notifOpts := []notification.Option{
 		notification.WithStoreURL(cfg.Server.PublicBaseURL),
-		notification.WithResetBaseURL(cfg.Server.PublicBaseURL+"/auth/reset-password"),
+		notification.WithResetBaseURL(cfg.Server.PublicBaseURL + "/auth/reset-password"),
 		notification.WithInvoices(repos.invoiceRepo),
 		notification.WithPDFRenderer(invoicePDFRenderer),
 		notification.WithEmailDedupe(repos.notificationDedupeRepo),
 		notification.WithOrderExtensions(extensionApp.AsValueAPI(extensionValueService)),
 		notification.WithOrderLineHooks(hookRegistry),
+		notification.WithVouchers(repos.voucherRepo),
+		notification.WithVoucherPDF(voucherPDFRenderer),
+		notification.WithStoreIdentity(storeIdentitySvc, repos.storeRepo),
+		notification.WithConfig(repos.configRepo),
+		notification.WithLayout(emailLayout),
+		notification.WithEmailTemplateOverrides(mail.RepoOverrideSource{Repo: repos.emailTemplateRepo}),
 		notification.WithStoreLanguageLookup(func(ctx context.Context) (string, error) {
 			st, err := repos.storeRepo.FindDefault(ctx)
 			if err != nil {
@@ -453,13 +656,11 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 			}
 			return translation.PrimaryLanguage(st.Language), nil
 		}),
-	)
-
-	// Media storage (resolve + bind so BoundMediaStorage matches this instance).
-	mediaStorage, err := resolveAndBindMediaStorage(pluginApp, cfg)
-	if err != nil {
-		return nil, err
 	}
+	if invoicePDFReadable != nil {
+		notifOpts = append(notifOpts, notification.WithInvoicePDFStorage(invoicePDFReadable))
+	}
+	notifSvc := notification.New(mailTemplates, repos.customerRepo, repos.orderRepo, jobQueue, log, notifOpts...)
 
 	menuResolver := cmsApp.NewMenuResolver(repos.categoryRepo, repos.pageRepo)
 
@@ -498,6 +699,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	// search fields stay accurate. Zero VisibilityOptions matches storefront.
 	searchProductSource.WithVisibility(adminVisibilityFacts, visibilityOpts)
 	blockResolver := cmsApp.NewBlockResolver(repos.productRepo)
+	blockResolver.WithZeroStockHide(repos.productStockSettingsRepo) // PR-1983
 	if visibilityFacts != nil {
 		blockResolver = blockResolver.WithVisibilityFacts(visibilityFacts)
 	}
@@ -505,7 +707,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	contentTranslator := translation.NewContentTranslator(repos.contentTranslationRepo, log)
 
 	// Providers.
-	shippingReg, err := resolveShippingRegistry(pluginApp)
+	shippingReg, err := resolveShippingRegistry(pluginApp, repos.zoneRepo)
 	if err != nil {
 		return nil, err
 	}
@@ -514,6 +716,30 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	if err != nil {
 		return nil, err
 	}
+
+	rawMethodSettings, err := postgres.NewCheckoutMethodSettingsRepo(conn)
+	if err != nil {
+		return nil, err
+	}
+	methodSettings, err := checkoutmethod.NewConditionalSchemaRepository(rawMethodSettings, func(kind checkoutmethod.Kind, code string) checkoutmethod.Schema {
+		switch kind {
+		case checkoutmethod.KindShipping:
+			schema, _ := shippingReg.Schema(shipping.ShippingMethod(code))
+			return schema
+		case checkoutmethod.KindPayment:
+			schema, _ := payRegistry.Schema(payment.PaymentMethod(code))
+			return schema
+		default:
+			return checkoutmethod.Schema{}
+		}
+	}, func(ctx context.Context, kind checkoutmethod.Kind, code string, err error) {
+		logger.WithContext(log, ctx).Warn("checkout_method.invalid_schema", map[string]interface{}{"kind": kind, "code": code, "error": err.Error()})
+	})
+	if err != nil {
+		return nil, err
+	}
+	methodAvailability := checkoutMethodApp.NewAvailability(shippingReg, methodSettings, repos.zoneRepo).WithPayments(payRegistry).WithLogger(log)
+	notifSvc.SetManualPaymentInstructions(repos.paymentRepo, methodAvailability.ManualInstructions)
 
 	// Dev-only: log password reset tokens when explicitly opted in.
 	// Requires SHOPANDA_DEV_MODE and SHOPANDA_DEV_LOG_RESET_TOKENS both truthy.
@@ -548,6 +774,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 
 	// Wire invoice.created → email notification with PDF attachment.
 	bus.OnAsync(invoice.EventInvoiceCreated, notifSvc.HandleInvoiceCreated)
+	bus.OnAsync(domainvoucher.EventVoucherIssued, notifSvc.HandleVoucherIssued)
 
 	// Wire catalog events → URL rewrites.
 	rewriteSub := rewrite.NewSubscriber(repos.rewriteRepo, log)
@@ -564,7 +791,10 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	fpcInvalidation := cacheApp.NewFPCInvalidationSubscriber(appCache, log).
 		WithObserver(fpcObs).
 		WithVisibilityListingPurge(cfg.Catalog.Visibility.Enforce).
-		WithBundleParents(repos.bundleComponentRepo) // PR-1080: leaf → parent kit PDP purge
+		// PR-1983: stock changes of "hide at zero stock" products purge listings.
+		WithZeroStockListingPurge(inventoryApp.NewStockRules(repos.configRepo, repos.productStockSettingsRepo).HidesAtZeroStock).
+		WithBundleParents(repos.bundleComponentRepo). // PR-1080: leaf → parent kit PDP purge
+		WithMenus(repos.menuRepo)
 	fpcInvalidation.Register(bus)
 
 	// Wire product/price/stock/category-assignment/variant changes → search index
@@ -585,6 +815,10 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	// Composition pipelines (core SEO steps + plugin steps).
 	bundleService := catalogApp.NewBundleService(repos.productRepo, repos.bundleComponentRepo, conn)
 	groupedService := catalogApp.NewGroupedService(repos.productRepo, repos.groupedMemberRepo, conn)
+	configurableOptionService := catalogApp.NewConfigurableOptionService(repos.productRepo, repos.configurableOptionRepo, repos.configurableVariantBindingRepo, conn)
+	configurableBindingService := catalogApp.NewConfigurableVariantBindingService(
+		repos.productRepo, repos.variantRepo, repos.configurableOptionRepo, repos.configurableVariantBindingRepo, conn,
+	)
 	linkedEligibilityService := catalogApp.NewLinkedEligibilityService(
 		repos.productRepo, repos.categoryRepo, repos.linkedEligibilityRepo, conn,
 	)
@@ -622,6 +856,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	})
 	downloadGrantService := downloadApp.NewService(repos.downloadGrantRepo, bus).
 		WithSettings(repos.downloadableGrantSettingsRepo).
+		WithSettingsProduct(repos.productRepo).
 		WithTxStarter(conn).
 		WithProductExists(downloadApp.ProductExistsFunc(func(ctx context.Context, productID string) (bool, error) {
 			p, err := repos.productRepo.FindByID(ctx, productID)
@@ -653,6 +888,38 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	// order.paid is published from sync payment success, $0 payment_skipped,
 	// payment.completed webhooks, and admin/integration ApplyStatus(paid).
 	bus.OnAsync(order.EventOrderPaid, downloadGrantIssuer.HandleOrderPaid)
+
+	voucherService := voucherApp.NewService(repos.voucherRepo, bus, log).
+		WithSettings(repos.voucherSettingsRepo).
+		WithRedemptions(repos.voucherRedemptionRepo).
+		WithTxStarter(conn)
+	voucherIssuer := voucherApp.NewIssuer(
+		repos.orderRepo,
+		repos.variantRepo,
+		repos.productRepo,
+		repos.voucherSettingsRepo,
+		voucherService,
+		log,
+	).WithPayments(repos.paymentRepo).
+		WithTxStarter(conn)
+	bus.OnAsync(order.EventOrderPaid, voucherIssuer.HandleOrderPaid)
+
+	// PR-1925 (F27, D5): a full refund outside the returns flow (admin
+	// refund, Stripe charge.refunded) revokes the order's download grants
+	// and voids its unused vouchers. Async like the order.paid handlers so
+	// an error never reaches the refund response; idempotent, so a repeated
+	// payment.refunded changes nothing.
+	fullRefundRevoker := refundApp.NewRevokeOnFullRefund(
+		repos.paymentRepo,
+		repos.orderRepo,
+		downloadGrantService,
+		voucherService,
+		conn,
+		bus,
+		log,
+	)
+	bus.OnAsync(payment.EventPaymentRefunded, fullRefundRevoker.HandlePaymentRefunded)
+
 	productAssignmentService := assignmentApp.NewService(repos.productAssignmentRepo)
 	assignmentFlow := assignmentApp.NewFlow(
 		productAssignmentService,
@@ -663,6 +930,22 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		repos.paymentRepo,
 	).WithLinkedLeaves(repos.productRepo, repos.bundleComponentRepo)
 	reviewService := reviewsApp.NewService(repos.reviewRepo, repos.productRepo)
+	// PR-1982: shop + product stock rules (backorders).
+	stockRules := inventoryApp.NewStockRules(repos.configRepo, repos.productStockSettingsRepo).
+		WithBus(bus).
+		WithAfterShopSave(func(ctx context.Context) {
+			if appCache == nil {
+				return
+			}
+			n, err := cacheApp.DeleteTagRetry(ctx, appCache, cacheApp.StockRulesTag())
+			if err != nil {
+				log.Error("stock_rules.fpc_purge_failed", err, nil)
+				return
+			}
+			if n > 0 && fpcObs != nil {
+				fpcObs.Purge(metrics.FPCPurgeTagInvalidation, n)
+			}
+		})
 	catalogOffers := composition.OfferSources{
 		Variants:   repos.variantRepo,
 		Prices:     repos.priceRepo,
@@ -671,6 +954,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		Products:   repos.productRepo,
 		Components: repos.bundleComponentRepo,
 		Log:        log,
+		Backorders: stockRules,
 	}
 	if err := catalogOffers.Validate(); err != nil {
 		return nil, err
@@ -722,10 +1006,13 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	if unitPrices.Prices == nil || unitPrices.Variants == nil || unitPrices.Products == nil || unitPrices.Components == nil {
 		return nil, fmt.Errorf("pricing: catalog-aware base price requires prices, variants, products, and bundle components")
 	}
+	promotionFacts := appPricing.NewCatalogFacts(repos.variantRepo, repos.productRepo, repos.productRepo, repos.categoryRepo)
+	promotionZone := appPricing.PromotionTimeZone(repos.configRepo)
 	corePricingSteps := []pricing.PricingStep{
 		appPricing.NewBasePriceStep(unitPrices),
-		appPricing.NewCatalogPromotionStep(repos.promotionRepo, repos.couponRepo, promotionEvaluators),
-		appPricing.NewCartPromotionStep(repos.promotionRepo, repos.couponRepo, promotionEvaluators),
+		appPricing.NewCatalogPromotionStep(repos.promotionRepo, repos.couponRepo, promotionEvaluators).WithCatalogFacts(promotionFacts.Load).WithTimeZone(promotionZone),
+		appPricing.NewCartPromotionStep(repos.promotionRepo, repos.couponRepo, promotionEvaluators).WithCatalogFacts(promotionFacts.Load).WithTimeZone(promotionZone),
+		pricing.NewCartDiscountSplitStep(),
 		appPricing.NewTaxStep(taxCalculator),
 		pricing.NewFinalizeStep(),
 	}
@@ -753,11 +1040,10 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	cartService := cartApp.NewService(repos.cartRepo, repos.priceRepo, repos.promotionRepo, repos.couponRepo, repos.variantRepo, repos.productRepo, repos.bundleComponentRepo, repos.stockRepo, pricingPipeline, log, bus, extensionValueService, hookRegistry).
 		WithVisibilityFacts(visibilityFacts, visibilityOpts).
 		WithAssignmentFlow(assignmentFlow).
-		WithDownloadableFiles(repos.downloadableFileRepo)
+		WithDownloadableFiles(repos.downloadableFileRepo).
+		WithBackorders(stockRules).
+		WithTaxConfig(repos.configRepo)
 	if err := pluginApp.BindCartPort(pluginsdk.NewCartPort(cartService)); err != nil {
-		return nil, err
-	}
-	if err := assertServeNeedsMet(pluginApp); err != nil {
 		return nil, err
 	}
 	storeCreditService := storecreditApp.NewService(repos.storeCreditRepo, repos.customerRepo).
@@ -767,22 +1053,36 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	validateCartStep := checkoutApp.NewValidateCartStep(repos.variantRepo, repos.productRepo, repos.bundleComponentRepo, repos.stockRepo).
 		WithVisibilityFacts(visibilityFacts, visibilityOpts).
 		WithAssignmentFlow(assignmentFlow).
-		WithDownloadableFiles(repos.downloadableFileRepo)
+		WithDownloadableFiles(repos.downloadableFileRepo).
+		WithBackorders(stockRules).
+		WithTaxConfig(repos.configRepo)
 	recalculatePricingStep := checkoutApp.NewRecalculatePricingStep(pricingPipeline)
+	// PR-1913: price shipping + VAT before create_order so the order charges it.
+	quoteShippingStep := checkoutApp.NewQuoteShippingStep(methodAvailability)
 	reserveInventoryStep := checkoutApp.NewReserveInventoryStep(repos.reservationRepo, repos.productRepo, repos.variantRepo, repos.bundleComponentRepo,
-		checkoutApp.WithStockEventPublishing(bus), checkoutApp.WithLogger(log))
+		checkoutApp.WithStockEventPublishing(bus), checkoutApp.WithLogger(log), checkoutApp.WithBackorders(stockRules))
 	createOrderStep := checkoutApp.NewCreateOrderStep(repos.orderRepo, repos.variantRepo, storeCreditService, extensionValueService, repos.productRepo, repos.bundleComponentRepo, repos.priceRepo).
 		WithReservations(repos.reservationRepo).
+		WithOrderReservations(repos.reservationRepo).
 		WithStockEventPublishing(bus, log).
-		WithAssignmentFlow(assignmentFlow, conn)
+		WithAssignmentFlow(assignmentFlow, conn).
+		WithCouponUsage(repos.couponRepo, conn).
+		WithVoucherSettings(repos.voucherSettingsRepo).
+		WithBackorders(stockRules)
 	selectShippingStep := checkoutApp.NewSelectShippingStep(shippingReg, repos.shippingRepo)
-	initiatePaymentStep := checkoutApp.NewInitiatePaymentStep(payRegistry, repos.paymentRepo).
+	// Settled money marks the order paid (pending/confirmed → paid) and
+	// publishes order.paid; shared by checkout and payment webhooks.
+	paymentSettler := orderApp.NewPaymentSettler(repos.orderRepo, repos.orderRepo, bus, log)
+	initiatePaymentStep := checkoutApp.NewCheckedInitiatePaymentStep(repos.paymentRepo).
 		WithAssignmentFlow(assignmentFlow).
 		WithEventBus(bus).
+		WithPaymentSettler(paymentSettler).
 		WithLogger(log)
 	checkoutSteps := []checkoutApp.Step{
 		validateCartStep,
 		recalculatePricingStep,
+		checkoutApp.NewCheckPaymentMethodStep(methodAvailability),
+		quoteShippingStep,
 		reserveInventoryStep,
 		createOrderStep,
 		selectShippingStep,
@@ -797,6 +1097,11 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 			})
 			continue
 		}
+		if mode, anchor, err := checkoutApp.ParseStepPosition(reg.Position); err == nil && mode == checkoutApp.StepPositionBefore && anchor == "quote_shipping" {
+			log.Info("plugin.checkout_step.position_remapped", map[string]interface{}{
+				"step": step.Name(), "original_position": reg.Position, "effective_position": "before:check_payment_method",
+			})
+		}
 		pluginCheckoutRegs = append(pluginCheckoutRegs, checkoutApp.PluginStepRegistration{
 			Step:     step,
 			Position: reg.Position,
@@ -810,7 +1115,24 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		WithMetrics(metricsRecorder).
 		WithUnpaidOrderCompensation(repos.orderRepo, assignmentFlow, repos.paymentRepo, storeCreditService)
 	checkoutApp.RegisterPaymentFailedCompensation(bus, repos.orderRepo, storeCreditService, assignmentFlow, log)
-	checkoutService := checkoutApp.NewService(repos.cartRepo, checkoutWorkflow, log)
+	// PR-1904: order.paid confirms the order's reservations; order.failed
+	// releases them and restores stock. Async so a handler error never
+	// reaches PublishPaid / PublishFailed callers. The expiry sweep confirms
+	// an expired hold of a paid order if order.paid was missed. Only this
+	// runtime publishes order.paid / order.failed (checkout, webhooks, admin,
+	// integration status updates); the standalone worker does not.
+	orderReservationHandler := inventoryApp.NewOrderReservationHandler(repos.reservationRepo, log)
+	orderReservationHandler.SetEventPublishing(repos.variantRepo, bus)
+	bus.OnAsync(order.EventOrderPaid, orderReservationHandler.HandleOrderPaid)
+	bus.OnAsync(order.EventOrderFailed, orderReservationHandler.HandleOrderFailed)
+	// PR-1912: create_order counts one coupon use with the order; order.failed
+	// gives it back once (idempotent in the repository).
+	couponUseReleaser := checkoutApp.NewCouponUseReleaser(repos.couponRepo, log)
+	bus.OnAsync(order.EventOrderFailed, couponUseReleaser.HandleOrderFailed)
+	checkoutService := checkoutApp.NewService(repos.cartRepo, repos.cartRepo, checkoutWorkflow, log).
+		WithPricingPreview(recalculatePricingStep, cartService.ResolvePricingTaxClasses).
+		WithShippingZones(repos.zoneRepo).
+		WithTaxConfig(repos.configRepo)
 	checkoutHandler := storefront.NewCheckoutHandler(checkoutService, extensionApp.AsValueAPI(extensionValueService))
 
 	// JWT.
@@ -892,7 +1214,8 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		return nil, fmt.Errorf("register downloadable form section: %w", err)
 	}
 
-	attributeStore := adminApp.NewAttributeStore(repos.configRepo)
+	// Option labels may only use store languages (PR-1948).
+	attributeStore := adminApp.NewAttributeStore(repos.configRepo).WithLanguages(wordingSvc)
 
 	discoveryFacetSync := newDiscoveryFacetSyncer(attributeStore, searchEngine)
 	if err := discoveryFacetSync.Sync(context.Background()); err != nil {
@@ -928,21 +1251,43 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		WithBundleComponents(repos.bundleComponentRepo).
 		WithGroupedMembers(repos.groupedMemberRepo).
 		WithDownloadableFiles(repos.downloadableFileRepo).
+		WithConfigurableOptions(repos.configurableOptionRepo).
+		WithConfigurableVariantBindings(repos.configurableVariantBindingRepo).
+		WithGrantSettings(repos.downloadableGrantSettingsRepo).
 		WithVariantPrices(repos.variantRepo, repos.priceRepo).
 		WithVariantStock(repos.stockRepo).
+		WithVariantSKUs(repos.variantRepo).
+		WithProductCounter(repos.productRepo).
+		WithAttributeGroups(attributeStore).
 		WithTxStarter(conn)
+	productBatchAttributesAdmin := admin.NewProductBatchAttributesHandler(
+		adminApp.NewProductAttributeBatch(attributeStore, repos.productRepo).WithGroups(attributeStore), bus, sharedAuditor)
 	productCompositionAdmin := admin.NewProductCompositionAdminHandler(repos.productRepo, bundleService, groupedService, sharedAuditor)
+	productCompositionAdmin.WithConfigurableOptions(configurableOptionService)
+	productCompositionAdmin.WithConfigurableVariantBindings(configurableBindingService)
 	productCompositionAdmin.SetBus(bus) // PR-1080: bundle component add/remove → search reindex
 	linkedEligibilityAdmin := admin.NewLinkedEligibilityAdminHandler(repos.productRepo, repos.categoryRepo, linkedEligibilityService, sharedAuditor)
+	productRelations := catalogApp.NewProductRelations(repos.productRelationRepo, repos.productRepo, repos.configRepo).WithVisibility(visibilityFacts, visibilityOpts)
+	productRelationsAdmin := admin.NewProductRelationsAdminHandler(productRelations, repos.productRepo, bus, sharedAuditor)
 	downloadableFileAdmin := admin.NewDownloadableFileAdminHandler(downloadableFileService, downloadGrantService, repos.assetRepo, sharedAuditor)
 	downloadableFileAdmin.SetProducts(repos.productRepo) // PR-1080: enrich ProductUpdatedData like composition
 	downloadableFileAdmin.SetBus(bus)                    // PR-1080: downloadable file attach/remove → search reindex
 	downloadGrantAdmin := admin.NewDownloadGrantAdminHandler(downloadGrantService, repos.orderRepo, sharedAuditor)
+	voucherAdmin := admin.NewVoucherAdminHandler(voucherService, sharedAuditor).
+		WithPDFRenderer(voucherPDFRenderer).
+		WithIssuer(voucherIssuer).
+		WithEmailResender(notifSvc).
+		WithGrid(repos.voucherRepo)
+	voucherSettingsAdmin := admin.NewVoucherSettingsAdminHandler(voucherService, repos.productRepo, sharedAuditor)
 	productTranslationAdmin := admin.NewProductTranslationAdminHandler(repos.productRepo, repos.contentTranslationRepo, sharedAuditor, log)
 	productPriceAdmin := admin.NewProductPriceAdminHandler(repos.productRepo, repos.variantRepo, repos.priceRepo, sharedAuditor, log)
 	productPriceAdmin.SetBus(bus) // PR-1036: price edits → search index update
 	productPriceAdmin.WithTxStarter(conn)
 	productPriceAdmin.WithHistory(repos.priceHistoryRepo) // catalog price change → price_history (same as CSV import)
+	priceCurrencyAdmin := admin.NewPriceCurrencyAdminHandler(repos.storeRepo, repos.priceCurrencyRepo, sharedAuditor)
+	priceCurrencyAdmin.SetBus(bus) // PR-1972: moved rows → search index / cache update
+	// PR-1972b: Bulk Prices grid (one read per page, one batch save).
+	priceGridAdmin := admin.NewPriceGridAdminHandler(repos.priceGridRepo, adminApp.NewPriceBatch(repos.priceGridRepo), sharedAuditor, bus)
 	variantHandler := storefront.NewVariantHandler(repos.productRepo, repos.variantRepo, bus).
 		WithVisibilityFacts(visibilityFacts).
 		WithOffers(catalogOffers)
@@ -950,52 +1295,105 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	orderHandler := storefront.NewOrderHandler(repos.orderRepo, extensionApp.AsValueAPI(extensionValueService)).WithLog(log)
 	orderAdmin := admin.NewOrderAdminHandlerWithAuditor(repos.orderRepo, sharedAuditor, extensionApp.AsValueAPI(extensionValueService)).
 		WithEventBus(bus).
-		WithShipmentStatusService(shipmentStatusService)
-	invoiceAdmin := admin.NewInvoiceAdminHandler(repos.invoiceRepo, repos.orderRepo, invoicePDFRenderer, mediaStorage)
-	statsAdmin := admin.NewStatsAdminHandler(repos.statsRepo)
+		WithShipmentStatusService(shipmentStatusService).
+		WithGrid(repos.orderRepo)
+	invoiceAdmin := admin.NewInvoiceAdminHandler(repos.invoiceRepo, repos.orderRepo, invoicePDFRenderer, mediaStorage).
+		WithLog(log)
+	invoiceSvc := invoiceapp.NewService(repos.orderRepo, repos.invoiceRepo, invoicePDFRenderer, mediaStorage, bus, log).
+		WithSellerLoader(storeIdentitySvc).
+		WithDefaultStoreLookup(repos.storeRepo.FindDefault).
+		WithRegionalConfig(repos.configRepo)
+	// Seal seller_snapshot + store PDF on order.paid; invoice.created → email attachment.
+	bus.OnAsync(order.EventOrderPaid, invoiceSvc.HandleOrderPaid)
+
+	statsAdmin := admin.NewStatsAdminHandler(repos.statsRepo).WithRegionalConfig(repos.configRepo)
 	authHandler := storefront.NewAuthHandler(authService, cfg.RateLimit.TrustedProxies...)
 	adminMFAHandler := admin.NewAdminMFAHandler(mfaService)
-	webhookVerifier := webhook.NewHMACVerifier(cfg.Webhooks.Secrets)
-	paymentWebhook := shophttp.NewPaymentWebhookHandler(repos.paymentRepo, bus, webhookVerifier)
+	var verifierOpts []webhook.Option
+	if cfg.Webhooks.AllowUnsignedManual {
+		verifierOpts = append(verifierOpts, webhook.AllowUnsignedManual())
+		log.Warn("payment.webhook.unsigned_manual_allowed", map[string]interface{}{
+			"message": "webhooks.allow_unsigned_manual is on: unsigned manual payment webhooks are accepted",
+		})
+	}
+	webhookVerifier := webhook.NewHMACVerifier(cfg.Webhooks.Secrets, verifierOpts...)
+	// PR-1920: a success for a failed payment revives the failed order
+	// (stock, store credit, coupon taken back in one transaction) or
+	// refunds the payment through the provider.
+	lateRevivals, err := postgres.NewLatePaymentRepo(conn)
+	if err != nil {
+		return nil, fmt.Errorf("late payment repo: %w", err)
+	}
+	latePayment := checkoutApp.NewLatePayment(repos.paymentRepo, repos.orderRepo, lateRevivals, paymentSettler, payRegistry.Refunder, bus, log)
+	// Plugin payments (CapPayments) settle through the same service as the webhooks.
+	// Bound here, late like the cart, then the plugin Needs are asserted.
+	paymentSettle := paymentsettle.New(repos.paymentRepo, bus).WithPaymentSettler(paymentSettler).WithLatePayment(latePayment)
+	if err := pluginApp.BindPaymentsPort(pluginsdk.NewPaymentsBackend(paymentSettle, log)); err != nil {
+		return nil, err
+	}
+	pendingPaymentExpiry := paymentsettle.NewPendingExpiry(repos.paymentRepo, paymentSettle, pluginApp.PluginPaymentMethods, log)
+	if err := assertServeNeedsMet(pluginApp); err != nil {
+		return nil, err
+	}
+	paymentWebhook := shophttp.NewPaymentWebhookHandler(repos.paymentRepo, bus, webhookVerifier).
+		WithPaymentSettler(paymentSettler).
+		WithLatePayment(latePayment)
 
 	// Stripe-specific webhook handler: verifies Stripe-Signature and parses
 	// Stripe event types (payment_intent.succeeded / payment_failed).
 	// The webhook secret is sourced exclusively from the
 	// SHOPANDA_PAYMENT_STRIPE_WEBHOOK_SECRET environment variable.
 	var stripeWebhook *shophttp.StripeWebhookHandler
-	webhookSecret := os.Getenv("SHOPANDA_PAYMENT_STRIPE_WEBHOOK_SECRET")
+	webhookSecret, err := stripeWebhookSecret(cfg.Payment.Stripe.Enabled, os.Getenv)
+	if err != nil {
+		return nil, err
+	}
 	if webhookSecret == "" && cfg.Payment.Stripe.WebhookSecret != "" {
 		log.Warn("payment.stripe.webhook_secret_ignored", map[string]interface{}{
 			"message": "Stripe webhook_secret in YAML is ignored; set SHOPANDA_PAYMENT_STRIPE_WEBHOOK_SECRET env var",
 		})
 	}
-	if cfg.Payment.Stripe.Enabled && webhookSecret != "" {
-		stripeWebhook = shophttp.NewStripeWebhookHandler(repos.paymentRepo, bus, webhookSecret)
-		log.Info("payment.stripe.webhook_handler_enabled", nil)
-	} else if cfg.Payment.Stripe.Enabled {
-		log.Warn("payment.stripe.no_webhook_secret", map[string]interface{}{
-			"message": "Stripe enabled but SHOPANDA_PAYMENT_STRIPE_WEBHOOK_SECRET not set; Stripe webhooks will not be handled",
+	if webhookSecret != "" {
+		stripeWebhook = shophttp.NewStripeWebhookHandler(repos.paymentRepo, bus, webhookSecret).
+			WithPaymentSettler(paymentSettler).
+			WithLatePayment(latePayment)
+		_, canRefundStripe := payRegistry.Refunder(payment.MethodStripe)
+		log.Info("payment.stripe.webhook_handler_enabled", map[string]interface{}{
+			"reason":                     "signing_secret_configured",
+			"checkout_enabled":           cfg.Payment.Stripe.Enabled,
+			"refund_provider_registered": canRefundStripe,
 		})
+		if !canRefundStripe {
+			log.Warn("payment.stripe.webhook_refunds_unavailable", map[string]interface{}{"reason": "stripe_provider_not_registered"})
+		}
 	}
 
 	// Refund handler: only available when the payment provider supports refunds.
-	var refundHandler *admin.RefundHandler
-	var stripeRefunder payment.Refunder
-	if refunder, ok := payRegistry.Refunder(payment.MethodStripe); ok {
-		stripeRefunder = refunder
-		refundHandler = admin.NewRefundHandler(repos.paymentRepo, refunder, bus)
+	refundHandler := newProviderRefundHandler(repos.paymentRepo, payRegistry, bus)
+	if refundHandler != nil {
 		log.Info("payment.refund_handler_enabled", nil)
 	}
 
-	returnService := returnsApp.NewService(repos.returnRepo, repos.orderRepo, repos.stockRepo, repos.variantRepo, repos.paymentRepo, stripeRefunder, bus, log).
+	returnService := returnsApp.NewService(repos.returnRepo, repos.orderRepo, repos.stockRepo, repos.variantRepo, repos.paymentRepo, nil, bus, log).
+		WithRefunders(payRegistry.RefundCapability).
 		WithTxStarter(conn).
 		WithAssignmentFlow(assignmentFlow).
 		WithDownloadGrants(downloadGrantService).
-		WithDownloadGrantIssuer(downloadGrantIssuer)
+		WithDownloadGrantIssuer(downloadGrantIssuer).
+		WithVouchers(voucherService).
+		WithVoucherIssuer(voucherIssuer).
+		WithVoucherSettings(repos.voucherSettingsRepo).
+		WithProducts(repos.productRepo).
+		WithStoreCredit(storeCreditService) // PR-1929: store credit part of return refunds
+	if refundHandler != nil {
+		refundHandler.WithStoreCredit(returnService) // PR-2104: full refund gives store credit back
+	}
 	assignmentFlow.WithTxStarter(conn).WithOpenReturnChecker(returnService)
 	// Skip grant issuance for lines on open/refunded returns (order.paid heal).
 	downloadGrantIssuer.WithBlockingReturnChecker(returnService)
-	returnAdmin := admin.NewReturnAdminHandler(returnService, sharedAuditor)
+	voucherIssuer.WithBlockingReturnChecker(returnService)
+	voucherService.WithBlockingReturnChecker(returnService)
+	returnAdmin := admin.NewReturnAdminHandler(returnService, sharedAuditor).WithGrid(repos.returnRepo)
 	returnAccount := storefront.NewReturnAccountHandler(returnService)
 	assignmentAccount := storefront.NewAssignmentAccountHandler(assignmentFlow)
 	downloadAccount := storefront.NewDownloadAccountHandler(downloadGrantService, repos.assetRepo, mediaStorage, log)
@@ -1004,14 +1402,18 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		WithVisibilityGate(repos.productRepo, visibilityFacts)
 	reviewAccount := storefront.NewReviewAccountHandler(reviewService).
 		WithVisibilityGate(repos.productRepo, visibilityFacts)
-	reviewAdmin := admin.NewReviewAdminHandler(reviewService, sharedAuditor)
+	reviewAdmin := admin.NewReviewAdminHandler(reviewService, sharedAuditor).
+		WithGrid(repos.reviewRepo, adminApp.NewReviewModeration(repos.reviewModerationRepo))
 	eprExporter := exporter.NewEprExporter(repos.productRepo, repos.variantRepo, repos.configRepo)
 	eprReportAdmin := admin.NewEprReportHandler(eprExporter)
 	ossExporter := exporter.NewOssExporter(repos.orderRepo, repos.configRepo)
-	ossReportAdmin := admin.NewOssReportHandler(ossExporter)
-	paymentAdmin := admin.NewPaymentAdminHandler(repos.paymentRepo, sharedAuditor)
+	ossReportAdmin := admin.NewOssReportHandler(ossExporter).WithRegionalConfig(repos.configRepo)
+	paymentAdmin := admin.NewPaymentAdminHandler(repos.paymentRepo, sharedAuditor).
+		WithGrid(repos.paymentRepo).
+		WithStaffSettle(paymentsettle.NewStaff(repos.paymentRepo, repos.orderRepo, paymentSettle))
 
-	shippingRates := storefront.NewShippingRatesHandler(shippingReg.Providers()...)
+	shippingRates := storefront.NewShippingRatesHandler(methodAvailability).
+		WithCartWeight(cartService, repos.productRepo, repos.variantRepo)
 	categoryHandler := storefront.NewCategoryHandler(repos.categoryRepo, repos.productRepo).
 		WithVisibilityFacts(visibilityFacts).
 		WithOffers(catalogOffers)
@@ -1024,7 +1426,11 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	mediaService := mediaApp.NewService(mediaStorage, repos.assetRepo, bus, log).
 		WithAssetAttachments(repos.downloadableFileRepo).
 		WithAssetGrants(downloadGrantService).
+		WithProductImages(repos.productRepo).
+		WithAssetUses(repos.mediaUsageRepo).
 		WithTxStarter(conn)
+	productDocuments := catalogApp.NewProductDocuments(repos.productDocumentRepo, repos.productRepo, mediaService)
+	productDocumentsAdmin := admin.NewProductDocumentsAdminHandler(productDocuments, repos.productRepo, bus, sharedAuditor)
 	if thumbCfg := cfg.Media.Thumbnails; len(thumbCfg) > 0 {
 		names := make([]string, 0, len(thumbCfg))
 		for name := range thumbCfg {
@@ -1051,8 +1457,52 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 			})
 		}
 	}
-	mediaHandler := admin.NewMediaHandlerWithAuditor(mediaService, sharedAuditor)
-	mediaHandler.SetMaxUploadBytes(cfg.HTTP.MediaMaxBodyBytes)
+	mediaHandler := admin.NewMediaHandlerWithAuditor(mediaService, sharedAuditor).WithGrid(repos.assetRepo)
+	mediaHandler.SetMaxUploadBytes(cfg.HTTP.MediaUploadBodyBytes())
+	mediaService.SetFileLimits(cfg.HTTP.MediaMaxBodyBytes, cfg.HTTP.MediaPDFMaxBytes)
+
+	siteIdentitySvc := siteidentity.NewService(
+		repos.siteIdentityRepo,
+		repos.storeRepo,
+		mediaService,
+	).WithConfig(repos.configRepo).WithPublicBaseURL(cfg.Server.PublicBaseURL)
+	siteIdentitySvc.WithAfterApply(func(ctx context.Context, storeID string) {
+		tag := cacheApp.BrandingTag(storeID)
+		if tag == "" || appCache == nil {
+			return
+		}
+		n, err := appCache.DeleteByTag(ctx, tag)
+		if err != nil {
+			log.Error("site_identity.fpc_purge_failed", err, map[string]interface{}{
+				"store_id": storeID,
+				"tag":      tag,
+			})
+			return
+		}
+		if n > 0 {
+			if fpcObs != nil {
+				fpcObs.Purge(metrics.FPCPurgeTagInvalidation, n)
+			}
+			log.Info("site_identity.fpc_purged", map[string]interface{}{
+				"store_id": storeID,
+				"tag":      tag,
+				"deleted":  n,
+			})
+		}
+	})
+	storeIdentitySvc.WithBranding(siteidentity.BrandingAdapter{Svc: siteIdentitySvc})
+	storeIdentitySvc.WithAfterChange(func(ctx context.Context, storeID string) error {
+		return purgeStorefrontTag(ctx, appCache, fpcObs, log, cacheApp.IdentityTag(storeID), "store_identity.fpc_purged", map[string]interface{}{
+			"store_id": storeID,
+		})
+	})
+	notifSvc.SetSiteLogo(siteIdentitySvc)
+	siteIdentityAdmin := admin.NewSiteIdentityAdminHandlerWithAuditor(siteIdentitySvc, sharedAuditor)
+	taxRateAdmin := admin.NewTaxRateAdminHandlerWithAuditor(taxapp.NewService(repos.taxRateRepo, repos.storeRepo), sharedAuditor).
+		WithAfterWrite(func(ctx context.Context) error {
+			return purgeStorefrontTag(ctx, appCache, fpcObs, log, cacheApp.TaxDisplayTag(), "tax_rate.tax_display.fpc_purged", nil)
+		})
+
 	configAdmin := admin.NewConfigAdminHandler(repos.configRepo, cfg, func(ctx context.Context, smtpCfg admin.SMTPTestConfig, to string) error {
 		mailer := smtpmail.New(smtpmail.Config{
 			Host:     smtpCfg.Host,
@@ -1066,16 +1516,42 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 			Subject: "Shopanda SMTP test",
 			Body:    "<p>This is a test email from Shopanda admin settings.</p>",
 		})
-	}, sharedAuditor, registry.ConfigRegistry())
+	}, sharedAuditor, registry.ConfigRegistry()).
+		WithAfterSave(func(ctx context.Context, keys []string) error {
+			var recommendations, taxDisplay bool
+			for _, key := range keys {
+				recommendations = recommendations || catalogApp.IsRecommendationSwitchKey(key)
+				taxDisplay = taxDisplay || domainTax.IsShelfSettingKey(key)
+			}
+			if recommendations {
+				if err := purgeStorefrontTag(ctx, appCache, fpcObs, log, cacheApp.RecommendationsTag(), "config.recommendations.fpc_purged", nil); err != nil {
+					return err
+				}
+			}
+			if taxDisplay {
+				return purgeStorefrontTag(ctx, appCache, fpcObs, log, cacheApp.TaxDisplayTag(), "config.tax_display.fpc_purged", nil)
+			}
+			return nil
+		})
 	schemaHandler := admin.NewSchemaHandler(adminRegistry, attributeStore)
 	pageHandler := storefront.NewPageHandler(repos.pageRepo, contentTranslator)
-	pageAdmin := admin.NewPageAdminHandlerWithAuditor(repos.pageRepo, bus, sharedAuditor)
+	pageAdmin := admin.NewPageAdminHandlerWithAuditor(repos.pageRepo, bus, sharedAuditor).
+		WithGrid(repos.pageRepo, adminApp.NewPageBatch(repos.pageRepo))
 	menuHandler := storefront.NewMenuHandler(repos.menuRepo, menuResolver)
-	menuAdmin := admin.NewMenuAdminHandler(repos.menuRepo, sharedAuditor)
+	menuAdmin := admin.NewMenuAdminHandler(repos.menuRepo, sharedAuditor).
+		WithAfterSave(func(ctx context.Context, code string) error {
+			// Only header and footer have a tag; other codes return before logging.
+			return purgeStorefrontTag(ctx, appCache, fpcObs, log, cacheApp.MenuSaveTag(code), "menu."+code+".fpc_purged", map[string]interface{}{
+				"code": code,
+			})
+		})
 	contentBlockHandler := storefront.NewContentBlockHandler(repos.contentBlockRepo, repos.pageRepo, blockResolver)
-	contentBlockAdmin := admin.NewContentBlockAdminHandler(repos.contentBlockRepo, sharedAuditor)
-	couponAdmin := admin.NewCouponAdminHandlerWithAuditor(repos.couponRepo, repos.promotionRepo, sharedAuditor)
-	promotionAdmin := admin.NewPromotionAdminHandlerWithAuditor(repos.promotionRepo, sharedAuditor)
+	contentBlockAdmin := admin.NewContentBlockAdminHandler(repos.contentBlockRepo, sharedAuditor).
+		WithGrid(repos.contentBlockRepo, adminApp.NewBlockBatch(repos.contentBlockRepo))
+	couponAdmin := admin.NewCouponAdminHandlerWithAuditor(repos.couponRepo, repos.promotionRepo, sharedAuditor).
+		WithGrid(repos.couponRepo, adminApp.NewCouponBatch(repos.couponRepo))
+	promotionAdmin := admin.NewPromotionAdminHandlerWithAuditor(repos.promotionRepo, sharedAuditor).WithEvaluators(promotionEvaluators).WithRegionalConfig(repos.configRepo).
+		WithGrid(repos.promotionRepo, adminApp.NewPromotionBatch(repos.promotionRepo))
 	attributeAdmin := admin.NewAttributeAdminHandlerWithAuditor(attributeStore, sharedAuditor).
 		WithDiscoveryFacetSync(discoveryFacetSync)
 	extensionFieldAdmin := admin.NewExtensionFieldAdminHandlerWithAuditor(extensionFieldService, sharedAuditor)
@@ -1086,17 +1562,59 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 	extensionPortAdmin := admin.NewExtensionPortAdminHandler(portSnapshot)
 	inventoryAdmin := admin.NewInventoryAdminHandlerWithAuditor(repos.stockRepo, repos.variantRepo, sharedAuditor).
 		WithProducts(repos.productRepo).
-		WithTxStarter(conn)
+		WithTxStarter(conn).
+		WithLogger(log)
 	inventoryAdmin.SetBus(bus) // PR-1036: stock adjustment → search index update
+	// PR-1972c: paged Inventory grid and its batch save.
+	inventoryAdmin.WithGrid(repos.stockRepo, adminApp.NewStockBatch(repos.inventoryBatchRepo))
 	storeAdmin := admin.NewStoreAdminHandlerWithAuditor(repos.storeRepo, bus, sharedAuditor)
-	auditLogAdmin := admin.NewAuditLogAdminHandler(repos.auditLogRepo, sharedAuditor)
+	storeAdmin.SetCopier(repos.storeRepo) // PR-1986: copy a store's settings
+	storeIdentityAdmin := admin.NewStoreIdentityAdminHandlerWithAuditor(storeIdentitySvc, sharedAuditor)
+	storeIdentityHandler := storefront.NewStoreIdentityHandler(storeIdentitySvc)
+	themesAdmin := admin.NewThemesAdminHandlerWithAuditor(themeCatalog, sharedAuditor)
+	emailTemplateAdmin := admin.NewEmailTemplateAdminHandler(admin.EmailTemplateAdminConfig{
+		Templates: mailTemplates,
+		Layout:    emailLayout,
+		Repo:      repos.emailTemplateRepo,
+		Mailer:    mailer,
+		Stores:    repos.storeRepo,
+		Brand: storeidentity.EmailBrandSource{
+			Identity: storeIdentitySvc,
+			Stores:   repos.storeRepo,
+			Config:   repos.configRepo,
+			Site:     siteIdentitySvc,
+		},
+		StoreURL: cfg.Server.PublicBaseURL,
+		Auditor:  sharedAuditor,
+	})
+	// PR-1984: back-in-stock alerts (storefront sign-up, admin counts,
+	// stock events → notify job; the worker sends).
+	backInStockSvc, backInStockRepo, err := newBackInStockService(backInStockDeps{
+		Conn: conn, Cfg: cfg, Log: log, Queue: jobQueue,
+		Templates: mailTemplates, Layout: emailLayout, Stores: repos.storeRepo,
+		Brand: storeidentity.EmailBrandSource{
+			Identity: storeIdentitySvc,
+			Stores:   repos.storeRepo,
+			Config:   repos.configRepo,
+			Site:     siteIdentitySvc,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("back in stock: %w", err)
+	}
+	backinstock.NewStockSubscriber(backInStockRepo, jobQueue, log).Register(bus)
+	auditLogAdmin := admin.NewAuditLogAdminHandler(repos.auditLogRepo, sharedAuditor).WithGrid(repos.auditLogRepo, repos.configRepo)
 	webhookService := webhookApp.NewService(repos.webhookEndpointRepo)
 	webhookEndpointAdmin := admin.NewWebhookEndpointAdminHandler(webhookService)
 	integrationIdempotencyAdmin := admin.NewIntegrationIdempotencyAdminHandler(repos.integrationIdempotencyRepo)
 	webhookApp.NewDispatcher(repos.webhookEndpointRepo, jobQueue, log).Register(bus)
 	shippingZoneAdmin := admin.NewShippingZoneAdminHandler(repos.zoneRepo)
+	checkoutMethodAdmin := admin.NewCheckoutMethodAdminHandler(
+		checkoutMethodApp.NewAdmin(methodSettings, checkoutMethodApp.RegistryCatalog{Shipping: shippingReg, Payments: payRegistry}, repos.storeRepo, os.Getenv),
+		sharedAuditor)
 	accountService := accountApp.NewService(repos.customerRepo, repos.consentRepo, bus, log, conn)
-	customerAdmin := admin.NewCustomerAdminHandlerWithAuditorAndDeleter(repos.customerRepo, accountService, sharedAuditor)
+	customerAdmin := admin.NewCustomerAdminHandlerWithAuditorAndDeleter(repos.customerRepo, accountService, sharedAuditor).
+		WithGrid(repos.customerRepo, adminApp.NewCustomerBatch(repos.customerBatchRepo))
 	adminUserService := adminuserApp.NewService(repos.customerRepo)
 	adminUserHandler := admin.NewAdminUserHandler(adminUserService, sharedAuditor)
 	setupService := setupApp.NewService(
@@ -1126,7 +1644,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		Clear: adminRoleService.ClearCatalogCache,
 	}}).WithFPCObserver(fpcObs)
 	cacheAdmin := admin.NewCacheAdminHandler(cacheAdminService, sharedAuditor).WithStores(repos.storeRepo)
-	searchAdmin := admin.NewSearchAdminHandler(reindexService, searchIndexRunRepo, searchProductSource, searchCategorySource, searchEngine, sharedAuditor)
+	searchAdmin := admin.NewSearchAdminHandler(reindexService, searchIndexRunRepo, searchProductSource, searchCategorySource, searchEngine, sharedAuditor).WithGrid(searchIndexRunRepo)
 	scheduleAdmin := admin.NewScheduleAdminHandler(schedulerService, sharedAuditor)
 	accountHandler := storefront.NewAccountHandler(repos.customerRepo, repos.orderRepo, repos.consentRepo, accountService)
 	sitemapHandler := storefront.NewSitemapHandler(baseURL, repos.productRepo, repos.categoryRepo, repos.pageRepo).
@@ -1151,6 +1669,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 
 	return &serveRuntime{
 		repos:                          repos,
+		db:                             conn,
 		pluginApp:                      pluginApp,
 		bus:                            bus,
 		registry:                       registry,
@@ -1160,6 +1679,9 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		rateLimitFactory:               rateLimitFactory,
 		rateLimitClose:                 rateLimitClose,
 		metricsRecorder:                metricsRecorder,
+		messageCatalog:                 messageCatalog,
+		wording:                        wordingSvc,
+		wordingAdmin:                   admin.NewWordingAdminHandler(wordingSvc, sharedAuditor), // PR-2239
 		searchEngine:                   searchEngine,
 		tokenParser:                    tokenParser,
 		jwtIssuer:                      jwtIssuer,
@@ -1176,15 +1698,17 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		setupService:                   setupService,
 		bundleService:                  bundleService,
 		groupedService:                 groupedService,
+		configurableBindingService:     configurableBindingService,
 		linkedEligibilityService:       linkedEligibilityService,
 		productAssignmentService:       productAssignmentService,
 		assignmentFlow:                 assignmentFlow,
 		downloadGrantService:           downloadGrantService,
+		voucherService:                 voucherService,
 		menuResolver:                   menuResolver,
 		blockResolver:                  blockResolver,
 		visibilityFacts:                visibilityFacts,
 		visibilityOpts:                 visibilityOpts,
-		shippingReg:                    shippingReg,
+		methodAvailability:             methodAvailability,
 		payRegistry:                    payRegistry,
 		slotRegistry:                   slotRegistry,
 		assetRegistry:                  assetRegistry,
@@ -1192,13 +1716,22 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		log:                            log,
 		productHandler:                 productHandler,
 		productAdmin:                   productAdmin,
+		productBatchAttributesAdmin:    productBatchAttributesAdmin,
 		productCompositionAdmin:        productCompositionAdmin,
 		linkedEligibilityAdmin:         linkedEligibilityAdmin,
+		productRelations:               productRelations,
+		productRelationsAdmin:          productRelationsAdmin,
+		productDocuments:               productDocuments,
+		productDocumentsAdmin:          productDocumentsAdmin,
 		downloadableFileAdmin:          downloadableFileAdmin,
 		downloadGrantAdmin:             downloadGrantAdmin,
+		voucherAdmin:                   voucherAdmin,
+		voucherSettingsAdmin:           voucherSettingsAdmin,
 		downloadableFileService:        downloadableFileService,
 		productTranslationAdmin:        productTranslationAdmin,
 		productPriceAdmin:              productPriceAdmin,
+		priceCurrencyAdmin:             priceCurrencyAdmin,
+		priceGridAdmin:                 priceGridAdmin,
 		variantHandler:                 variantHandler,
 		cartHandler:                    cartHandler,
 		orderHandler:                   orderHandler,
@@ -1229,6 +1762,7 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		mediaHandler:                   mediaHandler,
 		mediaStorage:                   mediaStorage,
 		configAdmin:                    configAdmin,
+		regionalAdmin:                  admin.NewRegionalAdminHandler(repos.configRepo, repos.storeRepo.FindDefault),
 		schemaHandler:                  schemaHandler,
 		pageHandler:                    pageHandler,
 		pageAdmin:                      pageAdmin,
@@ -1245,15 +1779,38 @@ func wireServeRuntime(cfg *config.Config, log logger.Logger, conn *sql.DB, repos
 		extensionSlotAdmin:             extensionSlotAdmin,
 		extensionPortAdmin:             extensionPortAdmin,
 		inventoryAdmin:                 inventoryAdmin,
+		stockSettingsAdmin:             admin.NewStockSettingsAdminHandler(stockRules, repos.productRepo, sharedAuditor).WithBackInStockWaiting(backInStockSvc),
+		backInStockAdmin:               admin.NewBackInStockAdminHandler(backInStockRepo, adminApp.NewBackInStockUnsubscribe(backInStockRepo), sharedAuditor),
+		backInStock:                    backInStockSvc,
+		stockRules:                     stockRules,
 		storeAdmin:                     storeAdmin,
+		storeIdentitySvc:               storeIdentitySvc,
+		storeIdentityAdmin:             storeIdentityAdmin,
+		storeIdentityHandler:           storeIdentityHandler,
+		siteIdentitySvc:                siteIdentitySvc,
+		mediaService:                   mediaService,
+		siteIdentityAdmin:              siteIdentityAdmin,
+		taxRateAdmin:                   taxRateAdmin,
+		themeCatalog:                   themeCatalog,
+		themesAdmin:                    themesAdmin,
+		resolvedThemePath:              themeLoadPath,
+		defaultStoreID:                 bootDefaultStoreID,
+		emailTemplateAdmin:             emailTemplateAdmin,
+		mailTemplates:                  mailTemplates,
+		emailLayout:                    emailLayout,
+		mailer:                         mailer,
 		auditLogAdmin:                  auditLogAdmin,
 		webhookEndpointAdmin:           webhookEndpointAdmin,
 		integrationIdempotencyAdmin:    integrationIdempotencyAdmin,
 		shippingZoneAdmin:              shippingZoneAdmin,
+		checkoutMethodAdmin:            checkoutMethodAdmin,
 		customerAdmin:                  customerAdmin,
 		adminUserHandler:               adminUserHandler,
 		setupHandler:                   setupHandler,
 		adminRoleHandler:               adminRoleHandler,
+		adminRoleService:               adminRoleService,
+		pendingPaymentExpiry:           pendingPaymentExpiry,
+		extensionFieldService:          extensionFieldService,
 		storeCreditAdmin:               storeCreditAdmin,
 		storeCreditAccount:             storeCreditAccount,
 		jobAdmin:                       jobAdmin,

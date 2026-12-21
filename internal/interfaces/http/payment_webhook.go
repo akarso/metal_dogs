@@ -1,14 +1,15 @@
 package http
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
+	"sync"
 
+	"github.com/akarso/shopanda/internal/application/checkout"
 	orderapp "github.com/akarso/shopanda/internal/application/order"
-	"github.com/akarso/shopanda/internal/domain/order"
+	"github.com/akarso/shopanda/internal/application/paymentsettle"
 	"github.com/akarso/shopanda/internal/domain/payment"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/event"
@@ -21,6 +22,10 @@ type PaymentWebhookHandler struct {
 	repo     payment.PaymentRepository
 	bus      *event.Bus
 	verifier payment.WebhookVerifier
+	settler  *orderapp.PaymentSettler
+	late     *checkout.LatePayment
+	svc      *paymentsettle.Service
+	svcOnce  sync.Once
 }
 
 // NewPaymentWebhookHandler creates a PaymentWebhookHandler.
@@ -35,6 +40,27 @@ func NewPaymentWebhookHandler(repo payment.PaymentRepository, bus *event.Bus, ve
 		panic("http: webhook verifier must not be nil")
 	}
 	return &PaymentWebhookHandler{repo: repo, bus: bus, verifier: verifier}
+}
+
+// WithPaymentSettler marks the order paid when the webhook completes the
+// payment (PR-1902). Nil keeps publish-only order.paid.
+func (h *PaymentWebhookHandler) WithPaymentSettler(settler *orderapp.PaymentSettler) *PaymentWebhookHandler {
+	if h == nil {
+		return nil
+	}
+	h.settler = settler
+	return h
+}
+
+// WithLatePayment revives a failed order when its failed payment succeeds
+// late, or refunds the payment (PR-1920). Nil keeps already_processed for a
+// success on a failed payment.
+func (h *PaymentWebhookHandler) WithLatePayment(late *checkout.LatePayment) *PaymentWebhookHandler {
+	if h == nil {
+		return nil
+	}
+	h.late = late
+	return h
 }
 
 type webhookRequest struct {
@@ -53,7 +79,15 @@ func (h *PaymentWebhookHandler) Handle() http.HandlerFunc {
 		}
 
 		method := payment.PaymentMethod(provider)
-		if !method.IsValid() {
+		// Stripe webhooks are handled only by the Stripe route, which checks
+		// Stripe-Signature. If that route is not mounted, Stripe must not fall
+		// through to this handler (PR-1924, F26).
+		if method == payment.MethodStripe {
+			JSONError(w, apperror.NotFound("not found"))
+			return
+		}
+		// Other method codes may exist independently of this route.
+		if method != payment.MethodManual {
 			JSONError(w, apperror.Validation("unknown payment provider"))
 			return
 		}
@@ -76,6 +110,10 @@ func (h *PaymentWebhookHandler) Handle() http.HandlerFunc {
 		// Verify webhook signature.
 		sig := r.Header.Get("X-Webhook-Signature")
 		if verifyErr := h.verifier.Verify(provider, sig, raw); verifyErr != nil {
+			if errors.Is(verifyErr, payment.ErrWebhookNotConfigured) {
+				JSONError(w, apperror.Unauthorized("webhook not configured for provider"))
+				return
+			}
 			if errors.Is(verifyErr, payment.ErrSignatureMissing) {
 				JSONError(w, apperror.Unauthorized("webhook signature missing"))
 				return
@@ -110,90 +148,17 @@ func (h *PaymentWebhookHandler) Handle() http.HandlerFunc {
 			return
 		}
 
-		// Idempotent heal: republish side-effects when money already settled
-		// (mirrors payment.failed retry) so grant issuance can catch up.
-		if p.Status() != payment.StatusPending {
-			if !req.Success && p.Status() == payment.StatusFailed {
-				if err := publishPaymentFailed(h.bus, r.Context(), "payment.webhook", p, p.Status()); err != nil {
-					JSONError(w, err)
-					return
-				}
-			}
-			if req.Success && p.Status() == payment.StatusCompleted {
-				_ = publishOrderPaidAfterPayment(h.bus, r.Context(), "payment.webhook", p)
-			}
-			JSON(w, http.StatusOK, map[string]interface{}{
-				"status": "already_processed",
-			})
-			return
-		}
-
-		prevUpdatedAt := p.UpdatedAt
-		oldStatus := p.Status()
-
-		if req.Success {
-			if err := p.Complete(req.ProviderRef); err != nil {
-				JSONError(w, apperror.Validation(err.Error()))
-				return
-			}
-		} else {
-			if err := p.Fail(); err != nil {
-				JSONError(w, apperror.Validation(err.Error()))
-				return
-			}
-		}
-
-		if err := h.repo.UpdateStatus(r.Context(), p, prevUpdatedAt); err != nil {
+		// Built once at the first request, after all With* calls (wiring finishes before serving).
+		h.svcOnce.Do(func() {
+			h.svc = paymentsettle.New(h.repo, h.bus).WithPaymentSettler(h.settler).WithLatePayment(h.late)
+		})
+		outcome, err := h.svc.Apply(r.Context(), "payment.webhook", p, req.Success, req.ProviderRef)
+		if err != nil {
 			JSONError(w, err)
 			return
 		}
-
-		evtName := payment.EventPaymentCompleted
-		if !req.Success {
-			evtName = payment.EventPaymentFailed
-		}
-		if err := h.bus.Publish(r.Context(), event.New(evtName, "payment.webhook", payment.PaymentStatusChangedData{
-			PaymentID:   p.ID,
-			OrderID:     p.OrderID,
-			OldStatus:   oldStatus,
-			NewStatus:   p.Status(),
-			ProviderRef: p.ProviderRef,
-		})); err != nil && evtName == payment.EventPaymentFailed {
-			JSONError(w, err)
-			return
-		}
-		if req.Success {
-			// Persist already succeeded — do not HTTP 500 on publish failure.
-			// Provider retries still republish order.paid via already_processed.
-			_ = publishOrderPaidAfterPayment(h.bus, r.Context(), "payment.webhook", p)
-		}
-
 		JSON(w, http.StatusOK, map[string]interface{}{
-			"status": "accepted",
+			"status": string(outcome),
 		})
 	}
-}
-
-func publishPaymentFailed(bus *event.Bus, ctx context.Context, source string, p *payment.Payment, oldStatus payment.PaymentStatus) error {
-	if bus == nil || p == nil {
-		return nil
-	}
-	return bus.Publish(ctx, event.New(payment.EventPaymentFailed, source, payment.PaymentStatusChangedData{
-		PaymentID:   p.ID,
-		OrderID:     p.OrderID,
-		OldStatus:   oldStatus,
-		NewStatus:   p.Status(),
-		ProviderRef: p.ProviderRef,
-	}))
-}
-
-// publishOrderPaidAfterPayment emits order.paid after a completed payment
-// persist so DownloadGrant issuance (and notification) share one subscriber
-// (PR-1075). Does not change order status — ownership is payment-based.
-// OldStatus/NewStatus are order statuses (not payment statuses).
-func publishOrderPaidAfterPayment(bus *event.Bus, ctx context.Context, source string, p *payment.Payment) error {
-	if bus == nil || p == nil {
-		return nil
-	}
-	return orderapp.PublishPaid(ctx, bus, source, p.OrderID, string(order.OrderStatusPending), string(order.OrderStatusPaid))
 }

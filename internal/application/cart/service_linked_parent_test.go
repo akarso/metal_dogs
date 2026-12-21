@@ -9,6 +9,8 @@ import (
 	cartApp "github.com/akarso/shopanda/internal/application/cart"
 	"github.com/akarso/shopanda/internal/domain/assignment"
 	"github.com/akarso/shopanda/internal/domain/catalog"
+	domainext "github.com/akarso/shopanda/internal/domain/extension"
+	"github.com/akarso/shopanda/internal/domain/inventory"
 	"github.com/akarso/shopanda/internal/domain/order"
 	"github.com/akarso/shopanda/internal/domain/payment"
 	"github.com/akarso/shopanda/internal/domain/shared"
@@ -432,12 +434,14 @@ func TestService_UpdateItemQuantity_DynamicBundleLeaf_StampedLine_EmptyRequest(t
 	if _, err := svc.AddItem(addCtx, c.ID, "", "bundle-v", 1, cartApp.AddItemOptions{}); err != nil {
 		t.Fatalf("AddItem: %v", err)
 	}
-	got, err := svc.UpdateItemQuantity(context.Background(), c.ID, "", "bundle-v", 2)
-	if err != nil {
-		t.Fatalf("increase dynamic bundle with stamped line: %v", err)
+	// An assign-later line binds one set, so raising its quantity is refused.
+	_, err = svc.UpdateItemQuantity(context.Background(), c.ID, "", "bundle-v", 2)
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "assign later binds one set") {
+		t.Fatalf("increase dynamic bundle with stamped line: err = %v", err)
 	}
-	if len(got.Items) != 1 || got.Items[0].Quantity != 2 || !got.Items[0].AssignmentDeferred {
-		t.Fatalf("line = %+v, want qty 2 deferred", got.Items)
+	stored, err := carts.FindByID(context.Background(), c.ID)
+	if err != nil || stored == nil || len(stored.Items) != 1 || stored.Items[0].Quantity != 1 || !stored.Items[0].AssignmentDeferred {
+		t.Fatalf("stored = %+v err=%v, want qty 1 deferred", stored, err)
 	}
 }
 
@@ -524,13 +528,330 @@ func TestService_ClaimGuestCart_RejectsConflictingParents(t *testing.T) {
 		t.Fatalf("AddItem guest: %v", err)
 	}
 
-	_, err = svc.ClaimGuestCart(ctx, guest.ID, "cust-1")
-	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "different linked parent assignment") {
-		t.Fatalf("err = %v, want conflicting assignment", err)
+	merged, err := svc.ClaimGuestCart(ctx, guest.ID, "cust-1")
+	if err != nil {
+		t.Fatalf("ClaimGuestCart: %v", err)
 	}
-	stored, err := carts.FindByID(ctx, customer.ID)
-	if err != nil || stored == nil || len(stored.Items) != 1 || stored.Items[0].Quantity != 1 || stored.Items[0].AssignmentParent() != "card-a" {
-		t.Fatalf("customer = %+v err=%v, want qty 1 parent card-a", stored, err)
+	if len(merged.Items) != 1 || merged.Items[0].Quantity != 1 || merged.Items[0].AssignmentParent() != "card-a" {
+		t.Fatalf("customer line = %+v", merged.Items)
+	}
+	if stored, findErr := carts.FindByID(ctx, guest.ID); findErr != nil || stored != nil {
+		t.Fatalf("guest cart = %+v err=%v", stored, findErr)
+	}
+}
+
+func TestService_ClaimGuestCart_DropsDeferredAgainstUnit(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "var-1", ProductID: "prod-1"}}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := context.Background()
+
+	customer, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart customer: %v", err)
+	}
+	guest, err := svc.CreateCart(ctx, "", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart guest: %v", err)
+	}
+	unit := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	deferred := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{Deferred: true})
+	if _, err := svc.AddItem(unit, customer.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatalf("AddItem customer: %v", err)
+	}
+	if _, err := svc.AddItem(deferred, guest.ID, "", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatalf("AddItem guest: %v", err)
+	}
+	merged, err := svc.ClaimGuestCart(ctx, guest.ID, "cust-1")
+	if err != nil {
+		t.Fatalf("ClaimGuestCart: %v", err)
+	}
+	if len(merged.Items) != 1 || merged.Items[0].Quantity != 1 || merged.Items[0].AssignmentParentUnitID != "ord-1/card-var" || merged.Items[0].AssignmentDeferred {
+		t.Fatalf("customer line = %+v", merged.Items)
+	}
+	if stored, findErr := carts.FindByID(ctx, guest.ID); findErr != nil || stored != nil {
+		t.Fatalf("guest cart = %+v err=%v", stored, findErr)
+	}
+}
+
+func TestService_AddItem_RejectsParentUnitQuantityAboveOne(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "var-1", ProductID: "prod-1"}}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := catalog.WithAssignmentContext(context.Background(), catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	c, err := svc.CreateCart(context.Background(), "cust-1", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart: %v", err)
+	}
+	if _, err := svc.AddItem(ctx, c.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatalf("AddItem: %v", err)
+	}
+	_, err = svc.AddItem(ctx, c.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{})
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "a card binds one ticket") {
+		t.Fatalf("err = %v", err)
+	}
+	stored, err := carts.FindByID(context.Background(), c.ID)
+	if err != nil || stored == nil || len(stored.Items) != 1 || stored.Items[0].Quantity != 1 {
+		t.Fatalf("stored = %+v err=%v", stored, err)
+	}
+}
+
+func TestService_AddItem_RejectsDeferredQuantityAboveOne(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "var-1", ProductID: "prod-1"}}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := catalog.WithAssignmentContext(context.Background(), catalog.AssignmentContext{Deferred: true})
+	c, err := svc.CreateCart(context.Background(), "cust-1", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart: %v", err)
+	}
+	if _, err := svc.AddItem(ctx, c.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatalf("AddItem: %v", err)
+	}
+	_, err = svc.AddItem(ctx, c.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{})
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "assign later binds one set") {
+		t.Fatalf("err = %v", err)
+	}
+	_, err = svc.UpdateItemQuantity(context.Background(), c.ID, "cust-1", "var-1", 2)
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "assign later binds one set") {
+		t.Fatalf("update err = %v", err)
+	}
+	stored, err := carts.FindByID(context.Background(), c.ID)
+	if err != nil || stored == nil || len(stored.Items) != 1 || stored.Items[0].Quantity != 1 || !stored.Items[0].AssignmentDeferred {
+		t.Fatalf("stored = %+v err=%v", stored, err)
+	}
+}
+
+func TestService_ClaimGuestCart_DropsConflictAndKeepsOtherVariant(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	prices.set("var-2", "EUR", 500)
+	vr := addItemVariantStub{}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := context.Background()
+	customer, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := svc.CreateCart(ctx, "", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	unit := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	deferred := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{Deferred: true})
+	if _, err := svc.AddItem(unit, customer.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddItem(deferred, guest.ID, "", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddItem(ctx, guest.ID, "", "var-2", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimGuestCartResult(ctx, guest.ID, "cust-1")
+	if err != nil || claimed == nil || claimed.Cart == nil {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	if len(claimed.DroppedVariantIDs) != 1 || claimed.DroppedVariantIDs[0] != "var-1" {
+		t.Fatalf("dropped = %+v", claimed.DroppedVariantIDs)
+	}
+	var sawTicket, sawOther bool
+	for _, item := range claimed.Cart.Items {
+		switch item.VariantID {
+		case "var-1":
+			sawTicket = item.Quantity == 1 && item.AssignmentParentUnitID == "ord-1/card-var" && !item.AssignmentDeferred
+		case "var-2":
+			sawOther = item.Quantity == 1
+		}
+	}
+	if !sawTicket || !sawOther {
+		t.Fatalf("items = %+v", claimed.Cart.Items)
+	}
+}
+
+func TestService_ClaimGuestCart_StampsUnitOntoEmptyCustomerLine(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "var-1", ProductID: "prod-1"}}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := context.Background()
+	customer, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := svc.CreateCart(ctx, "", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddItem(ctx, customer.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	unit := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	if _, err := svc.AddItem(unit, guest.ID, "", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimGuestCartResult(ctx, guest.ID, "cust-1")
+	if err != nil || claimed == nil || claimed.Cart == nil {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	if len(claimed.DroppedVariantIDs) != 0 {
+		t.Fatalf("dropped = %+v", claimed.DroppedVariantIDs)
+	}
+	if len(claimed.Cart.Items) != 1 || claimed.Cart.Items[0].Quantity != 1 || claimed.Cart.Items[0].AssignmentParentUnitID != "ord-1/card-var" {
+		t.Fatalf("items = %+v", claimed.Cart.Items)
+	}
+}
+
+type fixedQtyStock struct{ qty int }
+
+func (s fixedQtyStock) GetStock(_ context.Context, variantID string) (inventory.StockEntry, error) {
+	return inventory.StockEntry{VariantID: variantID, Quantity: s.qty}, nil
+}
+
+func (fixedQtyStock) SetStock(context.Context, *inventory.StockEntry) error { return nil }
+func (fixedQtyStock) ListStock(context.Context, int, int) ([]inventory.StockEntry, error) {
+	return nil, nil
+}
+func (fixedQtyStock) ListInventory(context.Context, int, int, string) ([]inventory.InventoryListItem, error) {
+	return nil, nil
+}
+func (fixedQtyStock) GetInventoryItem(context.Context, string) (inventory.InventoryListItem, error) {
+	return inventory.InventoryListItem{}, nil
+}
+
+func TestService_ClaimGuestCart_StampsUnitWhenAvailableEqualsCustomerQty(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "var-1", ProductID: "prod-1"}}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), fixedQtyStock{qty: 1}, testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := context.Background()
+	customer, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := svc.CreateCart(ctx, "", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddItem(ctx, customer.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	unit := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	if _, err := svc.AddItem(unit, guest.ID, "", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimGuestCartResult(ctx, guest.ID, "cust-1")
+	if err != nil || claimed == nil || claimed.Cart == nil {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	if len(claimed.DroppedVariantIDs) != 0 {
+		t.Fatalf("dropped = %+v", claimed.DroppedVariantIDs)
+	}
+	item := claimed.Cart.Items[0]
+	if len(claimed.Cart.Items) != 1 || item.Quantity != 1 || item.AssignmentParentUnitID != "ord-1/card-var" {
+		t.Fatalf("items = %+v", claimed.Cart.Items)
+	}
+}
+
+func TestService_ClaimGuestCart_DropsGuestUnitWhenCustomerQtyAboveOne(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("var-1", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "var-1", ProductID: "prod-1"}}
+	pr := addItemProductStub{product: &catalog.Product{ID: "prod-1", Name: "Festival ticket", Status: catalog.StatusActive}}
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil)
+	ctx := context.Background()
+	customer, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := svc.CreateCart(ctx, "", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddItem(ctx, customer.ID, "cust-1", "var-1", 3, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	unit := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	if _, err := svc.AddItem(unit, guest.ID, "", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimGuestCartResult(ctx, guest.ID, "cust-1")
+	if err != nil || claimed == nil || claimed.Cart == nil {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	if len(claimed.DroppedVariantIDs) != 1 || claimed.DroppedVariantIDs[0] != "var-1" {
+		t.Fatalf("dropped = %+v", claimed.DroppedVariantIDs)
+	}
+	if len(claimed.DroppedNames) != 1 || claimed.DroppedNames[0] != "Festival ticket" {
+		t.Fatalf("names = %+v", claimed.DroppedNames)
+	}
+	item := claimed.Cart.Items[0]
+	if len(claimed.Cart.Items) != 1 || item.Quantity != 3 || item.AssignmentParentUnitID != "" || item.AssignmentDeferred {
+		t.Fatalf("items = %+v", claimed.Cart.Items)
+	}
+}
+
+func TestService_ClaimGuestCart_StampKeepsGuestExtensions(t *testing.T) {
+	svc, repo := setupCartExtensionService(t)
+	ctx := context.Background()
+	customer, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	guest, err := svc.CreateCart(ctx, "", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.AddItem(ctx, customer.ID, "cust-1", "var-1", 1, cartApp.AddItemOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	unit := catalog.WithAssignmentContext(ctx, catalog.AssignmentContext{ParentUnitID: "ord-1/card-var"})
+	if _, err := svc.AddItem(unit, guest.ID, "", "var-1", 1, cartApp.AddItemOptions{
+		Extensions: []domainext.ValueInput{{FieldCode: "acme.gift.message", Value: "From guest"}},
+		UpdatedBy:  "guest",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claimed, err := svc.ClaimGuestCartResult(ctx, guest.ID, "cust-1")
+	if err != nil || claimed == nil || claimed.Cart == nil {
+		t.Fatalf("claim = %+v err=%v", claimed, err)
+	}
+	if len(claimed.DroppedVariantIDs) != 0 {
+		t.Fatalf("dropped = %+v", claimed.DroppedVariantIDs)
+	}
+	item := claimed.Cart.Items[0]
+	if len(claimed.Cart.Items) != 1 || item.Quantity != 1 || item.AssignmentParentUnitID != "ord-1/card-var" {
+		t.Fatalf("items = %+v", claimed.Cart.Items)
+	}
+	stored, err := repo.ListByTarget(ctx, domainext.CartItemTarget(customer.ID, "var-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(stored) != 1 || stored[0].Payload.StringValue == nil || *stored[0].Payload.StringValue != "From guest" {
+		t.Fatalf("customer extensions = %+v", stored)
+	}
+	guestStored, err := repo.ListByTarget(ctx, domainext.CartItemTarget(guest.ID, "var-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(guestStored) != 0 {
+		t.Fatalf("guest extensions = %+v", guestStored)
 	}
 }
 
@@ -635,4 +956,93 @@ func TestService_AddItem_RequiresLinkedParent_IneligibleRejects(t *testing.T) {
 	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), assignmentapp.ParentNotEligibleMessage) {
 		t.Fatalf("err = %v, want %q", err, assignmentapp.ParentNotEligibleMessage)
 	}
+}
+
+func TestService_AddItem_ExplodedLeaves_ChecksEachNamedCard(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("bundle-v", "EUR", 1000)
+	vr := addItemVariantStub{variant: &catalog.Variant{ID: "bundle-v", ProductID: "bundle-1"}}
+	pr := linkedParentProductMap{
+		"bundle-1": {ID: "bundle-1", Status: catalog.StatusActive, Type: catalog.TypeBundle, ExplodeOrderLines: true},
+		"ticket-1": {ID: "ticket-1", Status: catalog.StatusActive, Type: catalog.TypeVirtual, RequiresLinkedParent: true},
+		"ticket-2": {ID: "ticket-2", Status: catalog.StatusActive, Type: catalog.TypeVirtual, RequiresLinkedParent: true},
+	}
+	first, err := catalog.NewBundleComponent("bundle-1", "ticket-1", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := catalog.NewBundleComponent("bundle-1", "ticket-2", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parentID := "11111111-1111-4111-8111-111111111111"
+	cardLine, err := order.NewItem("card-var", "CARD", "Card", 1, shared.MustNewMoney(0, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent, err := order.NewOrder(parentID, "cust-1", "", "EUR", []order.Item{cardLine})
+	if err != nil {
+		t.Fatal(err)
+	}
+	elig := &recordingLeafElig{}
+	flow := assignmentapp.NewFlow(
+		assignmentapp.NewService(cartAssignRepoStub{}), cartAssignRepoStub{}, elig,
+		ownedOrderStub{order: &parent},
+		leafCardVariantStub{},
+		cartPaymentStub{},
+	)
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, linkedParentComponents{*first, *second}, cartApp.PermissiveStock(), testPipeline(prices), testLogger(), testBus(), nil, nil).
+		WithAssignmentFlow(flow)
+	c, err := svc.CreateCart(context.Background(), "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := catalog.WithAssignmentContext(context.Background(), catalog.AssignmentContext{Leaves: map[string]catalog.AssignmentContext{
+		"ticket-1": {Deferred: true},
+		"ticket-2": {ParentUnitID: assignment.UnitID(parentID, "card-var")},
+	}})
+	got, err := svc.AddItem(ctx, c.ID, "cust-1", "bundle-v", 1, cartApp.AddItemOptions{})
+	if err != nil {
+		t.Fatalf("AddItem: %v", err)
+	}
+	if len(elig.seen) != 1 || elig.seen[0] != "ticket-2|card-prod" {
+		t.Fatalf("checked = %v, want only the named card", elig.seen)
+	}
+	if len(got.Items) != 1 || got.Items[0].AssignmentLeaves["ticket-2"].ParentUnitID != assignment.UnitID(parentID, "card-var") {
+		t.Fatalf("line = %+v", got.Items[0])
+	}
+}
+
+type recordingLeafElig struct {
+	seen []string
+}
+
+func (e *recordingLeafElig) IsEligible(_ context.Context, child, parent string) (bool, error) {
+	e.seen = append(e.seen, child+"|"+parent)
+	return true, nil
+}
+
+type ownedOrderStub struct {
+	order *order.Order
+}
+
+func (s ownedOrderStub) FindByID(_ context.Context, id string) (*order.Order, error) {
+	if s.order != nil && s.order.ID == id {
+		return s.order, nil
+	}
+	return nil, nil
+}
+
+func (ownedOrderStub) FindByCustomerID(context.Context, string) ([]order.Order, error) {
+	return nil, nil
+}
+
+type leafCardVariantStub struct{}
+
+func (leafCardVariantStub) FindByID(_ context.Context, id string) (*catalog.Variant, error) {
+	if id == "card-var" {
+		return &catalog.Variant{ID: "card-var", ProductID: "card-prod"}, nil
+	}
+	return nil, nil
 }

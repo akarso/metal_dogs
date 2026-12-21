@@ -2,11 +2,13 @@ package admin
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"time"
 
 	httpshared "github.com/akarso/shopanda/internal/interfaces/http/shared"
 
+	"github.com/akarso/shopanda/internal/domain/catalog"
 	"github.com/akarso/shopanda/internal/domain/shared"
 	"github.com/akarso/shopanda/internal/domain/shipping"
 	"github.com/akarso/shopanda/internal/platform/apperror"
@@ -26,74 +28,79 @@ func NewShippingZoneAdminHandler(zones shipping.ZoneRepository) *ShippingZoneAdm
 	return &ShippingZoneAdminHandler{zones: zones}
 }
 
-// buildFreeShippingMoney creates a Money from threshold amount and currency,
-// defaulting currency to "EUR" when empty.
-func buildFreeShippingMoney(amount int64, currency string) (shared.Money, error) {
-	if currency == "" {
-		currency = "EUR"
-	}
-	return shared.NewMoney(amount, currency)
-}
-
 // --- Zone request / response types ---
 
 type createZoneRequest struct {
-	Name                  string   `json:"name"`
-	Countries             []string `json:"countries"`
-	Priority              int      `json:"priority"`
-	FreeShippingThreshold *int64   `json:"free_shipping_threshold"`
-	FreeShippingCurrency  string   `json:"free_shipping_currency"`
+	Name      string   `json:"name"`
+	Countries []string `json:"countries"`
+	Priority  int      `json:"priority"`
 }
 
 type updateZoneRequest struct {
-	Name                  *string  `json:"name"`
-	Countries             []string `json:"countries"`
-	Priority              *int     `json:"priority"`
-	Active                *bool    `json:"active"`
-	FreeShippingThreshold *int64   `json:"free_shipping_threshold"`
-	FreeShippingCurrency  *string  `json:"free_shipping_currency"`
+	Name      *string  `json:"name"`
+	Countries []string `json:"countries"`
+	Priority  *int     `json:"priority"`
+	Active    *bool    `json:"active"`
 }
 
 type adminZoneResponse struct {
-	ID                    string   `json:"id"`
-	Name                  string   `json:"name"`
-	Countries             []string `json:"countries"`
-	Priority              int      `json:"priority"`
-	Active                bool     `json:"active"`
-	FreeShippingThreshold int64    `json:"free_shipping_threshold"`
-	FreeShippingCurrency  string   `json:"free_shipping_currency"`
-	CreatedAt             string   `json:"created_at"`
-	UpdatedAt             string   `json:"updated_at"`
+	ID        string   `json:"id"`
+	Name      string   `json:"name"`
+	Countries []string `json:"countries"`
+	Priority  int      `json:"priority"`
+	Active    bool     `json:"active"`
+	CreatedAt string   `json:"created_at"`
+	UpdatedAt string   `json:"updated_at"`
 }
 
 func toAdminZoneResponse(z *shipping.Zone) adminZoneResponse {
 	return adminZoneResponse{
-		ID:                    z.ID,
-		Name:                  z.Name,
-		Countries:             z.Countries,
-		Priority:              z.Priority,
-		Active:                z.Active,
-		FreeShippingThreshold: z.FreeShippingThreshold.Amount(),
-		FreeShippingCurrency:  z.FreeShippingThreshold.Currency(),
-		CreatedAt:             z.CreatedAt.UTC().Format(time.RFC3339),
-		UpdatedAt:             z.UpdatedAt.UTC().Format(time.RFC3339),
+		ID:        z.ID,
+		Name:      z.Name,
+		Countries: z.Countries,
+		Priority:  z.Priority,
+		Active:    z.Active,
+		CreatedAt: z.CreatedAt.UTC().Format(time.RFC3339),
+		UpdatedAt: z.UpdatedAt.UTC().Format(time.RFC3339),
 	}
 }
 
 // --- Rate tier request / response types ---
 
+// Tier weights are kilograms on the wire (a number, or a string with a comma or a
+// dot, like product weight) and whole grams inside (PR-2011). Blank or null = 0.
 type createRateTierRequest struct {
-	MinWeight float64 `json:"min_weight"`
-	MaxWeight float64 `json:"max_weight"`
-	Price     int64   `json:"price"`
-	Currency  string  `json:"currency"`
+	MinWeight httpshared.WeightField `json:"min_weight"`
+	MaxWeight httpshared.WeightField `json:"max_weight"`
+	Price     int64                  `json:"price"`
+	Currency  string                 `json:"currency"`
 }
 
 type updateRateTierRequest struct {
-	MinWeight *float64 `json:"min_weight"`
-	MaxWeight *float64 `json:"max_weight"`
-	Price     *int64   `json:"price"`
-	Currency  *string  `json:"currency"`
+	MinWeight httpshared.WeightField `json:"min_weight"`
+	MaxWeight httpshared.WeightField `json:"max_weight"`
+	Price     *int64                 `json:"price"`
+	Currency  *string                `json:"currency"`
+}
+
+func tierGrams(f httpshared.WeightField, current int64) int64 {
+	if !f.Set {
+		return current
+	}
+	if f.Grams == nil {
+		return 0
+	}
+	return *f.Grams
+}
+
+func decodeRateTierBody(r *http.Request, dst interface{}) error {
+	if err := json.NewDecoder(r.Body).Decode(dst); err != nil {
+		if errors.Is(err, catalog.ErrInvalidWeight) {
+			return apperror.Validation(catalog.ErrInvalidWeight.Error())
+		}
+		return apperror.Validation("invalid request body")
+	}
+	return nil
 }
 
 type adminRateTierResponse struct {
@@ -109,8 +116,8 @@ func toAdminRateTierResponse(rt *shipping.RateTier) adminRateTierResponse {
 	return adminRateTierResponse{
 		ID:        rt.ID,
 		ZoneID:    rt.ZoneID,
-		MinWeight: rt.MinWeight,
-		MaxWeight: rt.MaxWeight,
+		MinWeight: float64(rt.MinGrams) / 1000,
+		MaxWeight: float64(rt.MaxGrams) / 1000,
 		Price:     rt.Price.Amount(),
 		Currency:  rt.Price.Currency(),
 	}
@@ -151,19 +158,6 @@ func (h *ShippingZoneAdminHandler) CreateZone() http.HandlerFunc {
 		if err != nil {
 			httpshared.JSONError(w, apperror.Validation(err.Error()))
 			return
-		}
-
-		if req.FreeShippingThreshold != nil && *req.FreeShippingThreshold != 0 {
-			m, err := buildFreeShippingMoney(*req.FreeShippingThreshold, req.FreeShippingCurrency)
-			if err != nil {
-				httpshared.JSONError(w, apperror.Validation(err.Error()))
-				return
-			}
-			if m.Amount() < 0 {
-				httpshared.JSONError(w, apperror.Validation("free_shipping_threshold must be >= 0"))
-				return
-			}
-			zone.FreeShippingThreshold = m
 		}
 
 		if err := h.zones.CreateZone(r.Context(), &zone); err != nil {
@@ -227,34 +221,6 @@ func (h *ShippingZoneAdminHandler) UpdateZone() http.HandlerFunc {
 		}
 		if req.Active != nil {
 			zone.Active = *req.Active
-		}
-
-		if req.FreeShippingThreshold != nil {
-			if *req.FreeShippingThreshold == 0 {
-				zone.FreeShippingThreshold = shared.Money{}
-			} else {
-				cur := zone.FreeShippingThreshold.Currency()
-				if req.FreeShippingCurrency != nil {
-					cur = *req.FreeShippingCurrency
-				}
-				m, err := buildFreeShippingMoney(*req.FreeShippingThreshold, cur)
-				if err != nil {
-					httpshared.JSONError(w, apperror.Validation(err.Error()))
-					return
-				}
-				if m.Amount() < 0 {
-					httpshared.JSONError(w, apperror.Validation("free_shipping_threshold must be >= 0"))
-					return
-				}
-				zone.FreeShippingThreshold = m
-			}
-		} else if req.FreeShippingCurrency != nil && zone.FreeShippingThreshold.Amount() > 0 {
-			m, err := buildFreeShippingMoney(zone.FreeShippingThreshold.Amount(), *req.FreeShippingCurrency)
-			if err != nil {
-				httpshared.JSONError(w, apperror.Validation(err.Error()))
-				return
-			}
-			zone.FreeShippingThreshold = m
 		}
 
 		zone.UpdatedAt = time.Now().UTC()
@@ -349,8 +315,8 @@ func (h *ShippingZoneAdminHandler) CreateRate() http.HandlerFunc {
 		}
 
 		var req createRateTierRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpshared.JSONError(w, apperror.Validation("invalid request body"))
+		if err := decodeRateTierBody(r, &req); err != nil {
+			httpshared.JSONError(w, err)
 			return
 		}
 
@@ -364,7 +330,7 @@ func (h *ShippingZoneAdminHandler) CreateRate() http.HandlerFunc {
 			return
 		}
 
-		rt, err := shipping.NewRateTier(id.New(), zoneID, req.MinWeight, req.MaxWeight, price)
+		rt, err := shipping.NewRateTier(id.New(), zoneID, tierGrams(req.MinWeight, 0), tierGrams(req.MaxWeight, 0), price)
 		if err != nil {
 			httpshared.JSONError(w, apperror.Validation(err.Error()))
 			return
@@ -392,8 +358,8 @@ func (h *ShippingZoneAdminHandler) UpdateRate() http.HandlerFunc {
 		}
 
 		var req updateRateTierRequest
-		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-			httpshared.JSONError(w, apperror.Validation("invalid request body"))
+		if err := decodeRateTierBody(r, &req); err != nil {
+			httpshared.JSONError(w, err)
 			return
 		}
 
@@ -413,14 +379,8 @@ func (h *ShippingZoneAdminHandler) UpdateRate() http.HandlerFunc {
 		}
 
 		// Overlay requested values onto existing tier defaults.
-		newMinWeight := tier.MinWeight
-		newMaxWeight := tier.MaxWeight
-		if req.MinWeight != nil {
-			newMinWeight = *req.MinWeight
-		}
-		if req.MaxWeight != nil {
-			newMaxWeight = *req.MaxWeight
-		}
+		newMinGrams := tierGrams(req.MinWeight, tier.MinGrams)
+		newMaxGrams := tierGrams(req.MaxWeight, tier.MaxGrams)
 
 		amount := tier.Price.Amount()
 		currency := tier.Price.Currency()
@@ -437,7 +397,7 @@ func (h *ShippingZoneAdminHandler) UpdateRate() http.HandlerFunc {
 		}
 
 		// Re-validate through domain constructor to enforce invariants.
-		updated, err := shipping.NewRateTier(tier.ID, tier.ZoneID, newMinWeight, newMaxWeight, price)
+		updated, err := shipping.NewRateTier(tier.ID, tier.ZoneID, newMinGrams, newMaxGrams, price)
 		if err != nil {
 			httpshared.JSONError(w, apperror.Validation(err.Error()))
 			return

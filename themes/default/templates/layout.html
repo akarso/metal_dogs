@@ -4,18 +4,31 @@
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>{{ template "title" . }} · {{ .Layout.SiteName }}</title>
+    {{ if .Layout.FaviconURL }}<link rel="icon" href="{{ .Layout.FaviconURL }}"{{ if .Layout.FaviconType }} type="{{ .Layout.FaviconType }}"{{ end }}>{{ end }}
+    {{ if .Layout.DisplayFontURL }}<link rel="preload" href="{{ .Layout.DisplayFontURL }}" as="font" type="font/woff2" crossorigin>{{ end }}
+    {{ if .Layout.FontFaces }}<style{{ if .Layout.CSPEnabled }} nonce="{{ .Layout.CSPNonce }}"{{ end }}>
+{{ range .Layout.FontFaces }}@font-face{font-family:"{{ .Family }}";font-style:normal;font-weight:{{ .Weight }};font-display:swap;src:url("{{ .URL }}") format("woff2");unicode-range:{{ .UnicodeRange }};}
+{{ end }}</style>{{ end }}
+    <script{{ if .Layout.CSPEnabled }} nonce="{{ .Layout.CSPNonce }}"{{ end }}>(function(){try{var s=localStorage.getItem("shopanda-theme");if(s==="dark"||s==="light"){document.documentElement.setAttribute("data-theme",s);}}catch(e){}})();</script>
     <link rel="stylesheet" href="{{ .Layout.StyleCSSURL }}">
     <link rel="stylesheet" href="{{ .Layout.CustomCSSURL }}">
     {{ range .Layout.Assets.HeadCSS }}<link rel="stylesheet" href="{{ .URL }}">{{ end }}
+    <script type="application/json" id="i18n">{{ script_messages }}</script>
+    <script src="{{ static_url "js/i18n.js" }}"{{ if .Layout.CSPEnabled }} nonce="{{ .Layout.CSPNonce }}"{{ end }} defer></script>
     {{ if or .Layout.EnableCart .Layout.EnableSearchSuggest }}<script src="{{ .Layout.HtmxJSURL }}" defer></script>{{ end }}
+    {{ if .Layout.ShellScriptURL }}<script src="{{ .Layout.ShellScriptURL }}" defer></script>{{ end }}
     {{ range .Layout.Assets.HeadJS }}<script src="{{ .URL }}"{{ if $.Layout.CSPEnabled }} nonce="{{ $.Layout.CSPNonce }}"{{ end }} defer></script>{{ end }}
     {{slot . "layout.head" "append"}}
 </head>
 <body>
     {{slot . "layout.body_start" "append"}}
-    <a class="skip-link" href="#content">Skip to content</a>
+    <a class="skip-link" href="#content">{{ t "Skip to content" }}</a>
 
     {{ template "_header.html" . }}
+
+    {{ if .Layout.ClaimNotice }}
+    <p class="site-shell status-message" data-kind="warning" role="status">{{ .Layout.ClaimNotice }}</p>
+    {{ end }}
 
     {{slot_container "layout.main"}}
     <main id="content" class="site-shell site-main">
@@ -51,7 +64,7 @@
         <h1>{{ .Headline }}</h1>
     </div>
     <div class="hero-panel__card">
-        {{ if .ImageURL }}<img src="{{ .ImageURL }}" alt="{{ .Headline }}">{{ end }}
+        {{ if .ImageURL }}<img src="{{ .ImageURL }}"{{ if .ImageSrcSet }} srcset="{{ .ImageSrcSet }}" sizes="{{ .ImageSizes }}"{{ end }} alt="{{ .Headline }}">{{ end }}
         {{ if and .CTALabel .CTAURL }}<a class="button-link" href="{{ .CTAURL }}">{{ .CTALabel }}</a>{{ end }}
     </div>
 </section>
@@ -65,15 +78,7 @@
     {{ if .Products }}
     <div class="product-listing product-listing--grid">
         {{ range .Products }}
-        <article class="product-card">
-            <a class="product-card__media" href="/products/{{ .Slug }}">
-                {{ if .ImageURL }}<img src="{{ .ImageURL }}" alt="{{ .Name }}">{{ else }}<span>{{ .Name }}</span>{{ end }}
-            </a>
-            <div class="product-card__body">
-                <h3><a href="/products/{{ .Slug }}">{{ .Name }}</a></h3>
-                {{ if .Description }}<p>{{ .Description }}</p>{{ end }}
-            </div>
-        </article>
+        {{ template "_product_card.html" . }}
         {{ end }}
     </div>
     {{ end }}

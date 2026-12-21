@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"net"
 	"net/url"
 	"os"
@@ -14,17 +15,19 @@ import (
 	extensionapp "github.com/akarso/shopanda/internal/application/extension"
 	"github.com/akarso/shopanda/internal/application/hooks"
 	"github.com/akarso/shopanda/internal/application/notification"
-	"github.com/akarso/shopanda/pkg/extapi"
 	"github.com/akarso/shopanda/internal/domain/customer"
 	domainext "github.com/akarso/shopanda/internal/domain/extension"
 	domainInvoice "github.com/akarso/shopanda/internal/domain/invoice"
 	"github.com/akarso/shopanda/internal/domain/jobs"
 	"github.com/akarso/shopanda/internal/domain/mail"
 	"github.com/akarso/shopanda/internal/domain/order"
+	"github.com/akarso/shopanda/internal/domain/payment"
 	"github.com/akarso/shopanda/internal/domain/shared"
 	"github.com/akarso/shopanda/internal/domain/shipping"
+	"github.com/akarso/shopanda/internal/domain/store"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/event"
+	"github.com/akarso/shopanda/pkg/extapi"
 )
 
 // --- mocks ---
@@ -54,6 +57,27 @@ type mockQueue struct {
 	errOnce   error
 	ignoreID  bool // when true, do not conflict on duplicate job ids
 	enqueueFn func(ctx context.Context, job jobs.Job) error
+	details   map[string]*jobs.Detail
+	replaced  []jobs.Job
+}
+
+func (m *mockQueue) Get(_ context.Context, id string) (*jobs.Detail, error) {
+	if m.details == nil {
+		return nil, nil
+	}
+	return m.details[id], nil
+}
+
+func (m *mockQueue) Requeue(_ context.Context, id string, _ int, _ ...jobs.RequeueOption) error {
+	return nil
+}
+
+func (m *mockQueue) ReplaceFailed(_ context.Context, job jobs.Job) error {
+	m.replaced = append(m.replaced, job)
+	if m.details != nil {
+		m.details[job.ID] = &jobs.Detail{Summary: jobs.Summary{ID: job.ID, Status: jobs.StatusPending, Attempts: 0}}
+	}
+	return nil
 }
 
 func (m *mockQueue) Enqueue(ctx context.Context, job jobs.Job) error {
@@ -134,7 +158,7 @@ type mockPDFRenderer struct {
 	render func(inv domainInvoice.Invoice) ([]byte, error)
 }
 
-func (m *mockPDFRenderer) Render(inv domainInvoice.Invoice) ([]byte, error) {
+func (m *mockPDFRenderer) Render(inv domainInvoice.Invoice, _ domainInvoice.SellerBlock) ([]byte, error) {
 	if m.render != nil {
 		return m.render(inv)
 	}
@@ -225,6 +249,294 @@ func TestHandleOrderPaid(t *testing.T) {
 	}
 	if len(q.enqueued) != 1 {
 		t.Fatalf("expected still 1 enqueued job after republish, got %d", len(q.enqueued))
+	}
+}
+
+type stubLayout struct {
+	wrapped bool
+}
+
+func (s *stubLayout) Wrap(body string, ed mail.EmailData) (string, error) {
+	s.wrapped = true
+	return "<layout>" + body + "</layout>:" + ed.StoreName, nil
+}
+
+func TestHandleOrderPaid_WrapsLayout(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	layout := &stubLayout{}
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1"}, nil
+		},
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q, notification.WithLayout(layout))
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	if !layout.wrapped {
+		t.Fatal("expected layout.Wrap")
+	}
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	if !strings.HasPrefix(body, "<layout>") || !strings.Contains(body, "</layout>") {
+		t.Fatalf("body not wrapped: %q", body)
+	}
+}
+
+type defaultStoreStub struct {
+	store.StoreRepository
+	st  *store.Store
+	err error
+}
+
+func (d *defaultStoreStub) FindDefault(context.Context) (*store.Store, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return d.st, nil
+}
+
+type localeOverrideStub map[string]struct{ subject, body string }
+
+func (o localeOverrideStub) Get(_ context.Context, storeID, name, locale string) (string, string, error) {
+	if storeID == "" || name != "order_confirmed" {
+		return "", "", mail.ErrTemplateNotFound
+	}
+	row, ok := o[locale]
+	if !ok {
+		return "", "", mail.ErrTemplateNotFound
+	}
+	return row.subject, row.body, nil
+}
+
+func TestHandleOrderPaid_DBOverrideWinsAndLayoutWraps(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	layout := &stubLayout{}
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1", Language: "en"}, nil
+		},
+	}
+	st, err := store.NewStore("store-1", "main", "Main", "USD", "US", "en", "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithLayout(layout),
+		notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{
+			"en": {
+				subject: "DB Order {{.Data.OrderID}}",
+				body:    "<p>db-body-{{.Data.OrderID}}</p>",
+			},
+		}),
+	)
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	if !layout.wrapped {
+		t.Fatal("expected layout.Wrap")
+	}
+	subj, _ := q.enqueued[0].Payload["subject"].(string)
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	if subj != "DB Order ord-1" {
+		t.Fatalf("subject = %q", subj)
+	}
+	if !strings.Contains(body, "db-body-ord-1") || !strings.HasPrefix(body, "<layout>") {
+		t.Fatalf("body = %q", body)
+	}
+}
+
+func TestHandleOrderPaid_FindDefaultErrorSkipsEnqueue(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1", Language: "en"}, nil
+		},
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithStoreIdentity(nil, &defaultStoreStub{err: errors.New("db down")}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{
+			"en": {subject: "Should not send", body: "<p>no</p>"},
+		}),
+	)
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err == nil {
+		t.Fatal("expected FindDefault error")
+	}
+	if len(q.enqueued) != 0 {
+		t.Fatalf("queue must stay empty on store lookup failure, got %d", len(q.enqueued))
+	}
+}
+
+func TestHandlePasswordReset_FindDefaultErrorStillEnqueues(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			c.FirstName = "Alice"
+			return &c, nil
+		},
+	}
+	svc := notification.New(tmpl, custRepo, &mockOrderRepo{}, q, mockLogger{},
+		notification.WithResetBaseURL("https://shop.test/reset"),
+		notification.WithStoreIdentity(nil, &defaultStoreStub{err: errors.New("db down")}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{}),
+	)
+	evt := event.New(customer.EventPasswordResetRequested, "auth.service", customer.PasswordResetRequestedData{
+		CustomerID: "cust-1",
+		Token:      "abc123",
+	})
+	if err := svc.HandlePasswordReset(context.Background(), evt); err != nil {
+		t.Fatalf("HandlePasswordReset: %v", err)
+	}
+	if len(q.enqueued) != 1 {
+		t.Fatalf("auth mail must still enqueue from file registry, got %d", len(q.enqueued))
+	}
+	subj, _ := q.enqueued[0].Payload["subject"].(string)
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	if subj != "Reset your password" {
+		t.Fatalf("subject = %q, want file template", subj)
+	}
+	if !strings.Contains(body, "https://shop.test/reset") || !strings.Contains(body, "abc123") {
+		t.Fatalf("body missing file reset URL/token: %q", body)
+	}
+}
+
+func TestHandleOrderPaid_ExactLocaleBeatsEmpty(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1", Language: "de"}, nil
+		},
+	}
+	st, err := store.NewStore("store-1", "main", "Main", "USD", "US", "en", "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{
+			"":   {subject: "Empty locale", body: "<p>empty</p>"},
+			"de": {subject: "Deutsch {{.Data.OrderID}}", body: "<p>de-body</p>"},
+		}),
+	)
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	subj, _ := q.enqueued[0].Payload["subject"].(string)
+	if subj != "Deutsch ord-1" {
+		t.Fatalf("subject = %q, want exact de row", subj)
+	}
+}
+
+type errLayout struct{ err error }
+
+func (e errLayout) Wrap(string, mail.EmailData) (string, error) { return "", e.err }
+
+func TestHandleOrderPaid_WrapErrorSkipsEnqueue(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1"}, nil
+		},
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q, notification.WithLayout(errLayout{err: errors.New("wrap boom")}))
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err == nil {
+		t.Fatal("expected wrap error")
+	}
+	if len(q.enqueued) != 0 {
+		t.Fatalf("wrap error must skip enqueue, got %d", len(q.enqueued))
+	}
+}
+
+func TestHandleOrderPaid_TrimsTrailingSlashStoreURL(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	tmpl.Register("order_confirmed", "Order {{.Data.OrderID}}",
+		`<a href="{{.StoreURL}}/account/orders/{{.Data.OrderID}}">View</a>`)
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1"}, nil
+		},
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithStoreURL("https://shop.example/"),
+	)
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	want := "https://shop.example/account/orders/ord-1"
+	if !strings.Contains(body, want) {
+		t.Fatalf("body missing %q\n%s", want, body)
+	}
+	if strings.Contains(body, "https://shop.example//account") {
+		t.Fatalf("double slash in StoreURL link: %s", body)
 	}
 }
 
@@ -1728,6 +2040,10 @@ func TestHandleInvoiceCreated(t *testing.T) {
 	if subj, _ := job.Payload["subject"].(string); subj == "" {
 		t.Error("payload.subject is empty")
 	}
+	// PR-2201: money in major units (no store: English format).
+	if body, _ := job.Payload["body"].(string); !strings.Contains(body, "<strong>€50.00</strong>") {
+		t.Errorf("body missing formatted total: %s", body)
+	}
 	// Verify attachment is serialized in payload.
 	attsRaw, ok := job.Payload["attachments"].([]map[string]interface{})
 	if !ok || len(attsRaw) != 1 {
@@ -1747,6 +2063,194 @@ func TestHandleInvoiceCreated(t *testing.T) {
 	}
 	if string(decoded) != "%PDF-test-content" {
 		t.Errorf("attachment data = %q", string(decoded))
+	}
+}
+
+func TestHandleInvoiceCreated_HealReplacesFailedJobPayload(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+
+	taxAmount, _ := shared.NewMoney(0, "EUR")
+	unitPrice, _ := shared.NewMoney(2500, "EUR")
+	item, _ := domainInvoice.NewItem("var-1", "SKU-1", "Widget", 1, unitPrice)
+	inv, _ := domainInvoice.NewInvoice("inv-heal", "ord-heal", "cust-1", "EUR", []domainInvoice.Item{item}, taxAmount)
+	inv.SetInvoiceNumberFromDB(42)
+
+	q := &mockQueue{details: map[string]*jobs.Detail{}}
+	dedupe := &mockDedupe{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-heal", CustomerID: "cust-1"}, nil
+		},
+	}
+	invRepo := &mockInvoiceRepo{
+		findByID: func(_ context.Context, id string) (*domainInvoice.Invoice, error) {
+			return &inv, nil
+		},
+	}
+	pdfN := 0
+	renderer := &mockPDFRenderer{
+		render: func(_ domainInvoice.Invoice) ([]byte, error) {
+			pdfN++
+			return []byte(fmt.Sprintf("%%PDF-heal-%d", pdfN)), nil
+		},
+	}
+	svc := notification.New(tmpl, custRepo, ordRepo, q, mockLogger{},
+		notification.WithInvoices(invRepo),
+		notification.WithPDFRenderer(renderer),
+		notification.WithEmailDedupe(dedupe),
+	)
+	evt := event.New(domainInvoice.EventInvoiceCreated, "invoice.service", domainInvoice.InvoiceCreatedData{
+		InvoiceID:     "inv-heal",
+		InvoiceNumber: 42,
+		OrderID:       "ord-heal",
+		CustomerID:    "cust-1",
+		Currency:      "EUR",
+	})
+	if err := svc.HandleInvoiceCreated(context.Background(), evt); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	if len(q.enqueued) != 1 {
+		t.Fatalf("enqueued = %d", len(q.enqueued))
+	}
+	jobID := q.enqueued[0].ID
+	q.details[jobID] = &jobs.Detail{Summary: jobs.Summary{ID: jobID, Status: jobs.StatusFailed, Attempts: 3}}
+
+	if err := svc.HandleInvoiceCreated(context.Background(), evt); err != nil {
+		t.Fatalf("heal: %v", err)
+	}
+	if len(q.enqueued) != 1 {
+		t.Fatalf("heal must keep stable id (no second enqueue), got %d", len(q.enqueued))
+	}
+	if len(q.replaced) != 1 || q.replaced[0].ID != jobID {
+		t.Fatalf("replaced = %#v, want job %s", q.replaced, jobID)
+	}
+	atts, _ := q.replaced[0].Payload["attachments"].([]map[string]interface{})
+	if len(atts) != 1 {
+		t.Fatalf("replaced attachments = %#v", q.replaced[0].Payload["attachments"])
+	}
+	dataStr, _ := atts[0]["data"].(string)
+	decoded, err := base64.StdEncoding.DecodeString(dataStr)
+	if err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if string(decoded) != "%PDF-heal-2" {
+		t.Fatalf("replaced PDF = %q, want fresh heal-2 payload", decoded)
+	}
+}
+
+func TestHandleInvoiceCreated_HealMissingJobSurfaces(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+
+	taxAmount, _ := shared.NewMoney(0, "EUR")
+	unitPrice, _ := shared.NewMoney(2500, "EUR")
+	item, _ := domainInvoice.NewItem("var-1", "SKU-1", "Widget", 1, unitPrice)
+	inv, _ := domainInvoice.NewInvoice("inv-miss", "ord-miss", "cust-1", "EUR", []domainInvoice.Item{item}, taxAmount)
+	inv.SetInvoiceNumberFromDB(7)
+
+	q := &mockQueue{details: map[string]*jobs.Detail{}}
+	dedupe := &mockDedupe{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-miss", CustomerID: "cust-1"}, nil
+		},
+	}
+	invRepo := &mockInvoiceRepo{
+		findByID: func(_ context.Context, id string) (*domainInvoice.Invoice, error) {
+			return &inv, nil
+		},
+	}
+	renderer := &mockPDFRenderer{
+		render: func(_ domainInvoice.Invoice) ([]byte, error) {
+			return []byte("%PDF-miss"), nil
+		},
+	}
+	svc := notification.New(tmpl, custRepo, ordRepo, q, mockLogger{},
+		notification.WithInvoices(invRepo),
+		notification.WithPDFRenderer(renderer),
+		notification.WithEmailDedupe(dedupe),
+	)
+	evt := event.New(domainInvoice.EventInvoiceCreated, "invoice.service", domainInvoice.InvoiceCreatedData{
+		InvoiceID:     "inv-miss",
+		InvoiceNumber: 7,
+		OrderID:       "ord-miss",
+		CustomerID:    "cust-1",
+		Currency:      "EUR",
+	})
+	if err := svc.HandleInvoiceCreated(context.Background(), evt); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	jobID := q.enqueued[0].ID
+	// Job row gone (lost queue entry); claim still completed.
+	delete(q.byID, jobID)
+	err := svc.HandleInvoiceCreated(context.Background(), evt)
+	if err == nil || !strings.Contains(err.Error(), "not found for heal") {
+		t.Fatalf("err = %v, want not found for heal", err)
+	}
+	if len(q.replaced) != 0 {
+		t.Fatalf("ReplaceFailed must not run, replaced=%#v", q.replaced)
+	}
+	// Claim released → next republish can insert again under the same stable id.
+	if err := svc.HandleInvoiceCreated(context.Background(), evt); err != nil {
+		t.Fatalf("retry after claim release: %v", err)
+	}
+	if len(q.enqueued) != 2 || q.enqueued[1].ID != jobID {
+		t.Fatalf("enqueued after recover = %#v, want second job %s", q.enqueued, jobID)
+	}
+}
+
+func TestHandleOrderPaid_FailedJobNotReplaced(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+
+	q := &mockQueue{details: map[string]*jobs.Detail{}, ignoreID: true}
+	dedupe := &mockDedupe{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) {
+			return &order.Order{ID: "ord-1", CustomerID: "cust-1"}, nil
+		},
+	}
+	svc := notification.New(tmpl, custRepo, ordRepo, q, mockLogger{},
+		notification.WithEmailDedupe(dedupe),
+	)
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID:   "ord-1",
+		OldStatus: "pending",
+		NewStatus: "paid",
+	})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("first: %v", err)
+	}
+	jobID := q.enqueued[0].ID
+	q.details[jobID] = &jobs.Detail{Summary: jobs.Summary{ID: jobID, Status: jobs.StatusFailed, Attempts: 3}}
+
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("republish: %v", err)
+	}
+	if len(q.replaced) != 0 {
+		t.Fatalf("order_confirmed must not ReplaceFailed, replaced=%#v", q.replaced)
+	}
+	if len(q.enqueued) != 1 {
+		t.Fatalf("enqueued = %d, want 1", len(q.enqueued))
 	}
 }
 
@@ -2049,5 +2553,402 @@ func TestEmailSendHandler_HandleWithMalformedAttachment(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "missing filename") {
 		t.Errorf("error = %q, want 'missing filename'", err)
+	}
+}
+
+// PR-1913: confirmation email totals include shipping and tax; Paid is the
+// charge after store credit.
+func TestHandleOrderPaid_TotalsIncludeShipping(t *testing.T) {
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	item, err := order.NewItem("v1", "SKU-1", "Item", 2, shared.MustNewMoney(1000, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := order.NewOrder("ord-1", "cust-1", "", "EUR", []order.Item{item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Language = "en"
+	if err := o.SetShipping(shared.MustNewMoney(500, "EUR"), shared.MustNewMoney(115, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetTaxSnapshot("PL", shared.MustNewMoney(575, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.ApplyStoreCredit(shared.MustNewMoney(75, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) { return &o, nil },
+	}
+	st, err := store.NewStore("store-1", "main", "Main", "EUR", "PL", "en", "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{
+			"en": {subject: "Order", body: "<p>{{.Data.Subtotal}}|{{.Data.Shipping}}|{{.Data.Tax}}|{{.Data.Total}}|{{.Data.Paid}}</p>"},
+		}),
+	)
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid"})
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	if want := "20,00\u00a0€|5,00\u00a0€|5,75\u00a0€|30,75\u00a0€|30,00\u00a0€"; !strings.Contains(body, want) {
+		t.Fatalf("body = %q, want %q", body, want)
+	}
+}
+
+// PR-1917: Subtotal is the gross goods total, Discount what the lines took
+// off; Total is net goods + shipping + tax. The default template renders the
+// breakdown and the line discount.
+func TestHandleOrderPaid_TotalsShowDiscount(t *testing.T) {
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	item, err := order.NewItem("v1", "SKU-1", "Item", 2, shared.MustNewMoney(1000, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := item.SetDiscount(shared.MustNewMoney(200, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	o, err := order.NewOrder("ord-1", "cust-1", "", "EUR", []order.Item{item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Language = "en"
+	if err := o.SetShipping(shared.MustNewMoney(500, "EUR"), shared.MustNewMoney(115, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetTaxSnapshot("DE", shared.MustNewMoney(529, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) { return &o, nil },
+	}
+	st, err := store.NewStore("store-1", "main", "Main", "EUR", "DE", "en", "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid"})
+
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{
+			"en": {subject: "Order", body: "<p>{{.Data.Subtotal}}|{{.Data.Discount}}|{{.Data.Shipping}}|{{.Data.Tax}}|{{.Data.Total}}|{{.Data.Paid}}</p>"},
+		}),
+	)
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	if want := "20,00\u00a0€|2,00\u00a0€|5,00\u00a0€|5,29\u00a0€|28,29\u00a0€|28,29\u00a0€"; !strings.Contains(body, want) {
+		t.Fatalf("body = %q, want %q", body, want)
+	}
+
+	// Shipped file template: breakdown rows and the line discount.
+	bodyHTML, err := os.ReadFile("../../../templates/emails/order_confirmed.html")
+	if err != nil {
+		t.Fatalf("read real email template: %v", err)
+	}
+	tmpl2 := mail.NewTemplates()
+	tmpl2.Register("order_confirmed", "Order {{.Data.OrderID}} — Confirmation", string(bodyHTML))
+	q2 := &mockQueue{}
+	svc2 := newTestService(t, tmpl2, custRepo, ordRepo, q2, notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}))
+	if err := svc2.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid (default template): %v", err)
+	}
+	body2, _ := q2.enqueued[0].Payload["body"].(string)
+	for _, want := range []string{"Subtotal", "20,00\u00a0€", "Discount -2,00\u00a0€", "-2,00\u00a0€", "Shipping", "Tax", "5,29\u00a0€", "28,29\u00a0€"} {
+		if !strings.Contains(body2, want) {
+			t.Errorf("default body missing %q", want)
+		}
+	}
+}
+
+// PR-1927: plugin pricing fees are in the email Total and Paid; the shipped
+// template shows a Fees row.
+func TestHandleOrderPaid_TotalsIncludeFees(t *testing.T) {
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			return &c, nil
+		},
+	}
+	item, err := order.NewItem("v1", "SKU-1", "Item", 2, shared.MustNewMoney(1000, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := order.NewOrder("ord-1", "cust-1", "", "EUR", []order.Item{item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	o.Language = "en"
+	if err := o.SetShipping(shared.MustNewMoney(500, "EUR"), shared.MustNewMoney(115, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetFees(shared.MustNewMoney(300, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.SetTaxSnapshot("PL", shared.MustNewMoney(575, "EUR")); err != nil {
+		t.Fatal(err)
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) { return &o, nil },
+	}
+	st, err := store.NewStore("store-1", "main", "Main", "EUR", "PL", "en", "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid"})
+
+	tmpl := mail.NewTemplates()
+	notification.RegisterTemplates(tmpl)
+	q := &mockQueue{}
+	svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+		notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}),
+		notification.WithEmailTemplateOverrides(localeOverrideStub{
+			"en": {subject: "Order", body: "<p>{{.Data.Shipping}}|{{.Data.Fees}}|{{.Data.HasFees}}|{{.Data.Tax}}|{{.Data.Total}}|{{.Data.Paid}}</p>"},
+		}),
+	)
+	if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid: %v", err)
+	}
+	body, _ := q.enqueued[0].Payload["body"].(string)
+	if want := "5,00\u00a0€|3,00\u00a0€|true|5,75\u00a0€|33,75\u00a0€|33,75\u00a0€"; !strings.Contains(body, want) {
+		t.Fatalf("body = %q, want %q", body, want)
+	}
+
+	bodyHTML, err := os.ReadFile("../../../templates/emails/order_confirmed.html")
+	if err != nil {
+		t.Fatalf("read real email template: %v", err)
+	}
+	tmpl2 := mail.NewTemplates()
+	tmpl2.Register("order_confirmed", "Order {{.Data.OrderID}} — Confirmation", string(bodyHTML))
+	q2 := &mockQueue{}
+	svc2 := newTestService(t, tmpl2, custRepo, ordRepo, q2, notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}))
+	if err := svc2.HandleOrderPaid(context.Background(), evt); err != nil {
+		t.Fatalf("HandleOrderPaid (default template): %v", err)
+	}
+	body2, _ := q2.enqueued[0].Payload["body"].(string)
+	for _, want := range []string{"Fees", "3,00\u00a0€", "33,75\u00a0€"} {
+		if !strings.Contains(body2, want) {
+			t.Errorf("default body missing %q", want)
+		}
+	}
+}
+
+type mockPaymentRepo struct {
+	payment.PaymentRepository
+	findByOrderID func(ctx context.Context, orderID string) (*payment.Payment, error)
+}
+
+func (m *mockPaymentRepo) FindByOrderID(ctx context.Context, orderID string) (*payment.Payment, error) {
+	return m.findByOrderID(ctx, orderID)
+}
+
+func TestHandleOrderPaid_ManualPaymentInstructions(t *testing.T) {
+	item, err := order.NewItem("v1", "SKU-1", "Widget", 1, shared.MustNewMoney(1000, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	o, err := order.NewOrder("ord-1", "cust-1", "", "EUR", []order.Item{item})
+	if err != nil {
+		t.Fatal(err)
+	}
+	custRepo := &mockCustomerRepo{
+		findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+			c, _ := customer.NewCustomer("cust-1", "alice@example.com")
+			c.FirstName = "Alice"
+			return &c, nil
+		},
+	}
+	ordRepo := &mockOrderRepo{
+		findByID: func(_ context.Context, id string) (*order.Order, error) { return &o, nil },
+	}
+	st, err := store.NewStore("store-pl", "pl", "Sklep", "PLN", "PL", "pl", "shop.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	manual, err := payment.NewPayment("pay-1", "ord-1", payment.MethodManual, shared.MustNewMoney(1000, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	card, err := payment.NewPayment("pay-2", "ord-1", payment.MethodStripe, shared.MustNewMoney(1000, "EUR"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{
+		OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid",
+	})
+
+	bodyHTML, err := os.ReadFile("../../../templates/emails/order_confirmed.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("manual", func(t *testing.T) {
+		var gotStore string
+		tmpl := mail.NewTemplates()
+		tmpl.Register("order_confirmed", "Order {{.Data.OrderID}}", string(bodyHTML))
+		q := &mockQueue{}
+		svc := newTestService(t, tmpl, custRepo, ordRepo, q, notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}))
+		svc.SetManualPaymentInstructions(&mockPaymentRepo{
+			findByOrderID: func(_ context.Context, orderID string) (*payment.Payment, error) {
+				if orderID != "ord-1" {
+					t.Fatalf("order id = %q", orderID)
+				}
+				return &manual, nil
+			},
+		}, func(_ context.Context, storeID string) ([]string, error) {
+			gotStore = storeID
+			return []string{"IBAN PL00\nBank", "Use the <order> number."}, nil
+		})
+		if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+			t.Fatal(err)
+		}
+		if gotStore != "store-pl" {
+			t.Fatalf("store id = %q, want store-pl", gotStore)
+		}
+		body, _ := q.enqueued[0].Payload["body"].(string)
+		for _, want := range []string{"IBAN PL00", "white-space: pre-line", "Use the &lt;order&gt; number."} {
+			if !strings.Contains(body, want) {
+				t.Fatalf("body missing %q: %s", want, body)
+			}
+		}
+		if strings.Contains(body, "Use the <order> number.") {
+			t.Fatal("instructions were not escaped")
+		}
+	})
+
+	t.Run("other method", func(t *testing.T) {
+		tmpl := mail.NewTemplates()
+		tmpl.Register("order_confirmed", "Order {{.Data.OrderID}}", "<p>{{range .Data.PaymentInstructions}}{{.}}{{end}}</p>")
+		q := &mockQueue{}
+		svc := newTestService(t, tmpl, custRepo, ordRepo, q)
+		svc.SetManualPaymentInstructions(&mockPaymentRepo{
+			findByOrderID: func(context.Context, string) (*payment.Payment, error) { return &card, nil },
+		}, func(context.Context, string) ([]string, error) {
+			t.Fatal("loader called for a card payment")
+			return nil, nil
+		})
+		if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := q.enqueued[0].Payload["body"].(string)
+		if strings.Contains(body, "IBAN") || strings.TrimSpace(body) != "<p></p>" {
+			t.Fatalf("body = %q, want no instructions", body)
+		}
+	})
+
+	t.Run("lookup failure still sends", func(t *testing.T) {
+		tmpl := mail.NewTemplates()
+		notification.RegisterTemplates(tmpl)
+		q := &mockQueue{}
+		svc := newTestService(t, tmpl, custRepo, ordRepo, q)
+		svc.SetManualPaymentInstructions(&mockPaymentRepo{
+			findByOrderID: func(context.Context, string) (*payment.Payment, error) {
+				return nil, errors.New("db down")
+			},
+		}, func(context.Context, string) ([]string, error) {
+			t.Fatal("loader called after a payment lookup failure")
+			return nil, nil
+		})
+		if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+			t.Fatal(err)
+		}
+		if len(q.enqueued) != 1 {
+			t.Fatalf("enqueued = %d, want 1", len(q.enqueued))
+		}
+	})
+
+	t.Run("instructions failure still sends", func(t *testing.T) {
+		tmpl := mail.NewTemplates()
+		tmpl.Register("order_confirmed", "Order {{.Data.OrderID}}", "<p>{{range .Data.PaymentInstructions}}{{.}}{{end}}</p>")
+		q := &mockQueue{}
+		svc := newTestService(t, tmpl, custRepo, ordRepo, q)
+		svc.SetManualPaymentInstructions(&mockPaymentRepo{
+			findByOrderID: func(context.Context, string) (*payment.Payment, error) { return &manual, nil },
+		}, func(context.Context, string) ([]string, error) {
+			return nil, errors.New("settings down")
+		})
+		if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+			t.Fatal(err)
+		}
+		body, _ := q.enqueued[0].Payload["body"].(string)
+		if body != "<p></p>" {
+			t.Fatalf("body = %q, want empty instructions", body)
+		}
+	})
+}
+
+// PR-2201: confirmation money is in major units, formatted for the order
+// language and the store country (was "2829 EUR").
+func TestHandleOrderPaid_MoneyByFormatLocale(t *testing.T) {
+	cases := []struct {
+		lang, country, currency, want string
+	}{
+		{"pl", "PL", "PLN", "28,29 zł"},
+		{"en", "US", "USD", "$28.29"},
+	}
+	for _, c := range cases {
+		t.Run(c.lang+"-"+c.country, func(t *testing.T) {
+			custRepo := &mockCustomerRepo{
+				findByID: func(_ context.Context, id string) (*customer.Customer, error) {
+					cu, _ := customer.NewCustomer("cust-1", "alice@example.com")
+					return &cu, nil
+				},
+			}
+			item, err := order.NewItem("v1", "SKU-1", "Item", 1, shared.MustNewMoney(2829, c.currency))
+			if err != nil {
+				t.Fatal(err)
+			}
+			o, err := order.NewOrder("ord-1", "cust-1", "", c.currency, []order.Item{item})
+			if err != nil {
+				t.Fatal(err)
+			}
+			o.Language = c.lang
+			ordRepo := &mockOrderRepo{
+				findByID: func(_ context.Context, id string) (*order.Order, error) { return &o, nil },
+			}
+			st, err := store.NewStore("store-1", "main", "Main", c.currency, c.country, c.lang, "shop.example")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmpl := mail.NewTemplates()
+			notification.RegisterTemplates(tmpl)
+			q := &mockQueue{}
+			svc := newTestService(t, tmpl, custRepo, ordRepo, q,
+				notification.WithStoreIdentity(nil, &defaultStoreStub{st: &st}),
+				notification.WithEmailTemplateOverrides(localeOverrideStub{
+					c.lang: {subject: "Order", body: "<p>{{.Data.Total}}|{{range .Data.Items}}{{.Price}}{{end}}</p>"},
+				}),
+			)
+			evt := event.New(order.EventOrderPaid, "core.order", order.OrderStatusChangedData{OrderID: "ord-1", OldStatus: "pending", NewStatus: "paid"})
+			if err := svc.HandleOrderPaid(context.Background(), evt); err != nil {
+				t.Fatalf("HandleOrderPaid: %v", err)
+			}
+			body, _ := q.enqueued[0].Payload["body"].(string)
+			if want := c.want + "|" + c.want; !strings.Contains(body, want) {
+				t.Fatalf("body = %q, want %q", body, want)
+			}
+		})
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strings"
 
+	assignmentdomain "github.com/akarso/shopanda/internal/domain/assignment"
 	"github.com/akarso/shopanda/internal/domain/catalog"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 )
@@ -156,24 +157,36 @@ func RejectRequiredLinkedParentLeaves(
 	if err != nil {
 		return fmt.Errorf("bundle %s components: %w", bundleProductID, err)
 	}
-	ids := make([]string, 0)
-	for _, component := range rows {
-		if component.Required {
-			ids = append(ids, component.ComponentProductID)
-		}
-	}
-	if len(ids) == 0 {
+	return RejectRequiredLinkedParentLeavesFromRows(ctx, products, rows, assignment)
+}
+
+// RejectRequiredLinkedParentLeavesFromRows is RejectRequiredLinkedParentLeaves
+// for component rows the caller already loaded.
+func RejectRequiredLinkedParentLeavesFromRows(
+	ctx context.Context,
+	products productByID,
+	rows []catalog.BundleComponent,
+	assignment catalog.AssignmentContext,
+) error {
+	if products == nil {
 		return nil
 	}
-	loadCtx := ctx
-	if !catalog.IncludeNonActiveProducts(ctx) {
-		loadCtx = catalog.WithIncludeNonActiveProducts(ctx)
-	}
-	byID, err := loadProductsByID(loadCtx, products, ids)
+	byID, err := BundleComponentProducts(ctx, products, rows)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
+	return RejectRequiredLinkedParentLeavesFromProducts(rows, byID, assignment)
+}
+
+// RejectRequiredLinkedParentLeavesFromProducts is
+// RejectRequiredLinkedParentLeaves for component rows and products the
+// caller already loaded.
+func RejectRequiredLinkedParentLeavesFromProducts(
+	rows []catalog.BundleComponent,
+	byID map[string]*catalog.Product,
+	assignment catalog.AssignmentContext,
+) error {
+	for _, id := range requiredComponentIDs(rows) {
 		if catalog.LinkedParentBlocksPurchase(byID[id], assignment) {
 			return apperror.Validation(catalog.RequiresLinkedParentNotPurchasableMessage)
 		}
@@ -213,24 +226,40 @@ func RejectRequiredMissingDownloadableFileLeaves(
 	if err != nil {
 		return fmt.Errorf("bundle %s components: %w", bundleProductID, err)
 	}
-	ids := make([]string, 0)
-	for _, component := range rows {
-		if component.Required {
-			ids = append(ids, component.ComponentProductID)
-		}
-	}
-	if len(ids) == 0 {
+	return RejectRequiredMissingDownloadableFileLeavesFromRows(ctx, products, files, bundleProductID, rows)
+}
+
+// RejectRequiredMissingDownloadableFileLeavesFromRows is
+// RejectRequiredMissingDownloadableFileLeaves for component rows the caller
+// already loaded.
+func RejectRequiredMissingDownloadableFileLeavesFromRows(
+	ctx context.Context,
+	products productByID,
+	files DownloadableFileCounter,
+	bundleProductID string,
+	rows []catalog.BundleComponent,
+) error {
+	if products == nil {
 		return nil
 	}
-	loadCtx := ctx
-	if !catalog.IncludeNonActiveProducts(ctx) {
-		loadCtx = catalog.WithIncludeNonActiveProducts(ctx)
-	}
-	byID, err := loadProductsByID(loadCtx, products, ids)
+	byID, err := BundleComponentProducts(ctx, products, rows)
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
+	return RejectRequiredMissingDownloadableFileLeavesFromProducts(ctx, files, bundleProductID, rows, byID)
+}
+
+// RejectRequiredMissingDownloadableFileLeavesFromProducts is
+// RejectRequiredMissingDownloadableFileLeaves for component rows and
+// products the caller already loaded.
+func RejectRequiredMissingDownloadableFileLeavesFromProducts(
+	ctx context.Context,
+	files DownloadableFileCounter,
+	bundleProductID string,
+	rows []catalog.BundleComponent,
+	byID map[string]*catalog.Product,
+) error {
+	for _, id := range requiredComponentIDs(rows) {
 		p := byID[id]
 		if p == nil || p.Type != catalog.TypeDownloadable {
 			continue
@@ -264,37 +293,164 @@ func LinkedParentChildProductIDs(
 	if p.RequiresLinkedParent {
 		return []string{p.ID}, nil
 	}
-	if p.Type != catalog.TypeBundle || products == nil || components == nil {
+	return RequiredFlaggedLeafIDs(ctx, products, components, p)
+}
+
+// RequiredFlaggedLeafIDs lists required bundle leaves that have
+// RequiresLinkedParent. It does not short-circuit when the bundle itself
+// is flagged. A non-bundle, or a missing repository, returns an empty list.
+func RequiredFlaggedLeafIDs(
+	ctx context.Context,
+	products productByID,
+	components bundleComponentsByBundle,
+	p *catalog.Product,
+) ([]string, error) {
+	if p == nil || p.Type != catalog.TypeBundle || products == nil || components == nil {
 		return nil, nil
 	}
 	rows, err := components.ListByBundleID(ctx, p.ID)
 	if err != nil {
 		return nil, fmt.Errorf("bundle %s components: %w", p.ID, err)
 	}
-	ids := make([]string, 0)
-	for _, component := range rows {
-		if component.Required {
-			ids = append(ids, component.ComponentProductID)
-		}
-	}
-	if len(ids) == 0 {
+	return RequiredFlaggedLeafIDsFromRows(ctx, products, p, rows)
+}
+
+// RequiredFlaggedLeafIDsFromRows is RequiredFlaggedLeafIDs for component rows
+// the caller already loaded.
+func RequiredFlaggedLeafIDsFromRows(
+	ctx context.Context,
+	products productByID,
+	p *catalog.Product,
+	rows []catalog.BundleComponent,
+) ([]string, error) {
+	if p == nil || p.Type != catalog.TypeBundle || products == nil {
 		return nil, nil
 	}
-	loadCtx := ctx
-	if !catalog.IncludeNonActiveProducts(ctx) {
-		loadCtx = catalog.WithIncludeNonActiveProducts(ctx)
-	}
-	byID, err := loadProductsByID(loadCtx, products, ids)
+	byID, err := BundleComponentProducts(ctx, products, rows)
 	if err != nil {
 		return nil, err
 	}
+	return RequiredFlaggedLeafIDsFromProducts(p, rows, byID)
+}
+
+// RequiredFlaggedLeafIDsFromProducts is RequiredFlaggedLeafIDs for component
+// rows and products the caller already loaded.
+func RequiredFlaggedLeafIDsFromProducts(
+	p *catalog.Product,
+	rows []catalog.BundleComponent,
+	byID map[string]*catalog.Product,
+) ([]string, error) {
+	if p == nil || p.Type != catalog.TypeBundle {
+		return nil, nil
+	}
 	out := make([]string, 0)
-	for _, id := range ids {
+	for _, id := range requiredComponentIDs(rows) {
 		if byID[id] != nil && byID[id].RequiresLinkedParent {
 			out = append(out, id)
 		}
 	}
 	return out, nil
+}
+
+// MultiLeafParentUnitMessage is the refusal when one owned card would be
+// written onto every required linked ticket in a kit.
+const MultiLeafParentUnitMessage = "a card binds one ticket. Choose assign later for a kit with more than one linked ticket."
+
+// RejectMultiLeafParentUnit refuses assignment_parent_unit_id when more
+// than one required leaf needs a linked parent. Assign later stays valid.
+// A single flagged leaf may still name a parent unit.
+func RejectMultiLeafParentUnit(ids []string, assignment catalog.AssignmentContext) error {
+	if strings.TrimSpace(assignment.ParentUnitID) == "" {
+		return nil
+	}
+	seen := make(map[string]struct{})
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		seen[id] = struct{}{}
+	}
+	if len(seen) > 1 {
+		return apperror.Validation(MultiLeafParentUnitMessage)
+	}
+	return nil
+}
+
+const (
+	// KitOneOrderLineMessage refuses a per-ticket map on a kit that stays one order line.
+	KitOneOrderLineMessage = "this kit stays one order line. Choose assign later for each ticket."
+	// KitLeafSingleChoiceMessage refuses a per-ticket map when the kit has fewer than two flagged tickets.
+	KitLeafSingleChoiceMessage = "this kit has one linked ticket; choose assign later or a card on the kit."
+	// KitLeafBothChoiceMessage refuses Assign later and a card on the same ticket.
+	KitLeafBothChoiceMessage = "choose assign later or one card for this ticket, not both."
+	// KitLeafMissingChoiceMessage refuses a ticket entry that names neither Assign later nor a card.
+	KitLeafMissingChoiceMessage = "choose assign later or one card for each ticket."
+	// KitLeafNotInKitMessage refuses a ticket id that is not a required linked leaf.
+	KitLeafNotInKitMessage = "that ticket is not part of this kit."
+	// KitLeafMixedAssignmentMessage refuses a per-ticket map combined with a kit-level stamp.
+	KitLeafMixedAssignmentMessage = "choose one assignment for each ticket."
+	// KitLeafDuplicateUnitMessage refuses the same owned card on two tickets.
+	KitLeafDuplicateUnitMessage = "one card binds one ticket."
+)
+
+// RejectLeafAssignmentSet checks a per-ticket map. An exploded kit with more
+// than one required linked ticket must name Assign later or one card for
+// each of those tickets, and must not also carry a kit-level stamp. A kit
+// that stays one order line cannot store that map. A single flagged leaf
+// keeps the kit-level stamp.
+func RejectLeafAssignmentSet(product *catalog.Product, ids []string, assignment catalog.AssignmentContext) error {
+	if len(assignment.Leaves) == 0 {
+		return nil
+	}
+	if product == nil || !product.ExplodeOrderLines {
+		return apperror.Validation(KitOneOrderLineMessage)
+	}
+	allowed := make(map[string]struct{}, len(ids))
+	for _, id := range ids {
+		id = strings.TrimSpace(id)
+		if id == "" {
+			continue
+		}
+		allowed[id] = struct{}{}
+	}
+	if len(allowed) < 2 {
+		return apperror.Validation(KitLeafSingleChoiceMessage)
+	}
+	if assignment.Deferred || strings.TrimSpace(assignment.ParentProductID) != "" || strings.TrimSpace(assignment.ParentUnitID) != "" {
+		return apperror.Validation(KitLeafMixedAssignmentMessage)
+	}
+	seenUnit := make(map[string]struct{}, len(assignment.Leaves))
+	for id, leaf := range assignment.Leaves {
+		id = strings.TrimSpace(id)
+		if _, ok := allowed[id]; !ok {
+			return apperror.Validation(KitLeafNotInKitMessage)
+		}
+		unit := strings.TrimSpace(leaf.ParentUnitID)
+		if leaf.Deferred && unit != "" {
+			return apperror.Validation(KitLeafBothChoiceMessage)
+		}
+		if !leaf.Deferred && unit == "" {
+			return apperror.Validation(KitLeafMissingChoiceMessage)
+		}
+		if unit == "" {
+			continue
+		}
+		key := unit
+		if canon, ok := assignmentdomain.CanonicalUnitID(unit); ok {
+			key = canon
+		}
+		if _, dup := seenUnit[key]; dup {
+			return apperror.Validation(KitLeafDuplicateUnitMessage)
+		}
+		seenUnit[key] = struct{}{}
+	}
+	for id := range allowed {
+		if _, ok := assignment.Leaves[id]; !ok {
+			return apperror.Validation(catalog.RequiresLinkedParentNotPurchasableMessage)
+		}
+	}
+	return nil
 }
 
 // BundleCustomerError returns a validation error whose Message is
@@ -318,6 +474,59 @@ type productByID interface {
 
 type bundleComponentsByBundle interface {
 	ListByBundleID(ctx context.Context, bundleProductID string) ([]catalog.BundleComponent, error)
+}
+
+// BundleComponentProducts loads every component product in rows once,
+// required and optional. Leaf checks and tax classification reuse the map.
+// Inactive rows are included so a later check can name them.
+func BundleComponentProducts(
+	ctx context.Context,
+	products productByID,
+	rows []catalog.BundleComponent,
+) (map[string]*catalog.Product, error) {
+	if products == nil {
+		return nil, apperror.Validation("bundle tax class requires products and components")
+	}
+	ids := componentProductIDs(rows)
+	if len(ids) == 0 {
+		return map[string]*catalog.Product{}, nil
+	}
+	return loadRequiredComponentProducts(ctx, products, ids)
+}
+
+func componentProductIDs(rows []catalog.BundleComponent) []string {
+	ids := make([]string, 0, len(rows))
+	seen := make(map[string]struct{}, len(rows))
+	for _, component := range rows {
+		id := strings.TrimSpace(component.ComponentProductID)
+		if id == "" {
+			continue
+		}
+		if _, ok := seen[id]; ok {
+			continue
+		}
+		seen[id] = struct{}{}
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func requiredComponentIDs(rows []catalog.BundleComponent) []string {
+	ids := make([]string, 0)
+	for _, component := range rows {
+		if component.Required {
+			ids = append(ids, component.ComponentProductID)
+		}
+	}
+	return ids
+}
+
+func loadRequiredComponentProducts(ctx context.Context, products productByID, ids []string) (map[string]*catalog.Product, error) {
+	loadCtx := ctx
+	if !catalog.IncludeNonActiveProducts(ctx) {
+		loadCtx = catalog.WithIncludeNonActiveProducts(ctx)
+	}
+	return loadProductsByID(loadCtx, products, ids)
 }
 
 func loadProductsByID(ctx context.Context, products productByID, ids []string) (map[string]*catalog.Product, error) {

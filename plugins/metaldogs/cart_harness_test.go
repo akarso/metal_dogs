@@ -13,6 +13,7 @@ import (
 
 	cartApp "github.com/akarso/shopanda/internal/application/cart"
 	checkoutApp "github.com/akarso/shopanda/internal/application/checkout"
+	"github.com/akarso/shopanda/internal/application/checkoutmethod"
 	"github.com/akarso/shopanda/internal/application/composition"
 	extensionapp "github.com/akarso/shopanda/internal/application/extension"
 	"github.com/akarso/shopanda/internal/application/hooks"
@@ -21,7 +22,6 @@ import (
 	"github.com/akarso/shopanda/internal/domain/inventory"
 	"github.com/akarso/shopanda/internal/domain/payment"
 	domainPricing "github.com/akarso/shopanda/internal/domain/pricing"
-	"github.com/akarso/shopanda/internal/domain/shared"
 	"github.com/akarso/shopanda/internal/domain/shipping"
 	"github.com/akarso/shopanda/internal/infrastructure/flatrate"
 	"github.com/akarso/shopanda/internal/infrastructure/manualpay"
@@ -263,9 +263,16 @@ func openStorefront(t *testing.T, db *sql.DB, extReg *extensionapp.Registry, plu
 			t.Fatal(err)
 		}
 		shipReg := shipping.NewProviderRegistry()
-		shipReg.Register(flatrate.NewProvider(shared.MustNewMoney(1500, "PLN")))
+		shipSchema := flatrate.Schema(true)
+		shipSchema.Fields[0].Default = int64(1500)
+		if err := shipReg.Register(flatrate.NewProvider(), shipSchema); err != nil {
+			t.Fatal(err)
+		}
 		payReg := payment.NewProviderRegistry()
-		payReg.Register(manualpay.NewProvider())
+		if err := payReg.Register(manualpay.NewProvider(), manualpay.Schema()); err != nil {
+			t.Fatal(err)
+		}
+		methods := checkoutmethod.NewAvailability(shipReg, nil, nil).WithPayments(payReg)
 		createOrder := checkoutApp.NewCreateOrderStep(orders, variants, nil, nil, products, components, prices)
 		if pluginApp != nil {
 			createOrder = checkoutApp.NewCreateOrderStep(orders, variants, nil, values, products, components, prices)
@@ -274,6 +281,8 @@ func openStorefront(t *testing.T, db *sql.DB, extReg *extensionapp.Registry, plu
 		coreSteps := []checkoutApp.Step{
 			checkoutApp.NewValidateCartStep(variants, products, components, stock),
 			checkoutApp.NewRecalculatePricingStep(pipeline),
+			checkoutApp.NewCheckPaymentMethodStep(methods),
+			checkoutApp.NewQuoteShippingStep(methods),
 			checkoutApp.NewReserveInventoryStep(reservations, products, variants, components),
 			createOrder,
 			checkoutApp.NewSelectShippingStep(shipReg, shipments),
@@ -294,7 +303,7 @@ func openStorefront(t *testing.T, db *sql.DB, extReg *extensionapp.Registry, plu
 			t.Fatal(err)
 		}
 		workflow := checkoutApp.NewWorkflow(steps, bus, log)
-		checkoutSvc := checkoutApp.NewService(carts, workflow, log)
+		checkoutSvc := checkoutApp.NewService(carts, carts, workflow, log)
 		start := storefront.NewCheckoutHandler(checkoutSvc, extensionapp.AsValueAPI(values)).StartCheckout()
 		// POST /api/v1/checkout reads auth.IdentityFrom. The harness has no session middleware.
 		mux.Handle("POST /api/v1/checkout", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

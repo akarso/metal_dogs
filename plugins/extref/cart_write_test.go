@@ -209,6 +209,7 @@ func (r *memCartRepo) FindRecoveryCandidates(context.Context, time.Time, int) ([
 func (r *memCartRepo) MarkRecoveryEmailSent(context.Context, string, time.Time) (bool, error) {
 	return false, nil
 }
+func (r *memCartRepo) ClearRecoveryEmailSent(context.Context, string, time.Time) error { return nil }
 
 type priceStub struct {
 	prices map[string]*domainpricing.Price
@@ -264,6 +265,9 @@ func bootExtrefCartHost(t *testing.T) (pluginsdk.Host, string) {
 	values := extensionapp.NewValueService(extReg, &memExtRepo{values: map[string]domainext.Value{}})
 	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), pipeline, log, event.NewBus(log), values, hookReg)
 	if err := app.BindCartPort(pluginsdk.NewCartPort(svc)); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.BindPaymentsPort(struct{}{}); err != nil { // extref Needs CapPayments; these tests do not settle payments
 		t.Fatal(err)
 	}
 	if err := app.AssertNeedsMet(); err != nil {

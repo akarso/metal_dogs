@@ -11,6 +11,7 @@ import (
 	"github.com/akarso/shopanda/internal/domain/cart"
 	"github.com/akarso/shopanda/internal/domain/catalog"
 	"github.com/akarso/shopanda/internal/domain/inventory"
+	"github.com/akarso/shopanda/internal/domain/tax"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 )
 
@@ -30,6 +31,29 @@ type ValidateCartStep struct {
 	visibilityOpts    catalog.VisibilityOptions
 	downloadableFiles catalogapp.DownloadableFileCounter
 	assignments       *assignmentapp.Flow
+	backorders        appinventory.BackorderPolicyReader
+	taxConfig         tax.ConfigGetter
+}
+
+// WithTaxConfig reads the store's default tax class (Settings → Tax,
+// PR-1913c) for lines whose type has no more specific class. Nil keeps
+// standard.
+func (s *ValidateCartStep) WithTaxConfig(cfg tax.ConfigGetter) *ValidateCartStep {
+	if s == nil {
+		return nil
+	}
+	s.taxConfig = cfg
+	return s
+}
+
+// WithBackorders lets checkout accept a line above stock when the product's
+// backorder rule allows it (PR-1982). Nil refuses backorders.
+func (s *ValidateCartStep) WithBackorders(r appinventory.BackorderPolicyReader) *ValidateCartStep {
+	if s == nil {
+		return nil
+	}
+	s.backorders = r
+	return s
 }
 
 // NewValidateCartStep creates a ValidateCartStep.
@@ -198,6 +222,8 @@ func (s *ValidateCartStep) Execute(ctx context.Context, cctx *Context) error {
 	variants := make(map[string]*catalog.Variant, len(cctx.Cart.Items))
 	productsByID := make(map[string]*catalog.Product, len(cctx.Cart.Items))
 	productIDs := make([]string, 0, len(cctx.Cart.Items))
+	bundleRows := make(map[string][]catalog.BundleComponent)
+	bundleProducts := make(map[string]map[string]*catalog.Product)
 	for _, item := range cctx.Cart.Items {
 		v, err := s.variants.FindByID(ctx, item.VariantID)
 		if err != nil {
@@ -238,13 +264,50 @@ func (s *ValidateCartStep) Execute(ctx context.Context, cctx *Context) error {
 				return err
 			}
 		}
+		if len(assignment.Leaves) > 0 && (p == nil || !p.ExplodeOrderLines) {
+			return catalogapp.RejectLeafAssignmentSet(p, nil, assignment)
+		}
 		if p != nil && p.Type == catalog.TypeBundle {
-			if err := catalogapp.RejectRequiredLinkedParentLeaves(ctx, s.products, s.components, p.ID, assignment); err != nil {
+			if s.components == nil {
+				return fmt.Errorf("validate_cart: bundle %s components: repository is not configured", p.ID)
+			}
+			rows, ok := bundleRows[p.ID]
+			if !ok {
+				var err error
+				rows, err = s.components.ListByBundleID(ctx, p.ID)
+				if err != nil {
+					return fmt.Errorf("validate_cart: bundle %s components: %w", p.ID, err)
+				}
+				bundleRows[p.ID] = rows
+			}
+			byID, ok := bundleProducts[p.ID]
+			if !ok {
+				var err error
+				byID, err = catalogapp.BundleComponentProducts(ctx, s.products, rows)
+				if err != nil {
+					return err
+				}
+				bundleProducts[p.ID] = byID
+			}
+			leafIDs, err := catalogapp.RequiredFlaggedLeafIDsFromProducts(p, rows, byID)
+			if err != nil {
 				return err
 			}
-			if err := catalogapp.RejectRequiredMissingDownloadableFileLeaves(ctx, s.products, s.components, s.downloadableFiles, p.ID); err != nil {
+			if err := catalogapp.RejectLeafAssignmentSet(p, leafIDs, assignment); err != nil {
 				return err
 			}
+			if err := catalogapp.RejectMultiLeafParentUnit(leafIDs, assignment); err != nil {
+				return err
+			}
+			if err := catalogapp.RejectRequiredLinkedParentLeavesFromProducts(rows, byID, assignment); err != nil {
+				return err
+			}
+			if err := catalogapp.RejectRequiredMissingDownloadableFileLeavesFromProducts(ctx, s.downloadableFiles, p.ID, rows, byID); err != nil {
+				return err
+			}
+		}
+		if err := s.assignments.CheckLeafPurchases(ctx, cctx.CustomerID, assignment); err != nil {
+			return err
 		}
 		variants[item.VariantID] = v
 	}
@@ -261,8 +324,9 @@ func (s *ValidateCartStep) Execute(ctx context.Context, cctx *Context) error {
 	cctx.SetMeta(cartVariantsMetaKey, variants)
 	cctx.SetMeta(cartProductsMetaKey, productsByID)
 
-	// Derive per-variant tax class from product type (PR-1076). Shared with
-	// cart recalculate: preserve pre-set keys; reject empty/unknown overrides.
+	// Derive per-variant tax class from product type (PR-1076, PR-1090, PR-1093).
+	// A bundle, exploded or not, reuses the component rows and products loaded
+	// above. A nil required-type slice fails closed inside EnsureTaxClasses.
 	lines := make([]appPricing.LineTaxClass, 0, len(cctx.Cart.Items))
 	for _, item := range cctx.Cart.Items {
 		v := variants[item.VariantID]
@@ -270,13 +334,33 @@ func (s *ValidateCartStep) Execute(ctx context.Context, cctx *Context) error {
 			// Should be unreachable: the load loop above fails closed on missing variants.
 			return fmt.Errorf("validate_cart: variant %s missing from tax-class map", item.VariantID)
 		}
-		var typ catalog.Type
+		line := appPricing.LineTaxClass{VariantID: item.VariantID}
 		if p := productsByID[v.ProductID]; p != nil {
-			typ = p.Type
+			line.ProductType = p.Type
+			line.ProductTaxClass = p.TaxClass
+			if p.Type == catalog.TypeBundle {
+				rows, ok := bundleRows[p.ID]
+				if !ok {
+					return fmt.Errorf("validate_cart: bundle %s component list was not loaded", p.ID)
+				}
+				byID, ok := bundleProducts[p.ID]
+				if !ok {
+					return fmt.Errorf("validate_cart: bundle %s component products were not loaded", p.ID)
+				}
+				types, err := catalogapp.RequiredComponentTypesFromProducts(p.ID, rows, byID)
+				if err != nil {
+					return err
+				}
+				line.RequiredComponentTypes = types
+			}
 		}
-		lines = append(lines, appPricing.LineTaxClass{VariantID: item.VariantID, ProductType: typ})
+		lines = append(lines, line)
 	}
-	if err := appPricing.EnsureTaxClasses(cctx.Meta, lines); err != nil {
+	defaultClass, err := appPricing.StoreDefaultTaxClass(ctx, s.taxConfig)
+	if err != nil {
+		return fmt.Errorf("validate_cart: %w", err)
+	}
+	if err := appPricing.EnsureTaxClassesWithDefault(cctx.Meta, lines, defaultClass); err != nil {
 		return err
 	}
 
@@ -288,6 +372,10 @@ func (s *ValidateCartStep) Execute(ctx context.Context, cctx *Context) error {
 		return fmt.Errorf("validate_cart: shipping requirement: %w", err)
 	}
 	cctx.SetMeta(ShippingRequiredMetaKey, needsShipping)
+	cctx.SetMeta(CartWeightMetaKey, catalogapp.CartWeight(ctx, cctx.Cart, s.products, s.variants,
+		func(variantID string) *catalog.Variant { return variants[variantID] },
+		func(productID string) *catalog.Product { return productsByID[productID] },
+	))
 
 	cctx.SetMeta("validated", true)
 	return nil
@@ -311,11 +399,7 @@ func linePurchaseContext(ctx context.Context, item cart.Item) context.Context {
 }
 
 func lineAssignment(item cart.Item) catalog.AssignmentContext {
-	return catalog.AssignmentContext{
-		ParentProductID: item.AssignmentParentProductID,
-		ParentUnitID:    item.AssignmentParentUnitID,
-		Deferred:        item.AssignmentDeferred,
-	}
+	return item.PurchaseAssignment()
 }
 
 func (s *ValidateCartStep) qtySources() appinventory.AvailableQtySources {
@@ -324,5 +408,6 @@ func (s *ValidateCartStep) qtySources() appinventory.AvailableQtySources {
 		Variants:   s.variants,
 		Products:   s.products,
 		Components: s.components,
+		Backorders: s.backorders,
 	}
 }

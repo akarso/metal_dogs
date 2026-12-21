@@ -21,10 +21,11 @@ type InitiatePaymentStep struct {
 	payments    payment.PaymentRepository
 	assignments *assignmentapp.Flow
 	bus         *event.Bus
+	settler     *orderapp.PaymentSettler
 	log         logger.Logger
 }
 
-// NewInitiatePaymentStep creates an InitiatePaymentStep.
+// NewInitiatePaymentStep supports standalone workflows without a method settings step.
 func NewInitiatePaymentStep(
 	providers *payment.ProviderRegistry,
 	payments payment.PaymentRepository,
@@ -36,6 +37,14 @@ func NewInitiatePaymentStep(
 		panic("checkout: payment repository must not be nil")
 	}
 	return &InitiatePaymentStep{providers: providers, payments: payments}
+}
+
+// NewCheckedInitiatePaymentStep requires the selection made by the core checkout workflow.
+func NewCheckedInitiatePaymentStep(payments payment.PaymentRepository) *InitiatePaymentStep {
+	if payments == nil {
+		panic("checkout: payment repository must not be nil")
+	}
+	return &InitiatePaymentStep{payments: payments}
 }
 
 // WithAssignmentFlow revokes current rows for this order when payment
@@ -56,6 +65,18 @@ func (s *InitiatePaymentStep) WithEventBus(bus *event.Bus) *InitiatePaymentStep 
 		return nil
 	}
 	s.bus = bus
+	return s
+}
+
+// WithPaymentSettler marks the order paid (pending/confirmed → paid,
+// guarded by the stored status) and publishes order.paid on sync payment
+// success and on the $0 / payment_skipped path (PR-1902). When set it
+// replaces the publish-only WithEventBus path. Nil keeps publish-only.
+func (s *InitiatePaymentStep) WithPaymentSettler(settler *orderapp.PaymentSettler) *InitiatePaymentStep {
+	if s == nil {
+		return nil
+	}
+	s.settler = settler
 	return s
 }
 
@@ -117,9 +138,23 @@ func (s *InitiatePaymentStep) Execute(ctx context.Context, cctx *Context) error 
 		return s.publishOrderPaid(ctx, cctx)
 	}
 
-	provider, err := s.providers.Resolve(cctx.Input.PaymentMethod)
-	if err != nil {
-		return apperror.Validation("selected payment method is unavailable")
+	var provider payment.Provider
+	var fields map[string]any
+	if option := cctx.paymentOption; option != nil {
+		provider, fields = option.Provider, option.Fields
+	} else {
+		if s.providers == nil {
+			err := fmt.Errorf("initiate_payment: checked payment method is missing")
+			if s.log != nil {
+				logger.WithContext(s.log, ctx).Error("checkout.payment_option_missing", err, map[string]interface{}{"order_id": cctx.Order.ID})
+			}
+			return err
+		}
+		provider, err = s.providers.Resolve(cctx.Input.PaymentMethod)
+		if err != nil {
+			return apperror.Validation("selected payment method is unavailable")
+		}
+		fields = s.providers.DefaultFields(provider.Method())
 	}
 
 	py, err := payment.NewPayment(id.New(), cctx.Order.ID, provider.Method(), payable)
@@ -133,7 +168,7 @@ func (s *InitiatePaymentStep) Execute(ctx context.Context, cctx *Context) error 
 
 	prevUpdatedAt := py.UpdatedAt
 
-	result, err := provider.Initiate(ctx, &py)
+	result, err := provider.Initiate(ctx, &py, fields)
 	if err != nil {
 		if revErr := s.revokeAssignments(ctx, cctx); revErr != nil {
 			return fmt.Errorf("initiate_payment: provider error: %w (revoke: %v)", err, revErr)
@@ -198,7 +233,13 @@ func (s *InitiatePaymentStep) Execute(ctx context.Context, cctx *Context) error 
 }
 
 func (s *InitiatePaymentStep) publishOrderPaid(ctx context.Context, cctx *Context) error {
-	if s == nil || s.bus == nil || cctx == nil || cctx.Order == nil {
+	if s == nil || cctx == nil || cctx.Order == nil {
+		return nil
+	}
+	if s.settler != nil {
+		return s.settleOrder(ctx, cctx)
+	}
+	if s.bus == nil {
 		return nil
 	}
 	old := string(cctx.Order.Status())
@@ -212,6 +253,26 @@ func (s *InitiatePaymentStep) publishOrderPaid(ctx context.Context, cctx *Contex
 			})
 		}
 		return nil
+	}
+	return nil
+}
+
+// settleOrder marks the order paid after money settled. Publish errors are
+// logged by the settler; a load/persist error is returned so the step fails
+// like a payment persist error (a retry of the already-paid branch heals).
+func (s *InitiatePaymentStep) settleOrder(ctx context.Context, cctx *Context) error {
+	paymentID := ""
+	if py := paymentFromContext(cctx); py != nil {
+		paymentID = py.ID
+	}
+	persistCtx, persistCancel := detachedTimeout(ctx, compensateTimeout)
+	o, err := s.settler.Settle(persistCtx, "checkout.initiate_payment", cctx.Order.ID, paymentID)
+	persistCancel()
+	if err != nil {
+		return fmt.Errorf("initiate_payment: settle order: %w", err)
+	}
+	if o != nil {
+		cctx.Order = o
 	}
 	return nil
 }

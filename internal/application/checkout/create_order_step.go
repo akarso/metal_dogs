@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	assignmentapp "github.com/akarso/shopanda/internal/application/assignment"
 	catalogapp "github.com/akarso/shopanda/internal/application/catalog"
+	appinventory "github.com/akarso/shopanda/internal/application/inventory"
 	orderapp "github.com/akarso/shopanda/internal/application/order"
 	pricingapp "github.com/akarso/shopanda/internal/application/pricing"
 	"github.com/akarso/shopanda/internal/domain/cart"
@@ -19,6 +21,7 @@ import (
 	"github.com/akarso/shopanda/internal/domain/pricing"
 	"github.com/akarso/shopanda/internal/domain/shared"
 	"github.com/akarso/shopanda/internal/domain/translation"
+	domainvoucher "github.com/akarso/shopanda/internal/domain/voucher"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/event"
 	"github.com/akarso/shopanda/internal/platform/id"
@@ -49,6 +52,10 @@ type extensionSnapshotter interface {
 // silently stay one parent line. credits, extensions, and reservations may be
 // nil. reservations releases Meta reservations when Execute fails before the
 // order is saved.
+type voucherSettingsFinder interface {
+	FindByProductID(ctx context.Context, productID string) (*domainvoucher.Settings, error)
+}
+
 type CreateOrderStep struct {
 	orders       order.OrderRepository
 	variants     catalog.VariantRepository
@@ -58,10 +65,40 @@ type CreateOrderStep struct {
 	components   catalog.BundleComponentRepository
 	prices       pricing.PriceRepository
 	reservations inventory.ReservationRepository
-	assignments  *assignmentapp.Flow
-	tx           assignmentTxBeginner
-	bus          *event.Bus
-	log          logger.Logger
+	// orderReservations links this checkout's holds to the saved order
+	// (PR-1904). Nil skips linking.
+	orderReservations inventory.OrderReservationRepository
+	assignments       *assignmentapp.Flow
+	tx                assignmentTxBeginner
+	bus               *event.Bus
+	log               logger.Logger
+	vouchers          voucherSettingsFinder
+	// coupons counts the cart coupon's use in the order-save transaction
+	// (PR-1912). Nil skips counting.
+	coupons couponUsageBinder
+	// backorders tells untracked products (PR-1982b): their lines are not
+	// restockable and have no reservation. Nil tracks every product.
+	backorders appinventory.BackorderPolicyReader
+}
+
+// WithBackorders reads the product stock rules, so lines of untracked
+// products (PR-1982b) match what ReserveInventoryStep held. Pass the same
+// reader as the reserve step.
+func (s *CreateOrderStep) WithBackorders(r appinventory.BackorderPolicyReader) *CreateOrderStep {
+	if s == nil {
+		return nil
+	}
+	s.backorders = r
+	return s
+}
+
+// untracked reports that the product's stock is not counted (PR-1982b).
+func (s *CreateOrderStep) untracked(ctx context.Context, productID string) (bool, error) {
+	policy, err := appinventory.ResolveBackorderPolicy(ctx, s.backorders, productID)
+	if err != nil {
+		return false, fmt.Errorf("create_order: %w", err)
+	}
+	return policy.Untracked, nil
 }
 
 type assignmentTxBeginner interface {
@@ -79,6 +116,17 @@ func (s *CreateOrderStep) WithReservations(reservations inventory.ReservationRep
 		return nil
 	}
 	s.reservations = reservations
+	return s
+}
+
+// WithOrderReservations links the checkout's reservations to the order once
+// it is saved and moves their expiry to inventory.OrderPaymentWindow, so the
+// 15-minute sweep does not return sold stock (PR-1904). Nil skips linking.
+func (s *CreateOrderStep) WithOrderReservations(reservations inventory.OrderReservationRepository) *CreateOrderStep {
+	if s == nil {
+		return nil
+	}
+	s.orderReservations = reservations
 	return s
 }
 
@@ -112,6 +160,39 @@ func (s *CreateOrderStep) WithAssignmentFlow(flow *assignmentapp.Flow, db assign
 	s.assignments = flow
 	s.tx = db
 	return s
+}
+
+// WithVoucherSettings snapshots voucher entitlement onto order lines at
+// checkout so order.paid issues from what was bought, not live settings.
+func (s *CreateOrderStep) WithVoucherSettings(finder voucherSettingsFinder) *CreateOrderStep {
+	if s == nil {
+		return nil
+	}
+	s.vouchers = finder
+	return s
+}
+
+func (s *CreateOrderStep) applyVoucherSnapshot(ctx context.Context, product *catalog.Product, item *order.Item) error {
+	if s == nil || s.vouchers == nil || product == nil || item == nil {
+		return nil
+	}
+	if product.Type != catalog.TypeVirtual {
+		return nil
+	}
+	settings, err := s.vouchers.FindByProductID(ctx, product.ID)
+	if err != nil {
+		return fmt.Errorf("create_order: voucher settings %s: %w", product.ID, err)
+	}
+	if settings == nil || !settings.Enabled {
+		return nil
+	}
+	if err := settings.Validate(); err != nil {
+		return orderLinesValidation(err.Error())
+	}
+	cpu, maxR := settings.CodesPerUnit, settings.MaxRedemptions
+	item.VoucherCodesPerUnit = &cpu
+	item.VoucherMaxRedemptions = &maxR
+	return nil
 }
 
 // NewCreateOrderStep creates a CreateOrderStep.
@@ -226,6 +307,7 @@ func (s *CreateOrderStep) Execute(ctx context.Context, cctx *Context) (err error
 	if err != nil {
 		return err
 	}
+	markBackorderedLines(cctx, items)
 	if err := s.assertExplodedReservations(ctx, cctx, anyExploded, explodedReserved, kept); err != nil {
 		return err
 	}
@@ -235,7 +317,30 @@ func (s *CreateOrderStep) Execute(ctx context.Context, cctx *Context) (err error
 		return fmt.Errorf("create_order: %w", err)
 	}
 
-	if err := o.SetTaxSnapshot(cctx.Input.Address.Country, pctx.TaxTotal); err != nil {
+	// D7: the order carries its shipping charge and the shipping VAT; the
+	// order tax total includes the shipping tax (OSS).
+	shippingAmount, shippingTax, err := orderShippingCharge(cctx)
+	if err != nil {
+		return err
+	}
+	if err := o.SetShipping(shippingAmount, shippingTax); err != nil {
+		return fmt.Errorf("create_order: shipping: %w", err)
+	}
+	// PR-1927 (F36): fee adjustments from plugin pricing steps are charged.
+	// Core tax does not tax them; a plugin's tax on its fee is a tax
+	// adjustment and already part of pctx.TaxTotal.
+	fees, err := orderFeeCharge(cctx, pctx)
+	if err != nil {
+		return err
+	}
+	if err := o.SetFees(fees); err != nil {
+		return fmt.Errorf("create_order: fees: %w", err)
+	}
+	taxTotal, err := pctx.TaxTotal.AddChecked(shippingTax)
+	if err != nil {
+		return fmt.Errorf("create_order: tax total: %w", err)
+	}
+	if err := o.SetTaxSnapshot(cctx.Input.Address.Country, taxTotal); err != nil {
 		return fmt.Errorf("create_order: tax snapshot: %w", err)
 	}
 	// Persist only when WithLanguage set a value (do not invent "en" from an
@@ -251,6 +356,16 @@ func (s *CreateOrderStep) Execute(ctx context.Context, cctx *Context) (err error
 		return err
 	}
 
+	if cctx.requiresZeroPayable {
+		payable, err := o.PayableAmount()
+		if err == nil && !payable.IsZero() {
+			err = apperror.Validation(unavailablePayment)
+		}
+		if err != nil {
+			return s.rollbackAppliedCredit(ctx, cctx, &o, appliedCredit, err)
+		}
+	}
+
 	if err := s.persistOrder(ctx, cctx, &o, appliedCredit); err != nil {
 		return err
 	}
@@ -262,6 +377,50 @@ func (s *CreateOrderStep) Execute(ctx context.Context, cctx *Context) (err error
 	cctx.SetMeta("created_order_id", o.ID)
 
 	return s.finishCreatedOrder(ctx, cctx, o.ID)
+}
+
+// orderShippingCharge returns the shipping amount and its VAT from the
+// quote_shipping quote. Without a quote the order charges no shipping, which
+// is only allowed when validate_cart found nothing to ship.
+func orderShippingCharge(cctx *Context) (shared.Money, shared.Money, error) {
+	zero, err := shared.Zero(cctx.Currency)
+	if err != nil {
+		return shared.Money{}, shared.Money{}, fmt.Errorf("create_order: %w", err)
+	}
+	quote, err := shippingQuoteFromMeta(cctx)
+	if err != nil {
+		return shared.Money{}, shared.Money{}, fmt.Errorf("create_order: %w", err)
+	}
+	if quote == nil {
+		if raw, ok := cctx.GetMeta(ShippingRequiredMetaKey); ok {
+			if needs, isBool := raw.(bool); !isBool || needs {
+				return shared.Money{}, shared.Money{}, fmt.Errorf("create_order: shipping not quoted (quote_shipping must run first)")
+			}
+		}
+		return zero, zero, nil
+	}
+	if !quote.Required {
+		return zero, zero, nil
+	}
+	return quote.Amount, quote.TaxAmount, nil
+}
+
+// orderFeeCharge returns the pricing fee total (cart-level and line-level fee
+// adjustments, summed by the finalize step). A pricing context built without
+// one charges no fee. A negative total is a plugin bug and fails the order.
+func orderFeeCharge(cctx *Context, pctx *pricing.PricingContext) (shared.Money, error) {
+	fees := pctx.FeesTotal
+	if fees.Currency() == "" {
+		zero, err := shared.Zero(cctx.Currency)
+		if err != nil {
+			return shared.Money{}, fmt.Errorf("create_order: %w", err)
+		}
+		return zero, nil
+	}
+	if fees.IsNegative() {
+		return shared.Money{}, fmt.Errorf("create_order: pricing fee total %d is negative", fees.Amount())
+	}
+	return fees, nil
 }
 
 // orderCreatedPublishedMeta is set only when every cart→order snapshot and
@@ -305,9 +464,10 @@ func metaBool(cctx *Context, key string) bool {
 	return done
 }
 
-// finishCreatedOrder runs the cart→order extension snapshot then publishes
-// order.created. Publish uses a detached timeout so a canceled request
-// context cannot skip OnAsync (webhooks / RegisterOnEvent).
+// finishCreatedOrder links the checkout's reservations to the order, runs
+// the cart→order extension snapshot, then publishes order.created. Publish
+// uses a detached timeout so a canceled request context cannot skip OnAsync
+// (webhooks / RegisterOnEvent).
 //
 // Snapshot failure still attempts publish so listeners are not left with
 // order.failed and no preceding order.created. The snapshot error is
@@ -338,7 +498,13 @@ func (s *CreateOrderStep) finishCreatedOrder(ctx context.Context, cctx *Context,
 		cctx.Order = o
 	}
 
-	snapErr := s.snapshotCartExtensions(ctx, cctx, o)
+	// Linking and the snapshot are both part of the resumable finish. A
+	// failure in either still publishes order.created (see above) and is
+	// returned so the workflow resume, then compensation, runs.
+	snapErr := errors.Join(
+		s.linkOrderReservations(ctx, cctx, orderID),
+		s.snapshotCartExtensions(ctx, cctx, o),
+	)
 
 	if !orderCreatedEmitted(cctx) {
 		pubCtx, pubCancel := detachedTimeout(ctx, compensateTimeout)
@@ -365,6 +531,76 @@ func (s *CreateOrderStep) finishCreatedOrder(ctx context.Context, cctx *Context,
 	}
 	cctx.SetMeta(orderCreatedPublishedMeta, true)
 	return nil
+}
+
+// reservationsLinkedMeta is set once the checkout's holds are linked to the
+// created order. A resume skips linking when it is set.
+const reservationsLinkedMeta = "reservations_linked"
+
+// ReservationNoLongerHeldMessage is returned when a hold expired or was
+// released before the order could take it over. Its stock is back on sale,
+// so the order must not go ahead on it.
+const ReservationNoLongerHeldMessage = "reserved stock is no longer held; please check out again"
+
+// linkOrderReservations links the holds ReserveInventoryStep recorded to the
+// saved order and moves their expiry to now + inventory.OrderPaymentWindow.
+// Linking is idempotent (the repository re-links holds already on this
+// order), so a resume after a partial failure is safe. A hold that is no
+// longer active returns a conflict: its stock was already returned, so the
+// workflow resume fails the same way and compensation fails the order
+// (order.failed then releases the holds that were linked).
+func (s *CreateOrderStep) linkOrderReservations(ctx context.Context, cctx *Context, orderID string) error {
+	if s == nil || s.orderReservations == nil || cctx == nil || metaBool(cctx, reservationsLinkedMeta) {
+		return nil
+	}
+	ids := heldReservationIDs(cctx)
+	if len(ids) == 0 {
+		cctx.SetMeta(reservationsLinkedMeta, true)
+		return nil
+	}
+	lctx, cancel := detachedTimeout(ctx, compensateTimeout)
+	defer cancel()
+	expiresAt := time.Now().UTC().Add(inventory.OrderPaymentWindow)
+	linked, err := s.orderReservations.LinkToOrder(lctx, orderID, ids, expiresAt)
+	if err != nil {
+		return fmt.Errorf("create_order: link reservations to order %s: %w", orderID, err)
+	}
+	if linked != len(ids) {
+		return apperror.Wrap(apperror.CodeConflict, ReservationNoLongerHeldMessage, fmt.Errorf(
+			"create_order: %d of %d reservations for order %s are no longer active",
+			len(ids)-linked, len(ids), orderID,
+		))
+	}
+	cctx.SetMeta(reservationsLinkedMeta, true)
+	return nil
+}
+
+// heldReservationIDs returns the distinct reservation ids ReserveInventoryStep
+// recorded: the hold list, or the bare id list when holds are absent.
+func heldReservationIDs(cctx *Context) []string {
+	var ids []string
+	if holds := reservationHoldsFromMeta(cctx); len(holds) > 0 {
+		ids = make([]string, 0, len(holds))
+		for _, hold := range holds {
+			ids = append(ids, hold.ID)
+		}
+	} else if raw, ok := cctx.GetMeta("reservations"); ok {
+		ids, _ = raw.([]string)
+	}
+	seen := make(map[string]struct{}, len(ids))
+	out := make([]string, 0, len(ids))
+	for _, rid := range ids {
+		rid = strings.TrimSpace(rid)
+		if rid == "" {
+			continue
+		}
+		if _, dup := seen[rid]; dup {
+			continue
+		}
+		seen[rid] = struct{}{}
+		out = append(out, rid)
+	}
+	return out
 }
 
 func (s *CreateOrderStep) snapshotCartExtensions(ctx context.Context, cctx *Context, o *order.Order) error {
@@ -415,26 +651,39 @@ func (s *CreateOrderStep) persistOrder(ctx context.Context, cctx *Context, o *or
 	if err != nil {
 		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, err)
 	}
-	if len(lines) == 0 {
+	couponCode := s.couponToConsume(cctx)
+	if len(lines) == 0 && couponCode == "" {
 		if err := s.orders.Save(ctx, o); err != nil {
 			return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: save: %w", err))
 		}
 		return nil
 	}
 	binder, canBindOrder := s.orders.(orderTxBinder)
-	if s.assignments == nil || s.tx == nil || !canBindOrder || !s.assignments.BindsTx() {
+	if len(lines) > 0 && (s.assignments == nil || s.tx == nil || !canBindOrder || !s.assignments.BindsTx()) {
 		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: assignment writes require a shared transaction"))
+	}
+	if s.tx == nil || !canBindOrder {
+		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: coupon usage requires a shared transaction"))
 	}
 	tx, err := s.tx.BeginTx(ctx, nil)
 	if err != nil {
-		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: begin assignment tx: %w", err))
+		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: begin order tx: %w", err))
 	}
 	defer tx.Rollback()
+	// PR-1912: count the coupon use first, in the same transaction, so a
+	// used-up coupon saves no order and a failed save gives the use back.
+	if couponCode != "" {
+		if err := s.consumeCoupon(ctx, tx, o, couponCode); err != nil {
+			return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, err)
+		}
+	}
 	if err := binder.WithTx(tx).Save(ctx, o); err != nil {
 		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: save: %w", err))
 	}
-	if err := s.assignments.WithTx(tx).RecordPurchase(ctx, cctx.CustomerID, o.ID, lines); err != nil {
-		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: assignment: %w", err))
+	if len(lines) > 0 {
+		if err := s.assignments.WithTx(tx).RecordPurchase(ctx, cctx.CustomerID, o.ID, lines); err != nil {
+			return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: assignment: %w", err))
+		}
 	}
 	if err := tx.Commit(); err != nil {
 		return s.rollbackAppliedCredit(ctx, cctx, o, appliedCredit, fmt.Errorf("create_order: commit: %w", err))
@@ -493,6 +742,24 @@ func (s *CreateOrderStep) assignmentLines(ctx context.Context, cctx *Context, o 
 			continue
 		}
 		ac := catalog.ResolvePurchaseAssignment(ctx, lineAssignment(ci))
+		if len(ac.Leaves) > 0 && (product.Type != catalog.TypeBundle || !product.ExplodeOrderLines) {
+			return nil, catalogapp.RejectLeafAssignmentSet(product, nil, ac)
+		}
+		// ValidateCartStep is the normal gate. A line stamped when the kit
+		// had one leaf, or a caller that skips validate, still reaches here.
+		// Refuse one parent unit before explode expands it onto every leaf.
+		if product.Type == catalog.TypeBundle {
+			leafIDs, err := catalogapp.RequiredFlaggedLeafIDs(ctx, s.products, s.components, product)
+			if err != nil {
+				return nil, err
+			}
+			if err := catalogapp.RejectLeafAssignmentSet(product, leafIDs, ac); err != nil {
+				return nil, err
+			}
+			if err := catalogapp.RejectMultiLeafParentUnit(leafIDs, ac); err != nil {
+				return nil, err
+			}
+		}
 		if product.Type == catalog.TypeBundle && product.ExplodeOrderLines {
 			leaves, err := catalogapp.RequiredLeafVariants(linePurchaseContext(ctx, ci), s.products, s.variants, s.components, product.ID)
 			if err != nil {
@@ -505,10 +772,19 @@ func (s *CreateOrderStep) assignmentLines(ctx context.Context, cctx *Context, o 
 				if _, ok := onOrder[leaf.Variant.ID]; !ok {
 					continue
 				}
+				leafAC := ac
+				if len(ac.Leaves) > 0 {
+					var ok bool
+					leafAC, ok = ac.Leaves[leaf.Product.ID]
+					if !ok {
+						return nil, apperror.Validation(catalog.RequiresLinkedParentNotPurchasableMessage)
+					}
+					leafAC.Leaves = nil
+				}
 				lines = append(lines, assignmentapp.PurchaseLine{
 					ChildVariantID: leaf.Variant.ID,
 					ChildProductID: leaf.Product.ID,
-					Assignment:     ac,
+					Assignment:     leafAC,
 				})
 			}
 			continue
@@ -596,7 +872,9 @@ func pricingStoreID(cctx *Context, pctx *pricing.PricingContext) string {
 // per required leaf and drops the parent. Every other row stays one line at
 // the pricing snapshot unit price. Exploded line totals must equal the cart
 // line total before included tax is removed from PricingItem.Total. Leaf
-// unit prices come from one batch of stored component prices.
+// unit prices come from one batch of stored component prices. Each line
+// carries its discount (PR-1917, D6); an exploded parent's discount is split
+// over its component lines by value.
 func (s *CreateOrderStep) linesForCartItem(ctx context.Context, cctx *Context, ci cart.Item, pi pricing.PricingItem, storeID string) ([]order.Item, bool, error) {
 	v := cartVariantFromMeta(cctx, ci.VariantID)
 	if v == nil {
@@ -626,12 +904,41 @@ func (s *CreateOrderStep) linesForCartItem(ctx context.Context, cctx *Context, c
 		if err != nil {
 			return nil, false, orderLinesValidation(fmt.Sprintf("item %s: %v", ci.VariantID, err))
 		}
-		oi.Restockable = orderLineRestockable(product.Type)
+		discount, err := pricingLineDiscount(pi)
+		if err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s discount: %v", ci.VariantID, err))
+		}
+		if err := oi.SetDiscount(discount); err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s: %v", ci.VariantID, err))
+		}
+		tax, err := pricingLineTax(pi)
+		if err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s tax: %v", ci.VariantID, err))
+		}
+		included, err := pricingLineTaxIncluded(pi)
+		if err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s tax: %v", ci.VariantID, err))
+		}
+		oi.TaxIncluded = included
+		if err := oi.SetTax(tax); err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s: %v", ci.VariantID, err))
+		}
+		if _, err := oi.LineTotal(); err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s: %v", ci.VariantID, err))
+		}
+		untracked, err := s.untracked(ctx, product.ID)
+		if err != nil {
+			return nil, false, err
+		}
+		oi.Restockable = orderLineRestockable(product.Type) && !untracked
 		// Dynamic stock is reserved on the leaves. The parent line must not
 		// be restocked on return. Fixed-stock bundles and every other type
 		// keep orderLineRestockable.
 		if product.Type == catalog.TypeBundle && product.StockMode == catalog.StockModeDynamic {
 			oi.Restockable = false
+		}
+		if err := s.applyVoucherSnapshot(ctx, product, &oi); err != nil {
+			return nil, false, err
 		}
 		return []order.Item{oi}, false, nil
 	}
@@ -657,6 +964,10 @@ func (s *CreateOrderStep) linesForCartItem(ctx context.Context, cctx *Context, c
 	if err != nil {
 		return nil, false, fmt.Errorf("create_order: component prices: %w", err)
 	}
+	policies, err := appinventory.LeafPolicies(ctx, s.backorders, leaves)
+	if err != nil {
+		return nil, false, fmt.Errorf("create_order: %w", err)
+	}
 	leafLines := make([]order.Item, 0, len(leaves))
 	for i, leaf := range leaves {
 		qty, err := checkedMulQty(leaf.Component.Quantity, ci.Quantity)
@@ -677,7 +988,10 @@ func (s *CreateOrderStep) linesForCartItem(ctx context.Context, cctx *Context, c
 		if leaf.Product == nil {
 			return nil, false, orderLinesValidation(fmt.Sprintf("component %s product is missing", leaf.Component.ComponentProductID))
 		}
-		item.Restockable = orderLineRestockable(leaf.Product.Type)
+		item.Restockable = appinventory.ClassifyLeaf(leaf.Product, policies) == appinventory.LeafGated
+		if err := s.applyVoucherSnapshot(ctx, leaf.Product, &item); err != nil {
+			return nil, false, err
+		}
 		leafLines = append(leafLines, item)
 	}
 	merged, err := mergeOrderItems([][]order.Item{leafLines})
@@ -689,7 +1003,7 @@ func (s *CreateOrderStep) linesForCartItem(ctx context.Context, cctx *Context, c
 		return nil, false, orderLinesValidation(err.Error())
 	}
 	for _, item := range merged {
-		lineTotal, err := item.LineTotal()
+		lineTotal, err := item.GrossTotal()
 		if err != nil {
 			return nil, false, orderLinesValidation(fmt.Sprintf("line total %s: %v", item.VariantID, err))
 		}
@@ -705,7 +1019,148 @@ func (s *CreateOrderStep) linesForCartItem(ctx context.Context, cctx *Context, c
 	if !sum.Equal(expected) {
 		return nil, false, orderLinesValidation(fmt.Sprintf("exploded total for variant %s does not match cart line total", ci.VariantID))
 	}
+	included, err := pricingLineTaxIncluded(pi)
+	if err != nil {
+		return nil, false, orderLinesValidation(fmt.Sprintf("exploded tax %s: %v", ci.VariantID, err))
+	}
+	for i := range merged {
+		merged[i].TaxIncluded = included
+	}
+	if err := splitExplodedDiscount(merged, pi); err != nil {
+		return nil, false, orderLinesValidation(fmt.Sprintf("exploded discount %s: %v", ci.VariantID, err))
+	}
+	if err := splitExplodedTax(merged, pi); err != nil {
+		return nil, false, orderLinesValidation(fmt.Sprintf("exploded tax %s: %v", ci.VariantID, err))
+	}
+	for i := range merged {
+		if _, err := merged[i].LineTotal(); err != nil {
+			return nil, false, orderLinesValidation(fmt.Sprintf("item %s: %v", merged[i].VariantID, err))
+		}
+	}
 	return merged, true, nil
+}
+
+// pricingLineTax is the line's VAT from pricing (PR-1926, D9): the sum of its
+// tax adjustments, the same amounts FinalizeStep adds to TaxTotal. Tax
+// adjustments on the cart (not on a line) stay on the order tax total only.
+func pricingLineTax(pi pricing.PricingItem) (shared.Money, error) {
+	total, err := shared.Zero(pi.Total.Currency())
+	if err != nil {
+		return shared.Money{}, err
+	}
+	for _, adj := range pi.Adjustments {
+		if adj.Type != pricing.AdjustmentTax {
+			continue
+		}
+		if adj.Amount.Currency() != total.Currency() {
+			return shared.Money{}, fmt.Errorf("tax currency mismatch")
+		}
+		total, err = total.AddChecked(adj.Amount)
+		if err != nil {
+			return shared.Money{}, err
+		}
+	}
+	return total, nil
+}
+
+// pricingLineTaxIncluded reports whether the line's VAT is inside its shelf
+// price (PR-1913b): every tax adjustment on the line is Included. A line
+// with no tax is not included. A line mixing included and added tax cannot
+// be stored as one order line and is refused.
+func pricingLineTaxIncluded(pi pricing.PricingItem) (bool, error) {
+	seen, included := false, false
+	for _, adj := range pi.Adjustments {
+		if adj.Type != pricing.AdjustmentTax {
+			continue
+		}
+		if seen && adj.Included != included {
+			return false, fmt.Errorf("line mixes included and added tax")
+		}
+		seen, included = true, adj.Included
+	}
+	return included, nil
+}
+
+// splitExplodedTax spreads the parent line's VAT over the component lines
+// in proportion to their net value (largest remainder, as the discount), so
+// the parts sum exactly to the parent VAT. Call after splitExplodedDiscount.
+func splitExplodedTax(lines []order.Item, pi pricing.PricingItem) error {
+	tax, err := pricingLineTax(pi)
+	if err != nil {
+		return err
+	}
+	if tax.IsZero() {
+		return nil
+	}
+	weights := make([]int64, len(lines))
+	for i := range lines {
+		net, err := lines[i].LineTotal()
+		if err != nil {
+			return err
+		}
+		weights[i] = net.Amount()
+	}
+	shares, err := pricing.SplitByWeight(tax.Amount(), weights)
+	if err != nil {
+		return err
+	}
+	for i, share := range shares {
+		m, err := shared.NewMoney(share, tax.Currency())
+		if err != nil {
+			return err
+		}
+		if err := lines[i].SetTax(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// pricingLineDiscount is the line's discount from pricing (D6): its catalog
+// discount adjustments plus its share of cart discounts, i.e. Total minus
+// NetTotal (NetTotal never goes below zero, so neither does the line net).
+func pricingLineDiscount(pi pricing.PricingItem) (shared.Money, error) {
+	net, err := pi.NetTotal()
+	if err != nil {
+		return shared.Money{}, err
+	}
+	return pi.Total.Sub(net)
+}
+
+// splitExplodedDiscount spreads the parent line's discount over the
+// component lines in proportion to their gross value (largest remainder),
+// so the parts sum exactly to the parent discount and the component nets
+// sum to the parent net.
+func splitExplodedDiscount(lines []order.Item, pi pricing.PricingItem) error {
+	discount, err := pricingLineDiscount(pi)
+	if err != nil {
+		return err
+	}
+	if discount.IsZero() {
+		return nil
+	}
+	weights := make([]int64, len(lines))
+	for i := range lines {
+		gross, err := lines[i].GrossTotal()
+		if err != nil {
+			return err
+		}
+		weights[i] = gross.Amount()
+	}
+	shares, err := pricing.SplitByWeight(discount.Amount(), weights)
+	if err != nil {
+		return err
+	}
+	for i, share := range shares {
+		m, err := shared.NewMoney(share, discount.Currency())
+		if err != nil {
+			return err
+		}
+		if err := lines[i].SetDiscount(m); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // explodedCompareTotal is the amount leaf catalog prices must match.
@@ -740,6 +1195,28 @@ func orderLineRestockable(productType catalog.Type) bool {
 	}
 }
 
+// markBackorderedLines copies the units ReserveInventoryStep held below
+// zero stock onto the order lines (PR-1982). Lines are merged per variant.
+func markBackorderedLines(cctx *Context, items []order.Item) {
+	raw, ok := cctx.GetMeta(BackorderedVariantQtyMeta)
+	if !ok {
+		return
+	}
+	byVariant, ok := raw.(map[string]int)
+	if !ok || len(byVariant) == 0 {
+		return
+	}
+	for i := range items {
+		n := byVariant[items[i].VariantID]
+		if n > items[i].Quantity {
+			n = items[i].Quantity
+		}
+		if n > 0 {
+			items[i].BackorderedQty = n
+		}
+	}
+}
+
 func orderLinesValidation(detail string) error {
 	return apperror.Wrap(apperror.CodeValidation, OrderLinesCouldNotBeCreatedMessage, errors.New(detail))
 }
@@ -753,6 +1230,9 @@ func mergeOrderItems(groups [][]order.Item) ([]order.Item, error) {
 				if !merged[i].UnitPrice.Equal(item.UnitPrice) {
 					return nil, orderLinesValidation(fmt.Sprintf("variant %s has conflicting unit prices", item.VariantID))
 				}
+				if merged[i].TaxIncluded != item.TaxIncluded {
+					return nil, orderLinesValidation(fmt.Sprintf("variant %s has conflicting tax-included flags", item.VariantID))
+				}
 				if merged[i].Restockable != item.Restockable {
 					return nil, orderLinesValidation(fmt.Sprintf("variant %s has conflicting restockable flags", item.VariantID))
 				}
@@ -761,6 +1241,20 @@ func mergeOrderItems(groups [][]order.Item) ([]order.Item, error) {
 					return nil, orderLinesValidation(fmt.Sprintf("variant %s: %v", item.VariantID, err))
 				}
 				merged[i].Quantity = qty
+				discount, err := merged[i].Discount().AddChecked(item.Discount())
+				if err != nil {
+					return nil, orderLinesValidation(fmt.Sprintf("variant %s discount: %v", item.VariantID, err))
+				}
+				if err := merged[i].SetDiscount(discount); err != nil {
+					return nil, orderLinesValidation(fmt.Sprintf("variant %s: %v", item.VariantID, err))
+				}
+				tax, err := merged[i].Tax().AddChecked(item.Tax())
+				if err != nil {
+					return nil, orderLinesValidation(fmt.Sprintf("variant %s tax: %v", item.VariantID, err))
+				}
+				if err := merged[i].SetTax(tax); err != nil {
+					return nil, orderLinesValidation(fmt.Sprintf("variant %s: %v", item.VariantID, err))
+				}
 				continue
 			}
 			index[item.VariantID] = len(merged)
@@ -828,9 +1322,10 @@ func reservedQtyMatch(got, want map[string]int) bool {
 
 // keptReservedQty is the quantity map ReserveInventoryStep.reserveTargets
 // stores for a cart line that was not exploded. A dynamic-stock bundle
-// reserves each required simple leaf for component.quantity * line quantity
-// and skips digital leaves. Every other line reserves the cart variant for
-// the cart quantity, including virtual and downloadable.
+// reserves each required tracked simple leaf for component.quantity * line
+// quantity and skips digital and untracked leaves. An untracked product
+// (PR-1982b) reserves nothing. Every other line reserves the cart variant
+// for the cart quantity, including virtual and downloadable.
 func (s *CreateOrderStep) keptReservedQty(ctx context.Context, cctx *Context, ci cart.Item) (map[string]int, error) {
 	v := cartVariantFromMeta(cctx, ci.VariantID)
 	if v == nil {
@@ -857,6 +1352,13 @@ func (s *CreateOrderStep) keptReservedQty(ctx context.Context, cctx *Context, ci
 	if product.Type == catalog.TypeBundle && product.StockMode == catalog.StockModeDynamic {
 		return s.dynamicBundleReservedQty(linePurchaseContext(ctx, ci), product.ID, ci.Quantity)
 	}
+	untracked, err := s.untracked(ctx, product.ID)
+	if err != nil {
+		return nil, err
+	}
+	if untracked {
+		return map[string]int{}, nil
+	}
 	return map[string]int{ci.VariantID: ci.Quantity}, nil
 }
 
@@ -868,15 +1370,19 @@ func (s *CreateOrderStep) dynamicBundleReservedQty(ctx context.Context, bundlePr
 		}
 		return nil, fmt.Errorf("create_order: %w", err)
 	}
+	policies, err := appinventory.LeafPolicies(ctx, s.backorders, leaves)
+	if err != nil {
+		return nil, fmt.Errorf("create_order: %w", err)
+	}
 	qty := make(map[string]int)
 	for _, leaf := range leaves {
 		if leaf.Product == nil {
 			return nil, orderLinesValidation(fmt.Sprintf("component %s product is missing", leaf.Component.ComponentProductID))
 		}
-		switch leaf.Product.Type {
-		case catalog.TypeVirtual, catalog.TypeDownloadable:
+		switch appinventory.ClassifyLeaf(leaf.Product, policies) {
+		case appinventory.LeafNotGated:
 			continue
-		case catalog.TypeSimple:
+		case appinventory.LeafGated:
 			need, err := checkedMulQty(leaf.Component.Quantity, itemQty)
 			if err != nil {
 				return nil, orderLinesValidation(fmt.Sprintf("component %s quantity: %v", leaf.Component.ComponentProductID, err))
@@ -1022,8 +1528,22 @@ func (s *CreateOrderStep) applyStoreCredit(ctx context.Context, cctx *Context, o
 	if balance.Amount() < applyAmount {
 		applyAmount = balance.Amount()
 	}
-	if o.TotalAmount.Amount() < applyAmount {
-		applyAmount = o.TotalAmount.Amount()
+	// Credit covers goods, shipping and fees; tax stays payable.
+	limit, err := o.StoreCreditLimit()
+	if err != nil {
+		return nil, fmt.Errorf("create_order: store credit limit: %w", err)
+	}
+	if limit.Amount() < applyAmount {
+		applyAmount = limit.Amount()
+	}
+	if cctx.requiresZeroPayable {
+		due, err := o.GrandTotal()
+		if err != nil {
+			return nil, err
+		}
+		if applyAmount < due.Amount() {
+			return nil, apperror.Validation(unavailablePayment)
+		}
 	}
 	if applyAmount <= 0 {
 		return nil, nil

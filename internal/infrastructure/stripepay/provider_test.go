@@ -80,7 +80,7 @@ func TestProvider_Initiate_Success(t *testing.T) {
 	}
 	py := testPayment(t)
 
-	result, err := p.Initiate(context.Background(), py)
+	result, err := p.Initiate(context.Background(), py, nil)
 	if err != nil {
 		t.Fatalf("Initiate: %v", err)
 	}
@@ -117,7 +117,7 @@ func TestProvider_Initiate_APIError(t *testing.T) {
 	}
 	py := testPayment(t)
 
-	_, err = p.Initiate(context.Background(), py)
+	_, err = p.Initiate(context.Background(), py, nil)
 	if err == nil {
 		t.Fatal("expected error from API")
 	}
@@ -139,7 +139,7 @@ func TestProvider_Initiate_APIErrorNoMessage(t *testing.T) {
 	}
 	py := testPayment(t)
 
-	_, err = p.Initiate(context.Background(), py)
+	_, err = p.Initiate(context.Background(), py, nil)
 	if err == nil {
 		t.Fatal("expected error from API")
 	}
@@ -153,7 +153,7 @@ func TestProvider_Initiate_NilPayment(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
-	_, err = p.Initiate(context.Background(), nil)
+	_, err = p.Initiate(context.Background(), nil, nil)
 	if err == nil {
 		t.Fatal("expected error for nil payment")
 	}
@@ -169,7 +169,7 @@ func TestProvider_Initiate_NetworkError(t *testing.T) {
 	}
 	py := testPayment(t)
 
-	_, err = p.Initiate(context.Background(), py)
+	_, err = p.Initiate(context.Background(), py, nil)
 	if err == nil {
 		t.Fatal("expected error for unreachable server")
 	}
@@ -188,7 +188,7 @@ func TestProvider_Initiate_InvalidJSON(t *testing.T) {
 	}
 	py := testPayment(t)
 
-	_, err = p.Initiate(context.Background(), py)
+	_, err = p.Initiate(context.Background(), py, nil)
 	if err == nil {
 		t.Fatal("expected error for invalid JSON")
 	}
@@ -217,7 +217,7 @@ func TestProvider_Initiate_MissingFields(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 
-	_, err = p.Initiate(context.Background(), testPayment(t))
+	_, err = p.Initiate(context.Background(), testPayment(t), nil)
 	if err == nil {
 		t.Fatal("expected error for missing client_secret")
 	}
@@ -242,8 +242,8 @@ func TestProvider_Refund_Success(t *testing.T) {
 		if got := r.FormValue("amount"); got != "1500" {
 			t.Errorf("amount = %q, want 1500", got)
 		}
-		if got := r.Header.Get("Idempotency-Key"); got != "refund:pi_abc123:1500" {
-			t.Errorf("Idempotency-Key = %q, want refund:pi_abc123:1500", got)
+		if got := r.Header.Get("Idempotency-Key"); got != "refund:pi_abc123:ret-1" {
+			t.Errorf("Idempotency-Key = %q, want refund:pi_abc123:ret-1", got)
 		}
 
 		w.Header().Set("Content-Type", "application/json")
@@ -259,7 +259,7 @@ func TestProvider_Refund_Success(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 
-	result, err := p.Refund(context.Background(), "pi_abc123", 1500, "usd")
+	result, err := p.Refund(context.Background(), "pi_abc123", 1500, "usd", "ret-1")
 	if err != nil {
 		t.Fatalf("Refund: %v", err)
 	}
@@ -273,7 +273,7 @@ func TestProvider_Refund_EmptyProviderRef(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
-	_, err = p.Refund(context.Background(), "", 1500, "usd")
+	_, err = p.Refund(context.Background(), "", 1500, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for empty provider ref")
 	}
@@ -284,11 +284,11 @@ func TestProvider_Refund_NonPositiveAmount(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewProvider: %v", err)
 	}
-	_, err = p.Refund(context.Background(), "pi_abc123", 0, "usd")
+	_, err = p.Refund(context.Background(), "pi_abc123", 0, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for zero amount")
 	}
-	_, err = p.Refund(context.Background(), "pi_abc123", -100, "usd")
+	_, err = p.Refund(context.Background(), "pi_abc123", -100, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for negative amount")
 	}
@@ -312,7 +312,7 @@ func TestProvider_Refund_APIError(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 
-	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd")
+	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for API error")
 	}
@@ -332,7 +332,7 @@ func TestProvider_Refund_MissingID(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 
-	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd")
+	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for missing id in refund response")
 	}
@@ -347,7 +347,7 @@ func TestProvider_Refund_NetworkError(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 
-	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd")
+	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for network failure")
 	}
@@ -368,8 +368,29 @@ func TestProvider_Refund_PendingStatus(t *testing.T) {
 		t.Fatalf("NewProvider: %v", err)
 	}
 
-	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd")
+	_, err = p.Refund(context.Background(), "pi_abc123", 1500, "usd", "ret-1")
 	if err == nil {
 		t.Fatal("expected error for pending refund status")
+	}
+}
+
+func TestPublishableKeyMatchesMode(t *testing.T) {
+	for _, tc := range []struct {
+		apiKey, publishableKey string
+		want                   bool
+	}{
+		{"sk_test_example", "pk_test_example", true},
+		{"sk_live_example", "pk_test_example", false},
+		{"rk_live_example", "pk_live_example", true},
+		{"sk_test_example", "pk_live_example", false},
+		{"sk_test_example", "sk_test_example", false},
+	} {
+		p, err := stripepay.NewProvider(tc.apiKey)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := p.PublishableKeyMatchesMode(tc.publishableKey); got != tc.want {
+			t.Errorf("match = %t, want %t", got, tc.want)
+		}
 	}
 }

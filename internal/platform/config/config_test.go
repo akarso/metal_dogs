@@ -100,6 +100,41 @@ http:
 	}
 }
 
+// PR-1962c: the PDF limit, its env override, and the upload body cap.
+func TestHTTPConfig_MediaPDFMaxBytes(t *testing.T) {
+	withTestBaseURL(t)
+	cfg, err := loadCfg(t, writeYAML(t, "http: {}\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTP.MediaPDFMaxBytes != 20<<20 || DefaultHTTPMediaPDFMaxBytes != 20<<20 {
+		t.Fatalf("default = %d", cfg.HTTP.MediaPDFMaxBytes)
+	}
+	if got := cfg.HTTP.MediaUploadBodyBytes(); got != 20<<20+64<<10 {
+		t.Fatalf("body cap = %d", got)
+	}
+	if got := Flatten(cfg)["http.media_pdf_max_bytes"]; got != "20971520" {
+		t.Fatalf("flatten = %q", got)
+	}
+	cfg, err = loadCfg(t, writeYAML(t, "http:\n  media_max_body_bytes: 50000000\n  media_pdf_max_bytes: 3000000\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.HTTP.MediaPDFMaxBytes != 3000000 || cfg.HTTP.MediaUploadBodyBytes() != 50000000+64<<10 {
+		t.Fatalf("yaml = %d, cap %d", cfg.HTTP.MediaPDFMaxBytes, cfg.HTTP.MediaUploadBodyBytes())
+	}
+	t.Setenv("SHOPANDA_HTTP_MEDIA_PDF_MAX_BYTES", "1234")
+	cfg, err = loadCfg(t, writeYAML(t, "http:\n  media_pdf_max_bytes: 3000000\n"))
+	if err != nil || cfg.HTTP.MediaPDFMaxBytes != 1234 {
+		t.Fatalf("env = %d %v", cfg.HTTP.MediaPDFMaxBytes, err)
+	}
+	t.Setenv("SHOPANDA_HTTP_MEDIA_PDF_MAX_BYTES", "-5")
+	cfg, err = loadCfg(t, writeYAML(t, "http:\n  media_pdf_max_bytes: 0\n"))
+	if err != nil || cfg.HTTP.MediaPDFMaxBytes != DefaultHTTPMediaPDFMaxBytes {
+		t.Fatalf("bad env and zero fall back to the default: %d %v", cfg.HTTP.MediaPDFMaxBytes, err)
+	}
+}
+
 func TestLoad_YAMLOverridesDefaults(t *testing.T) {
 	withTestBaseURL(t)
 	yaml := `
@@ -564,6 +599,41 @@ webhooks:
 	}
 }
 
+// PR-1924: webhooks.allow_unsigned_manual defaults to false; YAML, env and
+// flatten all carry it.
+func TestWebhooksConfig_AllowUnsignedManual(t *testing.T) {
+	withTestBaseURL(t)
+	path := writeYAML(t, "")
+	res, err := loadIsolated(t, path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if res.Config.Webhooks.AllowUnsignedManual {
+		t.Fatal("AllowUnsignedManual default = true, want false")
+	}
+	if got := Get("webhooks.allow_unsigned_manual"); got != "false" {
+		t.Errorf("Get(webhooks.allow_unsigned_manual) = %q, want false", got)
+	}
+
+	path = writeYAML(t, "webhooks:\n  allow_unsigned_manual: true\n")
+	res, err = loadIsolated(t, path)
+	if err != nil {
+		t.Fatalf("Load() yaml: %v", err)
+	}
+	if !res.Config.Webhooks.AllowUnsignedManual || Get("webhooks.allow_unsigned_manual") != "true" {
+		t.Fatalf("yaml true: field=%v flat=%q", res.Config.Webhooks.AllowUnsignedManual, Get("webhooks.allow_unsigned_manual"))
+	}
+
+	t.Setenv("SHOPANDA_WEBHOOKS_ALLOW_UNSIGNED_MANUAL", "false")
+	res, err = loadIsolated(t, path)
+	if err != nil {
+		t.Fatalf("Load() env: %v", err)
+	}
+	if res.Config.Webhooks.AllowUnsignedManual {
+		t.Fatal("env false over yaml true: want false")
+	}
+}
+
 func TestLoad_CacheDriverDefault(t *testing.T) {
 	withTestBaseURL(t)
 	path := writeYAML(t, "")
@@ -744,6 +814,9 @@ func TestLoad_PublicBaseURL_RejectsWildcardHost(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "wildcard bind address") {
 		t.Errorf("error = %q, want mention of wildcard bind address", err)
+	}
+	if !strings.Contains(err.Error(), "SHOPANDA_SERVER_PUBLIC_BASE_URL") {
+		t.Errorf("error = %q, want the env var to set", err)
 	}
 }
 
@@ -1656,6 +1729,31 @@ frontend:
 	}
 }
 
+func TestFrontendThemesDir_FlattenAndEnv(t *testing.T) {
+	withTestBaseURL(t)
+	yaml := `
+frontend:
+  themes_dir: "custom-themes"
+`
+	path := writeYAML(t, yaml)
+	_, err := loadIsolated(t, path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if got := Get("frontend.themes_dir"); got != "custom-themes" {
+		t.Errorf("Get(frontend.themes_dir) = %q, want custom-themes", got)
+	}
+
+	t.Setenv("SHOPANDA_FRONTEND_THEMES_DIR", "env-themes")
+	_, err = loadIsolated(t, path)
+	if err != nil {
+		t.Fatalf("Load() with env: %v", err)
+	}
+	if got := Get("frontend.themes_dir"); got != "env-themes" {
+		t.Errorf("Get(frontend.themes_dir) after env = %q, want env-themes", got)
+	}
+}
+
 func TestLoad_DotEnvUsedTrue(t *testing.T) {
 	withTestBaseURL(t)
 	dir := t.TempDir()
@@ -1704,6 +1802,57 @@ func TestLoad_DotEnvUsedFalse(t *testing.T) {
 
 	if result.DotEnvUsed {
 		t.Error("DotEnvUsed = true, want false when no .env exists")
+	}
+}
+
+func TestLoad_EnvFileReplacesDotEnv(t *testing.T) {
+	withTestBaseURL(t)
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	if err := os.WriteFile(cfgPath, []byte("# empty\n"), 0644); err != nil {
+		t.Fatalf("write config: %v", err)
+	}
+	// A dev .env beside the config must not be read when an env file is named.
+	if err := os.WriteFile(filepath.Join(dir, ".env"), []byte("SHOPANDA_LOG_LEVEL=warn\n"), 0644); err != nil {
+		t.Fatalf("write .env: %v", err)
+	}
+	envFile := filepath.Join(t.TempDir(), "shopanda.env")
+	if err := os.WriteFile(envFile, []byte("SHOPANDA_LOG_LEVEL=debug\n"), 0640); err != nil {
+		t.Fatalf("write env file: %v", err)
+	}
+	t.Setenv("SHOPANDA_LOG_LEVEL", "")
+	os.Unsetenv("SHOPANDA_LOG_LEVEL")
+	t.Setenv(EnvFileVar, envFile)
+	t.Chdir(dir)
+
+	result, err := Load(cfgPath)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if result.EnvFilePath != envFile {
+		t.Errorf("EnvFilePath = %q, want %q", result.EnvFilePath, envFile)
+	}
+	if result.DotEnvUsed {
+		t.Error("DotEnvUsed = true, want false when SHOPANDA_ENV_FILE is set")
+	}
+	if result.Config.Log.Level != "debug" {
+		t.Errorf("Log.Level = %q, want debug from the env file", result.Config.Log.Level)
+	}
+}
+
+func TestLoad_EnvFileMissingIsError(t *testing.T) {
+	withTestBaseURL(t)
+	path := writeYAML(t, "")
+	t.Chdir(filepath.Dir(path))
+	missing := filepath.Join(t.TempDir(), "nope.env")
+	t.Setenv(EnvFileVar, missing)
+
+	_, err := Load(path)
+	if err == nil {
+		t.Fatal("Load() expected error for a missing SHOPANDA_ENV_FILE")
+	}
+	if !strings.Contains(err.Error(), EnvFileVar+"="+missing) {
+		t.Errorf("error = %q, want the variable and path", err)
 	}
 }
 
@@ -2456,5 +2605,27 @@ func TestStripeConfig_DisabledSkipsSecretValidation(t *testing.T) {
 
 	if _, err := loadCfg(t, path); err != nil {
 		t.Fatalf("Load() error: %v, want disabled Stripe to skip secret validation", err)
+	}
+}
+
+// PR-2231: i18n.packs_dir is the installed language pack directory; empty
+// (default) means none.
+func TestI18nPacksDir_FlattenAndEnv(t *testing.T) {
+	withTestBaseURL(t)
+	path := writeYAML(t, "i18n:\n  packs_dir: \"lang-packs\"\n")
+	cfg, err := loadIsolated(t, path)
+	if err != nil {
+		t.Fatalf("Load() error: %v", err)
+	}
+	if cfg.Config.I18n.PacksDir != "lang-packs" || Get("i18n.packs_dir") != "lang-packs" {
+		t.Errorf("packs_dir = %q / %q, want lang-packs", cfg.Config.I18n.PacksDir, Get("i18n.packs_dir"))
+	}
+	t.Setenv("SHOPANDA_I18N_PACKS_DIR", "env-packs")
+	if cfg, err = loadIsolated(t, path); err != nil || cfg.Config.I18n.PacksDir != "env-packs" || Get("i18n.packs_dir") != "env-packs" {
+		t.Errorf("after env: %q %v", Get("i18n.packs_dir"), err)
+	}
+	t.Setenv("SHOPANDA_I18N_PACKS_DIR", "")
+	if cfg, err = loadIsolated(t, writeYAML(t, "server:\n  port: 8080\n")); err != nil || cfg.Config.I18n.PacksDir != "" {
+		t.Errorf("default = %q, %v; want empty", cfg.Config.I18n.PacksDir, err)
 	}
 }

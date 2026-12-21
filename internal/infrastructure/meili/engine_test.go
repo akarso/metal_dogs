@@ -331,6 +331,18 @@ func TestBuildSearchRequest_Filters(t *testing.T) {
 	}
 }
 
+func TestBuildSearchRequest_PriceMap(t *testing.T) {
+	req := buildSearchRequest(search.SearchQuery{
+		Filters: map[string]interface{}{
+			"price": map[string]interface{}{"gte": int64(1000), "lte": int64(4000)},
+		},
+		Limit: 10,
+	})
+	if !strings.Contains(req.Filter, "price >= 1000") || !strings.Contains(req.Filter, "price <= 4000") {
+		t.Fatalf("Filter = %q", req.Filter)
+	}
+}
+
 func TestBuildSearchRequest_SortAsc(t *testing.T) {
 	req := buildSearchRequest(search.SearchQuery{Sort: "name", Limit: 10})
 	if len(req.Sort) != 1 || req.Sort[0] != "name:asc" {
@@ -405,6 +417,7 @@ func TestConfigureAttributeFacets(t *testing.T) {
 		"category_ids", "price", "in_stock",
 		"type", "status",
 		"visible_in_catalog", "visible_in_search", "visible_individually", "purchasable",
+		"hidden_zero_stock",
 		"attr_color", "attr_brand",
 	}
 	if len(mock.settingsReq.FilterableAttributes) != len(want) {
@@ -504,6 +517,7 @@ func TestDefaultSettings(t *testing.T) {
 	}
 	for _, want := range []string{
 		"type", "status", "visible_in_catalog", "visible_in_search", "visible_individually", "purchasable",
+		"hidden_zero_stock",
 	} {
 		found := false
 		for _, got := range s.FilterableAttributes {
@@ -653,5 +667,27 @@ func TestBuildSearchRequest_MissingVisibilityAttrsFailOpen(t *testing.T) {
 	}
 	if !strings.Contains(req.Filter, `status = "active" OR status NOT EXISTS`) {
 		t.Fatalf("Filter = %q, want fail-open status predicate", req.Filter)
+	}
+}
+
+// PR-1983: the hide filter matches documents without the field too.
+func TestBuildFilterExpression_HideZeroStock(t *testing.T) {
+	got := buildFilterExpression(map[string]interface{}{search.FilterHideZeroStock: true}, false)
+	if !strings.Contains(got, "hidden_zero_stock != true") {
+		t.Fatalf("filter = %q, want hidden_zero_stock != true", got)
+	}
+	doc := productToDocMap(search.Product{ID: "p1", HiddenAtZeroStock: true})
+	if doc["hidden_zero_stock"] != true {
+		t.Fatalf("doc hidden_zero_stock = %v, want true", doc["hidden_zero_stock"])
+	}
+}
+
+// PR-1983b: in_stock filters only when true; false is no filter.
+func TestBuildFilterExpression_InStock(t *testing.T) {
+	for v, want := range map[interface{}]bool{true: true, "1": true, false: false, "0": false} {
+		got := buildFilterExpression(map[string]interface{}{search.FilterInStock: v}, false)
+		if strings.Contains(got, "in_stock = true") != want || strings.Contains(got, "in_stock = false") {
+			t.Errorf("%v: filter = %q", v, got)
+		}
 	}
 }
