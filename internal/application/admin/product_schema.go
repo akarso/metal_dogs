@@ -77,7 +77,7 @@ func RegisterProductSchemas(r *admin.Registry) {
 		Fields: []admin.Field{
 			{Name: "name", Type: "text", Label: "Product Name", Required: true, Meta: scopeMeta(scopeTranslatable)},
 			{Name: "slug", Type: "text", Label: "Slug", Required: true, Meta: scopeMeta(scopeGlobal)},
-			{Name: "description", Type: "text", Label: "Description", Meta: scopeMeta(scopeTranslatable)},
+			{Name: "description", Type: "textarea", Label: "Description", Meta: scopeMeta(scopeTranslatable)},
 			{
 				Name:     "type",
 				Type:     "select",
@@ -110,7 +110,9 @@ func RegisterProductSchemas(r *admin.Registry) {
 
 	r.RegisterGrid("product.grid", admin.Grid{
 		Columns: []admin.Column{
-			{Name: "id", Label: "ID"},
+			// PR-1958: merchants look products up by SKU; the ID is on the
+			// edit screen and in the Edit link.
+			{Name: "sku", Label: "SKU"},
 			{Name: "name", Label: "Name"},
 			{Name: "slug", Label: "Slug"},
 			{Name: "type", Label: "Type"},

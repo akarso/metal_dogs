@@ -1,0 +1,85 @@
+{{/* Product details: description, specifications, documents (PR-1962c2),
+     reviews (PR-1333). A child theme can override this partial alone, for
+     example to show the sections as tabs, or leave out Documents. Keep the
+     pdp.details slot and the section ids (product-description-label,
+     product-specs-label, product-documents-label, product-reviews-label);
+     plugins and deep links use them. */}}
+{{slot_container "pdp.details"}}
+<section class="product-details">
+    {{ if .Product.Description }}
+    <article class="product-details__section" aria-labelledby="product-description-label">
+        <h2 id="product-description-label">{{ t "Description" }}</h2>
+        <div class="product-details__prose"><p>{{ .Product.Description }}</p></div>
+    </article>
+    {{ end }}
+    {{ if .Properties }}
+    <article class="product-details__section" aria-labelledby="product-specs-label">
+        <h2 id="product-specs-label">{{ t "Specifications" }}</h2>
+        <dl class="product-specs">
+            {{ range .Properties }}
+            <div>
+                <dt>{{ .Label }}</dt>
+                <dd>{{ .Value }}</dd>
+            </div>
+            {{ end }}
+        </dl>
+    </article>
+    {{ end }}
+    {{ if .Documents }}
+    <article class="product-details__section product-documents" aria-labelledby="product-documents-label">
+        <h2 id="product-documents-label">{{ t "Documents" }}</h2>
+        <ul class="product-documents__list">
+            {{ range .Documents }}
+            <li><a href="{{ .URL }}" target="_blank" rel="noopener">{{ .Title }}</a> <span class="product-documents__meta">{{ t "PDF, {size}" "size" .Size }}</span></li>
+            {{ end }}
+        </ul>
+    </article>
+    {{ end }}
+    <article class="product-details__section product-reviews" aria-labelledby="product-reviews-label">
+        <h2 id="product-reviews-label">{{ t "Reviews" }}</h2>
+        {{ $shownReviews := false }}
+        {{ range .Blocks }}
+        {{ if eq .Type "product_reviews" }}
+        <p class="product-reviews__summary">{{ t "{rating} / 5" "rating" (printf "%.1f" (index .Data "average_rating")) }} · {{ tn "{count} review" (index .Data "review_count") }}</p>
+        <ul class="product-reviews__list">
+            {{ range index .Data "reviews" }}
+            <li class="product-reviews__item">
+                <p class="product-reviews__meta"><strong>{{ index . "reviewer_name" }}</strong> · {{ index . "rating" }}/5 · {{ index . "created_at" }}</p>
+                {{ if index . "title" }}<p class="product-reviews__title">{{ index . "title" }}</p>{{ end }}
+                <p>{{ index . "body" }}</p>
+            </li>
+            {{ end }}
+        </ul>
+        {{ $shownReviews = true }}
+        {{ end }}
+        {{ end }}
+        {{ if not $shownReviews }}
+        <p class="muted-note">{{ t "No reviews yet." }}</p>
+        {{ end }}
+        {{ if .Layout.AccountSignedIn }}
+        <form class="product-review-form" data-review-form action="/api/v1/products/{{ .Product.ID }}/reviews" method="post">
+            <label>{{ t "Rating" }}
+                <select name="rating" required>
+                    <option value="5">5</option>
+                    <option value="4">4</option>
+                    <option value="3">3</option>
+                    <option value="2">2</option>
+                    <option value="1">1</option>
+                </select>
+            </label>
+            <label>{{ t "Title" }}
+                <input name="title" maxlength="120">
+            </label>
+            <label>{{ t "Review" }}
+                <textarea name="body" rows="4" required></textarea>
+            </label>
+            <button type="submit">{{ t "Submit review" }}</button>
+            <p class="status-message" data-review-status role="status"></p>
+        </form>
+        <script src="{{ static_url "js/pdp-reviews.js" }}"{{ if .Layout.CSPEnabled }} nonce="{{ .Layout.CSPNonce }}"{{ end }} defer></script>
+        {{ else }}
+        <p class="account-switch"><a href="/account/login?redirect_to={{ printf "/products/%s" .Product.Slug | urlquery }}">{{ t "Sign in to write a review" }}</a></p>
+        {{ end }}
+    </article>
+</section>
+{{/slot_container}}

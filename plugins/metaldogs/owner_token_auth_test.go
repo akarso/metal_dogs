@@ -24,8 +24,10 @@ func (nopCustomers) FindByID(context.Context, string) (*customer.Customer, error
 func (nopCustomers) FindByEmail(context.Context, string) (*customer.Customer, error) {
 	return nil, nil
 }
-func (nopCustomers) Create(context.Context, *customer.Customer) error { return nil }
-func (nopCustomers) Update(context.Context, *customer.Customer) error { return nil }
+func (nopCustomers) Create(context.Context, *customer.Customer) error            { return nil }
+func (nopCustomers) UpdateProfile(context.Context, string, string, string) error { return nil }
+func (nopCustomers) SetPendingEmailNonce(context.Context, string, string) error  { return nil }
+func (nopCustomers) MarkEmailVerified(context.Context, string) error             { return nil }
 func (nopCustomers) ListCustomers(context.Context, int, int) ([]customer.Customer, error) {
 	return nil, nil
 }
@@ -34,6 +36,9 @@ func (nopCustomers) ChangePasswordAndBumpTokenGeneration(context.Context, string
 	return nil
 }
 func (nopCustomers) Delete(context.Context, string) error { return nil }
+func (nopCustomers) ConfirmEmailChange(context.Context, string, string, string) error {
+	return nil
+}
 
 func TestAuthMiddleware_DotlessOwnerTokenIsGuest(t *testing.T) {
 	issuer, err := jwt.NewIssuer(jwttest.TestSecret, time.Hour)

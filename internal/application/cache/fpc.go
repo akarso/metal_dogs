@@ -2,12 +2,14 @@ package cache
 
 import (
 	"context"
+	"errors"
 	"net/url"
 	"sort"
 	"strings"
 	"time"
 
 	domaincache "github.com/akarso/shopanda/internal/domain/cache"
+	"github.com/akarso/shopanda/internal/domain/i18n"
 )
 
 // Full-page cache route templates (PR-1044). A template must be on this
@@ -57,12 +59,17 @@ var denyPrefixes = []string{
 // listingQueryKeys are the only query params that change listing HTML.
 // Tracking params (utm_*, fbclid, …) are dropped from the key.
 var listingQueryKeys = map[string]struct{}{
-	"q":        {},
-	"page":     {},
-	"per_page": {},
-	"sort":     {},
-	"view":     {},
-	"category": {},
+	"q":         {},
+	"page":      {},
+	"per_page":  {},
+	"sort":      {},
+	"view":      {},
+	"category":  {},
+	"price_min": {},
+	"price_max": {},
+	// "In stock only" (PR-1983b): kept so the handler sees it and
+	// in_stock=1 / in_stock=0 are their own entries (PR-2141).
+	"in_stock": {},
 }
 
 // Vary is the coarse cache dimension set. AuthState is guest vs
@@ -214,6 +221,90 @@ func ListingTag() string { return "fpc:listing" }
 // NavigationTag marks pages whose chrome rendered the category tree.
 func NavigationTag() string { return "fpc:navigation" }
 
+// RecommendationsTag marks product pages whose recommendation blocks
+// consulted the shop switches (PR-1979). Purge it when a switch changes.
+func RecommendationsTag() string { return "fpc:recommendations" }
+
+// TaxDisplayTag marks product pages whose price consulted the tax settings
+// (prices include tax, default class, VAT note switches; PR-1913d). Purge
+// it when one of them changes.
+func TaxDisplayTag() string { return "fpc:tax-display" }
+
+// BrandingTag marks pages whose chrome rendered Site Identity (title,
+// tagline, logo, favicon). Purge on Site Identity save (PR-1223).
+func BrandingTag(storeID string) string { return tagged("branding", storeID) }
+
+// IdentityTag marks pages whose chrome rendered store identity (legal name,
+// general address, phone, tax IDs, general email, hours). Purge on identity,
+// address, or tax writes.
+func IdentityTag(storeID string) string { return tagged("identity", storeID) }
+
+// MenuSaveTag is the full-page tag to delete after a menu replace: each
+// storefront menu purges only the pages that read it. Other codes are not
+// rendered by the storefront chrome.
+func MenuSaveTag(code string) string {
+	switch strings.TrimSpace(code) {
+	case "footer":
+		return FooterMenuTag()
+	case "header":
+		return HeaderMenuTag()
+	}
+	return ""
+}
+
+// purgeTagTimeout is the deadline for one delete attempt. WithoutCancel
+// drops the request deadline; each attempt gets its own cap so a lock
+// that consumes the first window still has a second try. A deadline on
+// the first call is not retried.
+const purgeTagTimeout = 2 * time.Second
+
+// DeleteTagRetry removes tag and tries once more when the first delete fails
+// for a reason other than its own deadline. The context is detached so a
+// disconnected admin request cannot abort the purge. An empty tag or a nil
+// backend is a no-op.
+func DeleteTagRetry(ctx context.Context, backend domaincache.Cache, tag string) (int64, error) {
+	tag = domaincache.NormalizeTag(tag)
+	if tag == "" || backend == nil {
+		return 0, nil
+	}
+	parent := context.WithoutCancel(ctx)
+	n, err := deleteTagOnce(parent, backend, tag)
+	if err == nil || errors.Is(err, context.DeadlineExceeded) {
+		return n, err
+	}
+	return deleteTagOnce(parent, backend, tag)
+}
+
+func deleteTagOnce(parent context.Context, backend domaincache.Cache, tag string) (int64, error) {
+	ctx, cancel := context.WithTimeout(parent, purgeTagTimeout)
+	defer cancel()
+	return backend.DeleteByTag(ctx, tag)
+}
+
+// FooterMenuTag marks pages whose chrome consulted the footer menu, including
+// a render that omitted the legal column because the menu was empty.
+func FooterMenuTag() string { return "fpc:footer" }
+
+// HeaderMenuTag marks pages whose chrome consulted the header menu, including
+// a render that fell back to the theme nav because the menu was missing,
+// inactive or empty (PR-2120).
+func HeaderMenuTag() string { return "fpc:header" }
+
+// LanguageTag marks pages rendered in lang (PR-2239): saving merchant
+// wording in lang purges them.
+func LanguageTag(lang string) string { return tagged("lang", strings.ToLower(lang)) }
+
+// LanguageTags are the tags of a page in lang: one per language in its
+// chain, so a pl change also purges pl-PL pages.
+func LanguageTags(lang string) []string {
+	chain := i18n.Chain(lang)
+	out := make([]string, 0, len(chain))
+	for _, l := range chain {
+		out = append(out, LanguageTag(l))
+	}
+	return out
+}
+
 // IsFPCTag reports whether tag is one the storefront FPC writes (or the
 // shared listing/navigation shells). Used so admin Clear-by-tag does not
 // treat unrelated L2 consumers as FPC purges.
@@ -225,7 +316,7 @@ func IsFPCTag(tag string) bool {
 	if tag == ListingTag() || tag == NavigationTag() {
 		return true
 	}
-	for _, prefix := range []string{"product:", "category:", "page:", "cms:", "fpc:"} {
+	for _, prefix := range []string{"product:", "category:", "page:", "cms:", "fpc:", "branding:", "identity:", "lang:"} {
 		if strings.HasPrefix(tag, prefix) {
 			return true
 		}

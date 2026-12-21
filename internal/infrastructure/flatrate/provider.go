@@ -3,39 +3,72 @@ package flatrate
 import (
 	"context"
 	"fmt"
+	"math"
 
+	"github.com/akarso/shopanda/internal/domain/checkoutmethod"
 	"github.com/akarso/shopanda/internal/domain/shared"
 	"github.com/akarso/shopanda/internal/domain/shipping"
 )
 
-// Compile-time check that Provider implements shipping.Provider.
+const defaultAmount int64 = 500
+const defaultTitle = "Flat Rate Shipping"
+
 var _ shipping.Provider = (*Provider)(nil)
 
-// Provider is the built-in flat rate shipping provider.
-// It returns a fixed shipping cost regardless of order contents.
-type Provider struct {
-	cost shared.Money
-}
+type Provider struct{}
 
-// NewProvider returns a new flat rate shipping provider with the given cost.
-func NewProvider(cost shared.Money) *Provider {
-	return &Provider{cost: cost}
-}
+func NewProvider() *Provider { return &Provider{} }
 
-// Method returns shipping.MethodFlatRate.
-func (p *Provider) Method() shipping.ShippingMethod {
-	return shipping.MethodFlatRate
-}
+// Price types of the flat rate: one charge per order, or per unit in the cart.
+const (
+	PricePerOrder = "per_order"
+	PricePerItem  = "per_item"
+)
 
-// CalculateRate returns a flat shipping rate.
-// Returns an error if the requested currency does not match the configured cost currency.
-func (p *Provider) CalculateRate(_ context.Context, orderID string, currency string, _ int) (shipping.ShippingRate, error) {
-	if currency != p.cost.Currency() {
-		return shipping.ShippingRate{}, fmt.Errorf("flatrate: unsupported currency %q", currency)
+var amountField = checkoutmethod.FieldSpec{Key: "amount", Label: "Amount", Type: checkoutmethod.FieldTypeMoney, Scope: checkoutmethod.FieldScopeStore, Default: defaultAmount}
+
+// priceTypeField decides what amount means. The default keeps the behaviour of a flat
+// rate before the field existed.
+var priceTypeField = checkoutmethod.FieldSpec{Key: "price_type", Label: "Price type", Type: checkoutmethod.FieldTypeSelect, Options: []string{PricePerOrder, PricePerItem}, Scope: checkoutmethod.FieldScopeStore, Default: PricePerOrder}
+
+func Schema(enabled bool) checkoutmethod.Schema {
+	return checkoutmethod.Schema{
+		DefaultTitle: defaultTitle, DefaultSortOrder: 10, DefaultEnabled: enabled,
+		Fields: []checkoutmethod.FieldSpec{amountField, priceTypeField},
 	}
-	return shipping.ShippingRate{
-		ProviderRef: "flat_rate:" + orderID,
-		Cost:        p.cost,
-		Label:       "Flat Rate Shipping",
-	}, nil
+}
+
+func (*Provider) Method() shipping.ShippingMethod { return shipping.MethodFlatRate }
+
+func (*Provider) CalculateRate(_ context.Context, req shipping.QuoteRequest) (shipping.ShippingRate, error) {
+	amount := defaultAmount
+	if raw, exists := req.Fields["amount"]; exists {
+		value, ok := amountField.NormalizeValue(raw)
+		if !ok {
+			return shipping.ShippingRate{}, fmt.Errorf("flatrate: amount must be non-negative minor units")
+		}
+		amount = value.(int64)
+	}
+	if raw, exists := req.Fields["price_type"]; exists {
+		value, ok := priceTypeField.NormalizeValue(raw)
+		if !ok {
+			return shipping.ShippingRate{}, fmt.Errorf("flatrate: price_type must be %s or %s", PricePerOrder, PricePerItem)
+		}
+		if value.(string) == PricePerItem {
+			units := int64(req.ItemCount)
+			if units < 1 {
+				// No hidden default: the caller must say how many units it is quoting.
+				return shipping.ShippingRate{}, fmt.Errorf("flatrate: per_item needs a positive item count")
+			}
+			if amount > math.MaxInt64/units {
+				return shipping.ShippingRate{}, fmt.Errorf("flatrate: per-item amount overflows")
+			}
+			amount *= units
+		}
+	}
+	cost, err := shared.NewMoney(amount, req.Currency)
+	if err != nil {
+		return shipping.ShippingRate{}, fmt.Errorf("flatrate: %w", err)
+	}
+	return shipping.ShippingRate{ProviderRef: "flat_rate:" + req.CartID, Cost: cost, Label: defaultTitle}, nil
 }

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	catalogapp "github.com/akarso/shopanda/internal/application/catalog"
@@ -522,6 +523,32 @@ func (line PurchaseLine) eligibilityIDs() []string {
 		return nil
 	}
 	return []string{line.ChildProductID}
+}
+
+// CheckLeafPurchases runs CheckPurchase for each leaf that names a parent product or unit.
+// A deferred leaf with neither id is skipped. Assign later together with a unit is refused
+// before ownership, so the both-choice message does not depend on Reject running first.
+// Cart add and checkout validate share this walk.
+func (f *Flow) CheckLeafPurchases(ctx context.Context, customerID string, assignment catalog.AssignmentContext) error {
+	if f == nil || len(assignment.Leaves) == 0 {
+		return nil
+	}
+	for id, leaf := range assignment.Leaves {
+		id = strings.TrimSpace(id)
+		leaf.Leaves = nil
+		unit := strings.TrimSpace(leaf.ParentUnitID)
+		if leaf.Deferred && unit != "" {
+			return apperror.Validation(catalogapp.KitLeafBothChoiceMessage)
+		}
+		if id == "" || (unit == "" && strings.TrimSpace(leaf.ParentProductID) == "") {
+			continue
+		}
+		leaf.ParentUnitID = unit
+		if err := f.CheckPurchaseAll(ctx, customerID, []string{id}, leaf); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // CheckPurchaseAll runs CheckPurchase for each child product id.
@@ -1095,6 +1122,19 @@ func (f *Flow) CurrentOwned(ctx context.Context, customerID, childUnitID string)
 	return f.assignments.CurrentByChild(ctx, childUnit)
 }
 
+// OwnedParentsPageMax is the largest page the product-page picker may request.
+const OwnedParentsPageMax = 20
+
+// OwnedParentPage is one window of order headers, filtered to eligible,
+// return-free cards. HasMore is true only when another header was left
+// unread. NextBefore and NextBeforeID are the cursor for that header.
+type OwnedParentPage struct {
+	Parents      []OwnedParent
+	HasMore      bool
+	NextBefore   time.Time
+	NextBeforeID string
+}
+
 // ListOwnedParents returns owned order lines that are eligible parents
 // for childProductID. Unpaid, pending, cancelled, and failed orders
 // are skipped.
@@ -1118,6 +1158,93 @@ func (f *Flow) ListOwnedParents(ctx context.Context, customerID, childProductID 
 	if err != nil {
 		return nil, fmt.Errorf("assignment flow: list orders: %w", err)
 	}
+	return f.ownedParentsInOrders(ctx, customerID, leafIDs, orders)
+}
+
+// ListOwnedParentsPage reads one window of order headers (limit, plus one
+// peek) starting at the cursor. Parents are the eligible, return-free cards
+// in that window. HasMore is set only when the peek found another header.
+func (f *Flow) ListOwnedParentsPage(ctx context.Context, customerID, childProductID string, limit int, before time.Time, beforeID string) (OwnedParentPage, error) {
+	if limit < 1 || limit > OwnedParentsPageMax {
+		return OwnedParentPage{}, apperror.Validation("owned parent limit must be 1..20")
+	}
+	beforeID = strings.TrimSpace(beforeID)
+	if before.IsZero() != (beforeID == "") {
+		return OwnedParentPage{}, apperror.Validation("owned parent cursor needs both before and before_id")
+	}
+	if f == nil {
+		return OwnedParentPage{}, fmt.Errorf("assignment flow: not configured")
+	}
+	customerID = strings.TrimSpace(customerID)
+	childProductID = strings.TrimSpace(childProductID)
+	if customerID == "" {
+		return OwnedParentPage{}, apperror.Validation(ParentUnitSignInMessage)
+	}
+	if childProductID == "" {
+		return OwnedParentPage{}, apperror.Validation("child product id must not be empty")
+	}
+	leafIDs, err := f.childEligibilityIDs(ctx, childProductID)
+	if err != nil {
+		return OwnedParentPage{}, err
+	}
+	batch, err := f.customerOrderPage(ctx, customerID, limit+1, before, beforeID)
+	if err != nil {
+		return OwnedParentPage{}, fmt.Errorf("assignment flow: list orders: %w", err)
+	}
+	page := OwnedParentPage{}
+	if len(batch) > limit {
+		page.HasMore = true
+		batch = batch[:limit]
+	}
+	if len(batch) == 0 {
+		return page, nil
+	}
+	parents, err := f.ownedParentsInOrders(ctx, customerID, leafIDs, batch)
+	if err != nil {
+		return OwnedParentPage{}, err
+	}
+	page.Parents = parents
+	if page.HasMore {
+		last := batch[len(batch)-1]
+		page.NextBefore = last.CreatedAt
+		page.NextBeforeID = last.ID
+	}
+	return page, nil
+}
+
+type customerOrderPager interface {
+	FindCustomerOrderPage(ctx context.Context, customerID string, limit int, before time.Time, beforeID string) ([]order.Order, error)
+}
+
+func (f *Flow) customerOrderPage(ctx context.Context, customerID string, limit int, before time.Time, beforeID string) ([]order.Order, error) {
+	if pager, ok := f.orders.(customerOrderPager); ok {
+		return pager.FindCustomerOrderPage(ctx, customerID, limit, before, beforeID)
+	}
+	orders, err := f.orders.FindByCustomerID(ctx, customerID)
+	if err != nil || limit <= 0 {
+		return orders, err
+	}
+	start := 0
+	if !before.IsZero() || beforeID != "" {
+		start = len(orders)
+		for i := range orders {
+			if orders[i].ID == beforeID && orders[i].CreatedAt.Equal(before) {
+				start = i + 1
+				break
+			}
+		}
+	}
+	if start >= len(orders) {
+		return nil, nil
+	}
+	end := start + limit
+	if end > len(orders) {
+		end = len(orders)
+	}
+	return orders[start:end], nil
+}
+
+func (f *Flow) ownedParentsInOrders(ctx context.Context, customerID string, leafIDs []string, orders []order.Order) ([]OwnedParent, error) {
 	type parentLine struct {
 		order order.Order
 		item  order.Item

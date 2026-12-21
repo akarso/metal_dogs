@@ -10,6 +10,67 @@ import (
 	"github.com/akarso/shopanda/internal/platform/apperror"
 )
 
+func TestRejectMultiLeafParentUnit(t *testing.T) {
+	ids := []string{"ticket-1", "ticket-2"}
+	err := catalogApp.RejectMultiLeafParentUnit(ids, catalog.AssignmentContext{ParentUnitID: "ord-1/card"})
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), catalogApp.MultiLeafParentUnitMessage) {
+		t.Fatalf("err = %v, want multi-leaf parent unit", err)
+	}
+	if err := catalogApp.RejectMultiLeafParentUnit(ids, catalog.AssignmentContext{Deferred: true}); err != nil {
+		t.Fatalf("deferred: %v", err)
+	}
+	if err := catalogApp.RejectMultiLeafParentUnit([]string{"ticket-1"}, catalog.AssignmentContext{ParentUnitID: "ord-1/card"}); err != nil {
+		t.Fatalf("one leaf: %v", err)
+	}
+}
+
+func TestRejectLeafAssignmentSet(t *testing.T) {
+	exploded := &catalog.Product{Type: catalog.TypeBundle, ExplodeOrderLines: true}
+	ids := []string{"ticket-1", "ticket-2"}
+	ok := catalog.AssignmentContext{Leaves: map[string]catalog.AssignmentContext{
+		"ticket-1": {Deferred: true},
+		"ticket-2": {ParentUnitID: "ord-1/card"},
+	}}
+	if err := catalogApp.RejectLeafAssignmentSet(exploded, ids, ok); err != nil {
+		t.Fatalf("per ticket: %v", err)
+	}
+	fixed := &catalog.Product{Type: catalog.TypeBundle}
+	if err := catalogApp.RejectLeafAssignmentSet(fixed, ids, ok); err == nil || !strings.Contains(err.Error(), catalogApp.KitOneOrderLineMessage) {
+		t.Fatalf("fixed kit: %v", err)
+	}
+	mixed := ok
+	mixed.Deferred = true
+	if err := catalogApp.RejectLeafAssignmentSet(exploded, ids, mixed); err == nil || !strings.Contains(err.Error(), catalogApp.KitLeafMixedAssignmentMessage) {
+		t.Fatalf("mixed: %v", err)
+	}
+	both := catalog.AssignmentContext{Leaves: map[string]catalog.AssignmentContext{
+		"ticket-1": {Deferred: true, ParentUnitID: "ord-1/card"},
+		"ticket-2": {Deferred: true},
+	}}
+	if err := catalogApp.RejectLeafAssignmentSet(exploded, ids, both); err == nil || !strings.Contains(err.Error(), catalogApp.KitLeafBothChoiceMessage) {
+		t.Fatalf("both: %v", err)
+	}
+	dup := catalog.AssignmentContext{Leaves: map[string]catalog.AssignmentContext{
+		"ticket-1": {ParentUnitID: "11111111-1111-4111-8111-111111111111/card"},
+		"ticket-2": {ParentUnitID: "11111111-1111-4111-8111-111111111111/card"},
+	}}
+	if err := catalogApp.RejectLeafAssignmentSet(exploded, ids, dup); err == nil || !strings.Contains(err.Error(), catalogApp.KitLeafDuplicateUnitMessage) {
+		t.Fatalf("duplicate: %v", err)
+	}
+	one := catalog.AssignmentContext{Leaves: map[string]catalog.AssignmentContext{
+		"ticket-1": {Deferred: true},
+	}}
+	if err := catalogApp.RejectLeafAssignmentSet(exploded, []string{"ticket-1"}, one); err == nil || !strings.Contains(err.Error(), catalogApp.KitLeafSingleChoiceMessage) {
+		t.Fatalf("single: %v", err)
+	}
+	missing := catalog.AssignmentContext{Leaves: map[string]catalog.AssignmentContext{
+		"ticket-1": {Deferred: true},
+	}}
+	if err := catalogApp.RejectLeafAssignmentSet(exploded, ids, missing); err == nil || !strings.Contains(err.Error(), catalog.RequiresLinkedParentNotPurchasableMessage) {
+		t.Fatalf("missing leaf: %v", err)
+	}
+}
+
 func TestRejectRequiredLinkedParentLeaves(t *testing.T) {
 	products := &stubProductRepo{byID: map[string]*catalog.Product{
 		"child-1": {ID: "child-1", Status: catalog.StatusActive, Type: catalog.TypeSimple, RequiresLinkedParent: true},

@@ -1,6 +1,7 @@
 package storefront
 
 import (
+	"context"
 	"net/http"
 	"strings"
 
@@ -9,6 +10,7 @@ import (
 	"github.com/akarso/shopanda/internal/domain/customer"
 	"github.com/akarso/shopanda/internal/domain/legal"
 	"github.com/akarso/shopanda/internal/domain/theme"
+	"github.com/akarso/shopanda/internal/domain/translation"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/id"
 )
@@ -67,7 +69,7 @@ type StorefrontAccountPreferencesPageData struct {
 // AccountAddresses renders the saved address list with an add/edit form.
 func (h *StorefrontHandler) AccountAddresses() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.addresses == nil || !h.hasTemplate("account_addresses") {
+		if h.addresses == nil || !h.hasTemplate(r.Context(), "account_addresses") {
 			http.Error(w, "Not Found", http.StatusNotFound)
 			return
 		}
@@ -75,7 +77,7 @@ func (h *StorefrontHandler) AccountAddresses() http.HandlerFunc {
 		if !ok {
 			return
 		}
-		page, err := h.buildAddressesPage(r, customerID, StorefrontAccountAddressForm{}, false)
+		page, err := h.buildAddressesPage(w, r, customerID, StorefrontAccountAddressForm{}, false)
 		if err != nil {
 			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 			return
@@ -90,24 +92,24 @@ func (h *StorefrontHandler) AccountAddresses() http.HandlerFunc {
 				http.NotFound(w, r)
 				return
 			}
-			h.applyAddressEditForm(&page, addr)
+			h.applyAddressEditForm(r.Context(), &page, addr)
 		}
 		switch r.URL.Query().Get("saved") {
 		case "1":
-			page.SuccessMessage = "Address saved."
+			page.SuccessMessage = h.T(r.Context(), "Address saved.")
 		case "default":
-			page.SuccessMessage = "Default address updated."
+			page.SuccessMessage = h.T(r.Context(), "Default address updated.")
 		case "deleted":
-			page.SuccessMessage = "Address removed."
+			page.SuccessMessage = h.T(r.Context(), "Address removed.")
 		}
-		h.renderPage(w, "account_addresses", page)
+		h.renderPage(w, r, "account_addresses", page)
 	}
 }
 
 // AccountAddressCreate handles POST /account/addresses.
 func (h *StorefrontHandler) AccountAddressCreate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.addresses == nil || !h.hasTemplate("account_addresses") {
+		if h.addresses == nil || !h.hasTemplate(r.Context(), "account_addresses") {
 			http.Error(w, "Not Found", http.StatusNotFound)
 			return
 		}
@@ -120,6 +122,10 @@ func (h *StorefrontHandler) AccountAddressCreate() http.HandlerFunc {
 			return
 		}
 		form := storefrontAccountAddressFormFromRequest(r)
+		if message := h.unsoldCountryMessage(r.Context(), form.Country); message != "" {
+			h.renderAddressFormError(w, r, customerID, form, false, apperror.Validation(message))
+			return
+		}
 		addr, err := customer.NewAddress(id.New(), customerID, form.Label, form.Recipient, form.Street, form.City, form.Postcode, form.Country)
 		if err != nil {
 			h.renderAddressFormError(w, r, customerID, form, false, apperror.Validation(err.Error()))
@@ -137,7 +143,7 @@ func (h *StorefrontHandler) AccountAddressCreate() http.HandlerFunc {
 // AccountAddressUpdate handles POST /account/addresses/{addressId}.
 func (h *StorefrontHandler) AccountAddressUpdate() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.addresses == nil || !h.hasTemplate("account_addresses") {
+		if h.addresses == nil || !h.hasTemplate(r.Context(), "account_addresses") {
 			http.Error(w, "Not Found", http.StatusNotFound)
 			return
 		}
@@ -161,6 +167,10 @@ func (h *StorefrontHandler) AccountAddressUpdate() http.HandlerFunc {
 		}
 		form := storefrontAccountAddressFormFromRequest(r)
 		form.ID = addressID
+		if message := h.unsoldCountryMessage(r.Context(), form.Country); message != "" {
+			h.renderAddressFormError(w, r, customerID, form, true, apperror.Validation(message))
+			return
+		}
 		if err := existing.Apply(form.Label, form.Recipient, form.Street, form.City, form.Postcode, form.Country); err != nil {
 			h.renderAddressFormError(w, r, customerID, form, true, apperror.Validation(err.Error()))
 			return
@@ -235,7 +245,7 @@ func (h *StorefrontHandler) AccountAddressDelete() http.HandlerFunc {
 // AccountPreferences renders and saves marketing consent.
 func (h *StorefrontHandler) AccountPreferences() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.consents == nil || !h.hasTemplate("account_preferences") {
+		if h.consents == nil || !h.hasTemplate(r.Context(), "account_preferences") {
 			http.Error(w, "Not Found", http.StatusNotFound)
 			return
 		}
@@ -249,8 +259,8 @@ func (h *StorefrontHandler) AccountPreferences() http.HandlerFunc {
 			return
 		}
 		page := StorefrontAccountPreferencesPageData{
-			Layout:     h.layoutDataBestEffort(r),
-			Theme:      h.themeMeta(),
+			Layout:     h.layoutDataBestEffort(w, r),
+			Theme:      h.themeMeta(r.Context()),
 			AccountNav: storefrontAccountNav("preferences"),
 			CSRFToken:  httpshared.CSRFToken(r),
 		}
@@ -259,9 +269,9 @@ func (h *StorefrontHandler) AccountPreferences() http.HandlerFunc {
 		}
 		if r.Method == http.MethodGet {
 			if r.URL.Query().Get("updated") == "1" {
-				page.SuccessMessage = "Preferences updated."
+				page.SuccessMessage = h.T(r.Context(), "Preferences updated.")
 			}
-			h.renderPage(w, "account_preferences", page)
+			h.renderPage(w, r, "account_preferences", page)
 			return
 		}
 		if err := r.ParseForm(); err != nil {
@@ -281,46 +291,46 @@ func (h *StorefrontHandler) AccountPreferences() http.HandlerFunc {
 		consent.Update(analytics, marketing)
 		if err := h.consents.Upsert(r.Context(), &consent); err != nil {
 			page.Marketing = marketing
-			page.ErrorMessage = storefrontAccountErrorMessage(err)
-			h.renderPageStatus(w, "account_preferences", page, storefrontAccountErrorStatus(err))
+			page.ErrorMessage = h.accountErrorMessage(r, err)
+			h.renderPageStatus(w, r, "account_preferences", page, storefrontAccountErrorStatus(err))
 			return
 		}
 		http.Redirect(w, r, "/account/preferences?updated=1", http.StatusSeeOther)
 	}
 }
 
-func (h *StorefrontHandler) buildAddressesPage(r *http.Request, customerID string, form StorefrontAccountAddressForm, editing bool) (StorefrontAccountAddressesPageData, error) {
+func (h *StorefrontHandler) buildAddressesPage(w http.ResponseWriter, r *http.Request, customerID string, form StorefrontAccountAddressForm, editing bool) (StorefrontAccountAddressesPageData, error) {
 	addresses, err := h.addresses.ListByCustomer(r.Context(), customerID)
 	if err != nil {
 		return StorefrontAccountAddressesPageData{}, err
 	}
 	rows := make([]StorefrontAccountAddressRow, 0, len(addresses))
 	for i := range addresses {
-		rows = append(rows, storefrontAccountAddressRow(&addresses[i]))
+		rows = append(rows, storefrontAccountAddressRow(translation.LanguageFromContext(r.Context()), &addresses[i]))
 	}
 	page := StorefrontAccountAddressesPageData{
-		Layout:       h.layoutDataBestEffort(r),
-		Theme:        h.themeMeta(),
+		Layout:       h.layoutDataBestEffort(w, r),
+		Theme:        h.themeMeta(r.Context()),
 		AccountNav:   storefrontAccountNav("addresses"),
 		CSRFToken:    httpshared.CSRFToken(r),
 		Addresses:    rows,
-		Countries:    storefrontCheckoutCountryOptions(form.Country),
+		Countries:    h.checkoutCountryOptions(r.Context(), form.Country),
 		Form:         form,
 		FormAction:   "/account/addresses",
-		FormTitle:    "Add an address",
-		SubmitLabel:  "Save address",
+		FormTitle:    h.T(r.Context(), "Add an address"),
+		SubmitLabel:  h.T(r.Context(), "Save address"),
 		Editing:      editing,
-		EmptyMessage: "You have not saved any addresses yet.",
+		EmptyMessage: h.T(r.Context(), "You have not saved any addresses yet."),
 	}
 	if editing {
 		page.FormAction = "/account/addresses/" + form.ID
-		page.FormTitle = "Edit address"
-		page.SubmitLabel = "Update address"
+		page.FormTitle = h.T(r.Context(), "Edit address")
+		page.SubmitLabel = h.T(r.Context(), "Update address")
 	}
 	return page, nil
 }
 
-func (h *StorefrontHandler) applyAddressEditForm(page *StorefrontAccountAddressesPageData, addr *customer.Address) {
+func (h *StorefrontHandler) applyAddressEditForm(ctx context.Context, page *StorefrontAccountAddressesPageData, addr *customer.Address) {
 	form := StorefrontAccountAddressForm{
 		ID:        addr.ID,
 		Label:     addr.Label,
@@ -334,19 +344,19 @@ func (h *StorefrontHandler) applyAddressEditForm(page *StorefrontAccountAddresse
 	page.Form = form
 	page.Editing = true
 	page.FormAction = "/account/addresses/" + addr.ID
-	page.FormTitle = "Edit address"
-	page.SubmitLabel = "Update address"
-	page.Countries = storefrontCheckoutCountryOptions(form.Country)
+	page.FormTitle = h.T(ctx, "Edit address")
+	page.SubmitLabel = h.T(ctx, "Update address")
+	page.Countries = h.checkoutCountryOptions(ctx, form.Country)
 }
 
 func (h *StorefrontHandler) renderAddressFormError(w http.ResponseWriter, r *http.Request, customerID string, form StorefrontAccountAddressForm, editing bool, cause error) {
-	page, err := h.buildAddressesPage(r, customerID, form, editing)
+	page, err := h.buildAddressesPage(w, r, customerID, form, editing)
 	if err != nil {
 		http.Error(w, "Internal Server Error", http.StatusInternalServerError)
 		return
 	}
-	page.ErrorMessage = storefrontAccountErrorMessage(cause)
-	h.renderPageStatus(w, "account_addresses", page, storefrontAccountErrorStatus(cause))
+	page.ErrorMessage = h.accountErrorMessage(r, cause)
+	h.renderPageStatus(w, r, "account_addresses", page, storefrontAccountErrorStatus(cause))
 }
 
 func (h *StorefrontHandler) findOwnedAddress(r *http.Request, customerID, addressID string) (*customer.Address, error) {
@@ -363,13 +373,13 @@ func (h *StorefrontHandler) findOwnedAddress(r *http.Request, customerID, addres
 	return addr, nil
 }
 
-func storefrontAccountAddressRow(a *customer.Address) StorefrontAccountAddressRow {
+func storefrontAccountAddressRow(lang string, a *customer.Address) StorefrontAccountAddressRow {
 	lines := []string{a.Street}
 	cityLine := strings.TrimSpace(strings.TrimSpace(a.Postcode+" ") + a.City)
 	if cityLine != "" {
 		lines = append(lines, cityLine)
 	}
-	if country := storefrontCountryLabel(a.Country); country != "" {
+	if country := storefrontCountryLabel(lang, a.Country); country != "" {
 		lines = append(lines, country)
 	}
 	return StorefrontAccountAddressRow{
@@ -392,16 +402,6 @@ func storefrontAccountAddressFormFromRequest(r *http.Request) StorefrontAccountA
 		Country:   strings.TrimSpace(r.FormValue("country")),
 		IsDefault: storefrontFormChecked(r, "is_default"),
 	}
-}
-
-func storefrontCountryLabel(code string) string {
-	code = strings.TrimSpace(code)
-	for _, option := range storefrontCheckoutCountries {
-		if option.Value == code {
-			return option.Label
-		}
-	}
-	return code
 }
 
 func storefrontFormChecked(r *http.Request, field string) bool {

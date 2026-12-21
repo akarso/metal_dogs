@@ -1,8 +1,10 @@
 package admin
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	httpshared "github.com/akarso/shopanda/internal/interfaces/http/shared"
@@ -15,8 +17,9 @@ import (
 
 // MenuAdminHandler serves menu write endpoints.
 type MenuAdminHandler struct {
-	menus   cms.MenuRepository
-	auditor *admin.Auditor
+	menus     cms.MenuRepository
+	auditor   *admin.Auditor
+	afterSave func(ctx context.Context, code string) error
 }
 
 // NewMenuAdminHandler creates a MenuAdminHandler.
@@ -28,6 +31,16 @@ func NewMenuAdminHandler(menus cms.MenuRepository, auditor *admin.Auditor) *Menu
 		panic("MenuAdminHandler: auditor must not be nil")
 	}
 	return &MenuAdminHandler{menus: menus, auditor: auditor}
+}
+
+// WithAfterSave runs after Save commits and before the follow-up read.
+// A non-nil error fails the request so a committed replace is not reported
+// as success while the previous footer is still cached.
+func (h *MenuAdminHandler) WithAfterSave(fn func(ctx context.Context, code string) error) *MenuAdminHandler {
+	if h != nil {
+		h.afterSave = fn
+	}
+	return h
 }
 
 type adminMenuSummaryResponse struct {
@@ -47,6 +60,10 @@ type adminMenuItemResponse struct {
 	LinkTarget string `json:"link_target"`
 	Position   int    `json:"position"`
 	IsActive   bool   `json:"is_active"`
+	// ShowCategoryTree lists categories under the item on the storefront: a
+	// category item's subcategories, or every category for the Categories
+	// link (/categories, PR-2154).
+	ShowCategoryTree bool `json:"show_category_tree"`
 }
 
 type adminMenuDetailResponse struct {
@@ -68,6 +85,9 @@ type updateMenuItemRequest struct {
 	LinkTarget string `json:"link_target"`
 	Position   int    `json:"position"`
 	IsActive   *bool  `json:"is_active"`
+	// ShowCategoryTree is ignored for items other than category links and the
+	// Categories link. With it on, nothing may be nested under the item.
+	ShowCategoryTree bool `json:"show_category_tree"`
 }
 
 func toAdminMenuSummary(m *cms.Menu) adminMenuSummaryResponse {
@@ -95,6 +115,8 @@ func toAdminMenuDetail(data *cms.MenuWithItems) adminMenuDetailResponse {
 			LinkTarget: item.LinkTarget(),
 			Position:   item.Position(),
 			IsActive:   item.IsActive(),
+			// Only category items can carry it.
+			ShowCategoryTree: item.ShowCategoryTree(),
 		})
 	}
 	return resp
@@ -161,6 +183,34 @@ func (h *MenuAdminHandler) Get() http.HandlerFunc {
 	}
 }
 
+// assignMenuItemIDs replaces editor placeholders (new-…) with UUID v4 values
+// and rewrites parent_id to match. Existing UUID v4 ids, including seeded
+// ones, stay. The menu_items.id column is UUID, so a client temp id cannot
+// be inserted as-is.
+func assignMenuItemIDs(items []updateMenuItemRequest) {
+	replaced := make(map[string]string, len(items))
+	for i := range items {
+		raw := strings.TrimSpace(items[i].ID)
+		if id.IsValid(raw) {
+			items[i].ID = raw
+			continue
+		}
+		next := id.New()
+		if raw != "" {
+			replaced[raw] = next
+		}
+		items[i].ID = next
+	}
+	for i := range items {
+		parent := strings.TrimSpace(items[i].ParentID)
+		if next, ok := replaced[parent]; ok {
+			items[i].ParentID = next
+			continue
+		}
+		items[i].ParentID = parent
+	}
+}
+
 // Update handles PUT /api/v1/admin/menus/{id}.
 func (h *MenuAdminHandler) Update() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -198,12 +248,10 @@ func (h *MenuAdminHandler) Update() http.HandlerFunc {
 			menu.SetActive(*req.IsActive)
 		}
 
+		assignMenuItemIDs(req.Items)
 		items := make([]*cms.MenuItem, 0, len(req.Items))
 		for _, raw := range req.Items {
 			itemID := raw.ID
-			if itemID == "" {
-				itemID = id.New()
-			}
 			active := true
 			if raw.IsActive != nil {
 				active = *raw.IsActive
@@ -229,6 +277,7 @@ func (h *MenuAdminHandler) Update() http.HandlerFunc {
 					false, item.CreatedAt(), item.UpdatedAt(),
 				)
 			}
+			item.SetShowCategoryTree(raw.ShowCategoryTree)
 			items = append(items, item)
 		}
 		if err := cms.ValidateMenuItems(items); err != nil {
@@ -242,6 +291,13 @@ func (h *MenuAdminHandler) Update() http.HandlerFunc {
 			h.audit(r, admin.AuditMenuUpdate, menuID, map[string]interface{}{"code": menu.Code()}, err)
 			httpshared.JSONError(w, err)
 			return
+		}
+		if h.afterSave != nil {
+			if err := h.afterSave(context.WithoutCancel(r.Context()), menu.Code()); err != nil {
+				h.audit(r, admin.AuditMenuUpdate, menuID, map[string]interface{}{"code": menu.Code()}, err)
+				httpshared.JSONError(w, err)
+				return
+			}
 		}
 
 		saved, err := h.menus.FindByID(r.Context(), menuID)

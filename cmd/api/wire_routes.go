@@ -14,18 +14,23 @@ import (
 	"github.com/akarso/shopanda/internal/interfaces/http/admin"
 
 	cacheApp "github.com/akarso/shopanda/internal/application/cache"
+	catalogApp "github.com/akarso/shopanda/internal/application/catalog"
 	orderApp "github.com/akarso/shopanda/internal/application/order"
+	appPricing "github.com/akarso/shopanda/internal/application/pricing"
+	storeidentity "github.com/akarso/shopanda/internal/application/storeidentity"
 	themeapp "github.com/akarso/shopanda/internal/application/theme"
+	"github.com/akarso/shopanda/internal/domain/mail"
+	domainOrder "github.com/akarso/shopanda/internal/domain/order"
 	"github.com/akarso/shopanda/internal/domain/rbac"
 	domtheme "github.com/akarso/shopanda/internal/domain/theme"
 	"github.com/akarso/shopanda/internal/infrastructure/localfs"
-	smtpmail "github.com/akarso/shopanda/internal/infrastructure/smtp"
 	"github.com/akarso/shopanda/internal/infrastructure/themefs"
 	"github.com/akarso/shopanda/internal/platform/config"
 	"github.com/akarso/shopanda/internal/platform/logger"
 	"github.com/akarso/shopanda/internal/platform/plugin"
 
 	shophttp "github.com/akarso/shopanda/internal/interfaces/http"
+	httpshared "github.com/akarso/shopanda/internal/interfaces/http/shared"
 )
 
 func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, conn *sql.DB, serveCtx context.Context) (http.Handler, error) {
@@ -44,16 +49,18 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Use(shophttp.RateLimitMiddlewareWithFactory(cfg.RateLimit, log, rt.rateLimitFactory))
 	// Logging wraps BodyLimit so 413 from MaxBytesReader is captured in access logs.
 	router.Use(shophttp.LoggingMiddleware(log))
-	router.Use(shophttp.BodyLimitMiddleware(cfg.HTTP.MaxBodyBytes, cfg.HTTP.MediaMaxBodyBytes))
+	router.Use(shophttp.BodyLimitMiddleware(cfg.HTTP.MaxBodyBytes, cfg.HTTP.MediaUploadBodyBytes()))
 	router.Use(storefront.AuthMiddleware(rt.tokenParser))
 	router.Use(admin.AdminContextMiddleware())
 	router.Use(shophttp.CSRFMiddleware(cfg.RateLimit.TrustedProxies...))
 	router.Use(shophttp.StoreMiddleware(rt.repos.storeRepo, log))
+	router.Use(httpshared.RegionalMiddleware(rt.repos.configRepo, log)) // after StoreMiddleware (PR-2211)
 	router.Use(shophttp.LanguageMiddleware())
 	noCachePrefixes := []string{
 		"/setup",
 		"/fragments",
 		"/storefront",
+		"/cart",
 		"/checkout",
 		"/api/v1/setup",
 		"/api/v1/carts",
@@ -62,6 +69,7 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 		"/api/v1/account",
 		"/api/v1/auth",
 		"/api/v1/shipping",
+		"/api/v1/store",
 		"/api/v1/admin",
 	}
 	noCachePrefixes = append(noCachePrefixes, plugin.NoCachePathPrefixes(rt.pluginApp.PublicRoutes())...)
@@ -86,6 +94,8 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	requireAssignmentsWrite := admin.RequirePermission(rbac.AssignmentsWrite)
 	requireDownloadsRead := admin.RequirePermission(rbac.DownloadsRead)
 	requireDownloadsWrite := admin.RequirePermission(rbac.DownloadsWrite)
+	requireVouchersRead := admin.RequirePermission(rbac.VouchersRead)
+	requireVouchersWrite := admin.RequirePermission(rbac.VouchersWrite)
 	requireCategoriesRead := admin.RequirePermission(rbac.CategoriesRead)
 	requireCategoriesWrite := admin.RequirePermission(rbac.CategoriesWrite)
 	requireCustomersRead := admin.RequirePermission(rbac.CustomersRead)
@@ -110,6 +120,7 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	requireSearchReindex := admin.RequirePermission(rbac.SearchReindex)
 	requireCacheRead := admin.RequirePermission(rbac.CacheRead)
 	requireCacheClear := admin.RequireAnyPermission(rbac.CacheWrite, rbac.CacheClearAll)
+	requireCacheWrite := admin.RequirePermission(rbac.CacheWrite)
 	requireCachePurgeURL := admin.RequirePermission(rbac.CachePurgeURL)
 
 	// Auth routes.
@@ -163,6 +174,8 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("GET /api/v1/admin/products/{id}", requireProductsRead(rt.productAdmin.Get()))
 	router.Handle("POST /api/v1/admin/products", requireProductsWrite(rt.productAdmin.Create()))
 	router.Handle("PUT /api/v1/admin/products/{id}", requireProductsWrite(rt.productAdmin.Update()))
+	router.Handle("GET /api/v1/admin/products/batch-attributes", requireProductsWrite(rt.productBatchAttributesAdmin.Attributes()))
+	router.Handle("POST /api/v1/admin/products/batch-attributes", requireProductsWrite(rt.productBatchAttributesAdmin.Apply()))
 	router.Handle("GET /api/v1/admin/categories", requireCategoriesRead(rt.categoryHandler.Tree()))
 	router.Handle("GET /api/v1/admin/categories/{id}", requireCategoriesRead(rt.categoryHandler.Get()))
 	router.Handle("GET /api/v1/admin/categories/{id}/products", requireCategoriesRead(rt.categoryHandler.Products()))
@@ -179,12 +192,24 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("PUT /api/v1/admin/products/{id}/variants/{variantId}", requireProductsWrite(rt.variantHandler.Update()))
 	router.Handle("GET /api/v1/admin/products/{id}/variants/{variantId}/price", requireProductsRead(rt.productPriceAdmin.Get()))
 	router.Handle("PUT /api/v1/admin/products/{id}/variants/{variantId}/price", requireProductsWrite(rt.productPriceAdmin.Update()))
+	router.Handle("GET /api/v1/admin/stores/{id}/price-currency", requireProductsRead(rt.priceCurrencyAdmin.Mix()))
+	router.Handle("POST /api/v1/admin/stores/{id}/price-currency/relabel", requireProductsWrite(rt.priceCurrencyAdmin.Relabel()))
+	router.Handle("GET /api/v1/admin/prices", requireProductsRead(rt.priceGridAdmin.List()))
+	router.Handle("PUT /api/v1/admin/prices/batch", requireProductsWrite(rt.priceGridAdmin.SaveBatch()))
 	router.Handle("GET /api/v1/admin/products/{id}/bundle-components", requireProductsRead(rt.productCompositionAdmin.ListBundleComponents()))
 	router.Handle("POST /api/v1/admin/products/{id}/bundle-components", requireProductsWrite(rt.productCompositionAdmin.AddBundleComponent()))
 	router.Handle("DELETE /api/v1/admin/products/{id}/bundle-components/{componentId}", requireProductsWrite(rt.productCompositionAdmin.RemoveBundleComponent()))
 	router.Handle("GET /api/v1/admin/products/{id}/grouped-members", requireProductsRead(rt.productCompositionAdmin.ListGroupedMembers()))
 	router.Handle("POST /api/v1/admin/products/{id}/grouped-members", requireProductsWrite(rt.productCompositionAdmin.AddGroupedMember()))
 	router.Handle("DELETE /api/v1/admin/products/{id}/grouped-members/{memberId}", requireProductsWrite(rt.productCompositionAdmin.RemoveGroupedMember()))
+	router.Handle("GET /api/v1/admin/products/{id}/configurable-options", requireProductsRead(rt.productCompositionAdmin.ListConfigurableOptions()))
+	router.Handle("PUT /api/v1/admin/products/{id}/configurable-options", requireProductsWrite(rt.productCompositionAdmin.ReplaceConfigurableOptions()))
+	router.Handle("GET /api/v1/admin/products/{id}/configurable-variant-bindings", requireProductsRead(rt.productCompositionAdmin.ListConfigurableVariantBindings()))
+	router.Handle("PUT /api/v1/admin/products/{id}/configurable-variant-bindings", requireProductsWrite(rt.productCompositionAdmin.ReplaceConfigurableVariantBindings()))
+	router.Handle("GET /api/v1/admin/products/{id}/relations", requireProductsRead(rt.productRelationsAdmin.Get()))
+	router.Handle("PUT /api/v1/admin/products/{id}/relations", requireProductsWrite(rt.productRelationsAdmin.Put()))
+	router.Handle("GET /api/v1/admin/products/{id}/documents", requireProductsRead(rt.productDocumentsAdmin.Get()))
+	router.Handle("PUT /api/v1/admin/products/{id}/documents", requireProductsWrite(rt.productDocumentsAdmin.Put()))
 	router.Handle("GET /api/v1/admin/products/{id}/linked-eligible-parents", requireProductsRead(rt.linkedEligibilityAdmin.ListParents()))
 	router.Handle("POST /api/v1/admin/products/{id}/linked-eligible-parents", requireProductsWrite(rt.linkedEligibilityAdmin.AddParent()))
 	router.Handle("DELETE /api/v1/admin/products/{id}/linked-eligible-parents/{parentId}", requireProductsWrite(rt.linkedEligibilityAdmin.RemoveParent()))
@@ -207,18 +232,39 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("GET /api/v1/admin/download-grants", requireDownloadsRead(rt.downloadGrantAdmin.List()))
 	router.Handle("POST /api/v1/admin/download-grants/{id}/revoke", requireDownloadsWrite(rt.downloadGrantAdmin.Revoke()))
 	router.Handle("POST /api/v1/admin/download-grants/{id}/reissue", requireDownloadsWrite(rt.downloadGrantAdmin.Reissue()))
+	router.Handle("GET /api/v1/admin/vouchers", requireVouchersRead(rt.voucherAdmin.List()))
+	router.Handle("GET /api/v1/admin/vouchers/lookup", requireVouchersRead(rt.voucherAdmin.Lookup()))
+	router.Handle("GET /api/v1/admin/vouchers/{id}", requireVouchersRead(rt.voucherAdmin.Get()))
+	router.Handle("GET /api/v1/admin/vouchers/{id}/redemptions", requireVouchersRead(rt.voucherAdmin.ListRedemptions()))
+	router.Handle("GET /api/v1/admin/vouchers/{id}/pdf", requireVouchersRead(rt.voucherAdmin.DownloadPDF()))
+	router.Handle("POST /api/v1/admin/vouchers/{id}/redeem", requireVouchersWrite(rt.voucherAdmin.Redeem()))
+	router.Handle("POST /api/v1/admin/vouchers/{id}/unredeem", requireVouchersWrite(rt.voucherAdmin.Unredeem()))
+	router.Handle("GET /api/v1/admin/products/{id}/voucher-settings", requireProductsRead(rt.voucherSettingsAdmin.Get()))
+	router.Handle("PUT /api/v1/admin/products/{id}/voucher-settings", requireProductsWrite(rt.voucherSettingsAdmin.Put()))
+	router.Handle("DELETE /api/v1/admin/products/{id}/voucher-settings", requireProductsWrite(rt.voucherSettingsAdmin.Delete()))
 	router.Handle("GET /api/v1/admin/stats/overview", requireOrdersRead(rt.statsAdmin.Overview()))
 	router.Handle("GET /api/v1/admin/customers", requireCustomersRead(rt.customerAdmin.List()))
 	router.Handle("GET /api/v1/admin/customers/{customerId}", requireCustomersRead(rt.customerAdmin.Get()))
 	router.Handle("DELETE /api/v1/admin/customers/{customerId}", requireCustomersWrite(rt.customerAdmin.Delete()))
+	router.Handle("POST /api/v1/admin/customers/batch", requireCustomersWrite(rt.customerAdmin.Batch()))
 	router.Handle("POST /api/v1/admin/customers/{customerId}/revoke-sessions", requireCustomersWrite(rt.customerAdmin.RevokeSessions()))
 	router.Handle("GET /api/v1/admin/customers/{customerId}/store-credit", requireCustomersRead(rt.storeCreditAdmin.Get()))
+	// Back-in-stock sign-ups hold customer addresses (PR-2114).
+	router.Handle("GET /api/v1/admin/back-in-stock", requireCustomersRead(rt.backInStockAdmin.List()))
+	router.Handle("GET /api/v1/admin/back-in-stock/export", requireCustomersRead(rt.backInStockAdmin.Export()))
+	router.Handle("POST /api/v1/admin/back-in-stock/export", requireCustomersRead(rt.backInStockAdmin.Export()))
+	router.Handle("POST /api/v1/admin/back-in-stock/unsubscribe", requireCustomersWrite(rt.backInStockAdmin.Unsubscribe()))
 	router.Handle("POST /api/v1/admin/customers/{customerId}/store-credit/issue", requireStoreCreditWrite(rt.storeCreditAdmin.Issue()))
 	router.Handle("GET /api/v1/admin/jobs", requireJobsRead(rt.jobAdmin.List()))
+	router.Handle("GET /api/v1/admin/jobs/types", requireJobsRead(rt.jobAdmin.Types()))
+	router.Handle("POST /api/v1/admin/jobs/batch", requireJobsWrite(rt.jobAdmin.Batch()))
 	router.Handle("GET /api/v1/admin/jobs/{id}", requireJobsRead(rt.jobAdmin.Get()))
 	router.Handle("POST /api/v1/admin/jobs/{id}/retry", requireJobsWrite(rt.jobAdmin.Retry()))
 	router.Handle("POST /api/v1/admin/jobs/{id}/cancel", requireJobsWrite(rt.jobAdmin.Cancel()))
 	router.Handle("GET /api/v1/admin/cache/stats", requireCacheRead(rt.cacheAdmin.Stats()))
+	router.Handle("GET /api/v1/admin/cache/catalog", requireCacheRead(rt.cacheAdmin.Catalog()))
+	router.Handle("GET /api/v1/admin/cache/keys", requireCacheWrite(rt.cacheAdmin.Keys()))
+	router.Handle("GET /api/v1/admin/cache/count", requireCacheWrite(rt.cacheAdmin.Count()))
 	router.Handle("POST /api/v1/admin/cache/clear", requireCacheClear(rt.cacheAdmin.Clear()))
 	router.Handle("POST /api/v1/admin/cache/purge-url", requireCachePurgeURL(rt.cacheAdmin.PurgeURL()))
 	router.Handle("POST /api/v1/admin/search/reindex", requireSearchReindex(rt.searchAdmin.Trigger()))
@@ -234,6 +280,10 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("GET /api/v1/admin/orders/{orderId}/shipment", requireOrdersRead(rt.orderAdmin.GetShipment()))
 	router.Handle("PUT /api/v1/admin/orders/{orderId}/shipment", requireOrdersWrite(rt.orderAdmin.UpdateShipment()))
 	router.Handle("GET /api/v1/admin/orders/{orderId}/download-grants", requireDownloadsRead(rt.downloadGrantAdmin.ListByOrder()))
+	router.Handle("GET /api/v1/admin/orders/{orderId}/vouchers", requireVouchersRead(rt.voucherAdmin.ListByOrder()))
+	router.Handle("GET /api/v1/admin/orders/{orderId}/vouchers/pdf", requireVouchersRead(rt.voucherAdmin.DownloadOrderPDF()))
+	router.Handle("POST /api/v1/admin/orders/{orderId}/vouchers/reissue", requireVouchersWrite(rt.voucherAdmin.Reissue()))
+	router.Handle("POST /api/v1/admin/orders/{orderId}/vouchers/resend-email", requireVouchersWrite(rt.voucherAdmin.ResendEmail()))
 	router.Handle("GET /api/v1/admin/orders/{orderId}/invoices", requireInvoicesRead(rt.invoiceAdmin.ListByOrder()))
 	router.Handle("GET /api/v1/admin/invoices/{invoiceId}/pdf", requireInvoicesRead(rt.invoiceAdmin.DownloadPDF()))
 	if rt.refundHandler != nil {
@@ -247,22 +297,33 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("POST /api/v1/admin/returns/{returnId}/refund", requireOrdersWrite(rt.returnAdmin.Refund()))
 	router.Handle("GET /api/v1/admin/reviews", requireProductsRead(rt.reviewAdmin.List()))
 	router.Handle("GET /api/v1/admin/reviews/{reviewId}", requireProductsRead(rt.reviewAdmin.Get()))
+	router.Handle("POST /api/v1/admin/reviews/batch", requireProductsWrite(rt.reviewAdmin.Batch()))
 	router.Handle("POST /api/v1/admin/reviews/{reviewId}/approve", requireProductsWrite(rt.reviewAdmin.Approve()))
 	router.Handle("POST /api/v1/admin/reviews/{reviewId}/reject", requireProductsWrite(rt.reviewAdmin.Reject()))
 	router.Handle("GET /api/v1/admin/reports/epr", requireProductsRead(rt.eprReportAdmin.Export()))
 	router.Handle("GET /api/v1/admin/reports/oss", requireOrdersRead(rt.ossReportAdmin.Export()))
 	router.Handle("GET /api/v1/admin/payments", requireOrdersRead(rt.paymentAdmin.List()))
 	router.Handle("GET /api/v1/admin/payments/{paymentId}", requireOrdersRead(rt.paymentAdmin.Get()))
+	router.Handle("POST /api/v1/admin/payments/{paymentId}/mark-paid", requireOrdersWrite(rt.paymentAdmin.MarkPaid()))
+	router.Handle("POST /api/v1/admin/payments/{paymentId}/mark-failed", requireOrdersWrite(rt.paymentAdmin.MarkFailed()))
 	router.Handle("GET /api/v1/admin/media", requireMediaRead(rt.mediaHandler.List()))
 	router.Handle("POST /api/v1/admin/media", requireMediaWrite(rt.mediaHandler.Upload()))
 	router.Handle("POST /api/v1/admin/media/upload", requireMediaWrite(rt.mediaHandler.Upload()))
+	router.Handle("POST /api/v1/admin/media/batch", requireMediaWrite(rt.mediaHandler.Batch()))
 	router.Handle("DELETE /api/v1/admin/media/{assetId}", requireMediaWrite(rt.mediaHandler.Delete()))
-	// Register the HMAC GET route only for concrete *localfs.Storage so a
-	// SignedURL-advertising wrapper cannot leave the path permanently 404.
+	// Register local media routes only for concrete *localfs.Storage so a
+	// wrapper cannot advertise URLs this process does not serve.
 	if local, ok := rt.mediaStorage.(*localfs.Storage); ok {
 		router.Handle("GET /api/v1/media/local-signed/{token}", local.Handler())
+		// Public uploads use Storage.URL() (default /media/...). Private keys
+		// share the same disk root and stay on the signed route above.
+		if prefix := local.PublicPathPrefix(); prefix != "" {
+			router.Handle("GET "+prefix+"/{path...}", local.PublicHandler())
+		}
 	}
 	router.Handle("GET /api/v1/admin/config", requireSettingsRead(rt.configAdmin.Get()))
+	// PR-2214: resolved shop regional settings for pages that convert weights.
+	router.Handle("GET /api/v1/admin/regional", admin.RequireAnyPermission(rbac.ProductsRead, rbac.ShippingRead, rbac.SettingsRead)(rt.regionalAdmin.Get()))
 	router.Handle("PUT /api/v1/admin/config", requireSettingsWrite(rt.configAdmin.Update()))
 	router.Handle("POST /api/v1/admin/config/test-email", requireSettingsWrite(rt.configAdmin.TestEmail()))
 	router.Handle("GET /api/v1/admin/users", requireSettingsRead(rt.adminUserHandler.List()))
@@ -283,6 +344,7 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	}
 	router.Handle("GET /api/v1/admin/audit", requireAuditRead(rt.auditLogAdmin.List()))
 	router.Handle("GET /api/v1/admin/audit/export", requireAuditRead(rt.auditLogAdmin.Export()))
+	router.Handle("GET /api/v1/admin/audit/facets", requireAuditRead(rt.auditLogAdmin.Facets()))
 	router.Handle("GET /api/v1/admin/webhooks/events", requireSettingsRead(rt.webhookEndpointAdmin.Catalog()))
 	router.Handle("GET /api/v1/admin/webhooks", requireSettingsRead(rt.webhookEndpointAdmin.List()))
 	router.Handle("POST /api/v1/admin/webhooks", requireSettingsWrite(rt.webhookEndpointAdmin.Create()))
@@ -296,6 +358,7 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("GET /api/v1/admin/grids/{name}", requireAuth(rt.schemaHandler.GetGrid()))
 	router.Handle("GET /api/v1/admin/pages", requireContentRead(rt.pageAdmin.List()))
 	router.Handle("POST /api/v1/admin/pages", requireContentWrite(rt.pageAdmin.Create()))
+	router.Handle("POST /api/v1/admin/pages/batch", requireContentWrite(rt.pageAdmin.Batch()))
 	router.Handle("PUT /api/v1/admin/pages/{id}", requireContentWrite(rt.pageAdmin.Update()))
 	router.Handle("DELETE /api/v1/admin/pages/{id}", requireContentWrite(rt.pageAdmin.Delete()))
 	router.Handle("GET /api/v1/admin/menus", requireContentRead(rt.menuAdmin.List()))
@@ -303,22 +366,38 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("PUT /api/v1/admin/menus/{id}", requireContentWrite(rt.menuAdmin.Update()))
 	router.Handle("GET /api/v1/admin/content-blocks", requireContentRead(rt.contentBlockAdmin.List()))
 	router.Handle("POST /api/v1/admin/content-blocks", requireContentWrite(rt.contentBlockAdmin.Create()))
+	router.Handle("POST /api/v1/admin/content-blocks/batch", requireContentWrite(rt.contentBlockAdmin.Batch()))
 	router.Handle("GET /api/v1/admin/content-blocks/{id}", requireContentRead(rt.contentBlockAdmin.Get()))
 	router.Handle("PUT /api/v1/admin/content-blocks/{id}", requireContentWrite(rt.contentBlockAdmin.Update()))
 	router.Handle("DELETE /api/v1/admin/content-blocks/{id}", requireContentWrite(rt.contentBlockAdmin.Delete()))
 	router.Handle("GET /api/v1/admin/content-block-targets/{targetType}/{targetKey}", requireContentRead(rt.contentBlockAdmin.GetTarget()))
 	router.Handle("PUT /api/v1/admin/content-block-targets/{targetType}/{targetKey}", requireContentWrite(rt.contentBlockAdmin.UpdateTarget()))
+	router.Handle("GET /api/v1/admin/email-templates", requireContentRead(rt.emailTemplateAdmin.List()))
+	router.Handle("GET /api/v1/admin/email-templates/{name}", requireContentRead(rt.emailTemplateAdmin.Get()))
+	router.Handle("PUT /api/v1/admin/email-templates/{name}", requireContentWrite(rt.emailTemplateAdmin.Put()))
+	router.Handle("DELETE /api/v1/admin/email-templates/{name}", requireContentWrite(rt.emailTemplateAdmin.Delete()))
+	router.Handle("POST /api/v1/admin/email-templates/{name}/preview", requireContentRead(rt.emailTemplateAdmin.Preview()))
+	router.Handle("POST /api/v1/admin/email-templates/{name}/test-send", requireContentWrite(rt.emailTemplateAdmin.TestSend()))
+	// PR-2239: storefront wording (merchant overrides of pack texts).
+	router.Handle("GET /api/v1/admin/wording", requireContentRead(rt.wordingAdmin.Languages()))
+	router.Handle("GET /api/v1/admin/wording/{language}", requireContentRead(rt.wordingAdmin.List()))
+	router.Handle("PUT /api/v1/admin/wording/{language}", requireContentWrite(rt.wordingAdmin.Put()))
+	router.Handle("DELETE /api/v1/admin/wording/{language}", requireContentWrite(rt.wordingAdmin.Delete()))
 	router.Handle("GET /api/v1/admin/coupons", requireProductsRead(rt.couponAdmin.List()))
 	router.Handle("GET /api/v1/admin/coupons/{id}", requireProductsRead(rt.couponAdmin.Get()))
 	router.Handle("POST /api/v1/admin/coupons", requireProductsWrite(rt.couponAdmin.Create()))
+	router.Handle("POST /api/v1/admin/coupons/batch", requireProductsWrite(rt.couponAdmin.Batch()))
 	router.Handle("PUT /api/v1/admin/coupons/{id}", requireProductsWrite(rt.couponAdmin.Update()))
 	router.Handle("DELETE /api/v1/admin/coupons/{id}", requireProductsWrite(rt.couponAdmin.Delete()))
 	router.Handle("GET /api/v1/admin/promotions", requireProductsRead(rt.promotionAdmin.List()))
+	router.Handle("GET /api/v1/admin/promotions/rule-types", requireProductsRead(rt.promotionAdmin.RuleTypes()))
 	router.Handle("GET /api/v1/admin/promotions/{id}", requireProductsRead(rt.promotionAdmin.Get()))
 	router.Handle("POST /api/v1/admin/promotions", requireProductsWrite(rt.promotionAdmin.Create()))
 	router.Handle("PUT /api/v1/admin/promotions/{id}", requireProductsWrite(rt.promotionAdmin.Update()))
 	router.Handle("DELETE /api/v1/admin/promotions/{id}", requireProductsWrite(rt.promotionAdmin.Delete()))
+	router.Handle("POST /api/v1/admin/promotions/batch", requireProductsWrite(rt.promotionAdmin.Batch()))
 	router.Handle("GET /api/v1/admin/attributes", requireCategoriesRead(rt.attributeAdmin.ListAttributes()))
+	router.Handle("GET /api/v1/admin/attribute-languages", requireCategoriesRead(rt.attributeAdmin.OptionLanguages()))
 	router.Handle("GET /api/v1/admin/attributes/{code}", requireCategoriesRead(rt.attributeAdmin.GetAttribute()))
 	router.Handle("POST /api/v1/admin/attributes", requireCategoriesWrite(rt.attributeAdmin.CreateAttribute()))
 	router.Handle("PUT /api/v1/admin/attributes/{code}", requireCategoriesWrite(rt.attributeAdmin.UpdateAttribute()))
@@ -329,6 +408,7 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("PUT /api/v1/admin/attribute-groups/{code}", requireCategoriesWrite(rt.attributeAdmin.UpdateGroup()))
 	router.Handle("DELETE /api/v1/admin/attribute-groups/{code}", requireCategoriesWrite(rt.attributeAdmin.DeleteGroup()))
 	router.Handle("GET /api/v1/admin/extensions/fields", requireExtensionsRead(rt.extensionFieldAdmin.ListFields()))
+	router.Handle("GET /api/v1/admin/extensions/option-languages", requireExtensionsRead(rt.extensionFieldAdmin.OptionLanguages()))
 	router.Handle("GET /api/v1/admin/extensions/fields/{code}", requireExtensionsRead(rt.extensionFieldAdmin.GetField()))
 	router.Handle("POST /api/v1/admin/extensions/fields", requireExtensionsWrite(rt.extensionFieldAdmin.CreateField()))
 	router.Handle("PUT /api/v1/admin/extensions/fields/{code}", requireExtensionsWrite(rt.extensionFieldAdmin.UpdateField()))
@@ -343,9 +423,36 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("GET /api/v1/admin/extensions/ports", requireExtensionsRead(rt.extensionPortAdmin.ListPorts()))
 	router.Handle("GET /api/v1/admin/inventory", requireProductsRead(rt.inventoryAdmin.List()))
 	router.Handle("PUT /api/v1/admin/inventory/{variantId}", requireProductsWrite(rt.inventoryAdmin.Adjust()))
+	router.Handle("PUT /api/v1/admin/inventory/batch", requireProductsWrite(rt.inventoryAdmin.SaveBatch()))
+	// PR-1982: shop and product stock rules (backorders).
+	router.Handle("GET /api/v1/admin/stock-settings", requireSettingsRead(rt.stockSettingsAdmin.GetShop()))
+	router.Handle("PUT /api/v1/admin/stock-settings", requireSettingsWrite(rt.stockSettingsAdmin.UpdateShop()))
+	router.Handle("GET /api/v1/admin/products/{id}/stock-settings", requireProductsRead(rt.stockSettingsAdmin.GetProduct()))
+	router.Handle("PUT /api/v1/admin/products/{id}/stock-settings", requireProductsWrite(rt.stockSettingsAdmin.UpdateProduct()))
 	router.Handle("GET /api/v1/admin/stores", requireSettingsRead(rt.storeAdmin.List()))
 	router.Handle("POST /api/v1/admin/stores", requireSettingsWrite(rt.storeAdmin.Create()))
 	router.Handle("PUT /api/v1/admin/stores/{id}", requireSettingsWrite(rt.storeAdmin.Update()))
+	router.Handle("POST /api/v1/admin/stores/{id}/copy", requireSettingsWrite(rt.storeAdmin.Copy()))
+
+	router.Handle("GET /api/v1/admin/store-identity", requireSettingsRead(rt.storeIdentityAdmin.GetIdentity()))
+	router.Handle("PUT /api/v1/admin/store-identity", requireSettingsWrite(rt.storeIdentityAdmin.PutIdentity()))
+	router.Handle("GET /api/v1/admin/store-addresses", requireSettingsRead(rt.storeIdentityAdmin.ListAddresses()))
+	router.Handle("GET /api/v1/admin/store-addresses/{role}", requireSettingsRead(rt.storeIdentityAdmin.GetAddress()))
+	router.Handle("PUT /api/v1/admin/store-addresses/{role}", requireSettingsWrite(rt.storeIdentityAdmin.PutAddress()))
+	router.Handle("GET /api/v1/admin/tax-identifiers", requireSettingsRead(rt.storeIdentityAdmin.ListTaxIdentifiers()))
+	router.Handle("PUT /api/v1/admin/tax-identifiers", requireSettingsWrite(rt.storeIdentityAdmin.PutTaxIdentifier()))
+	router.Handle("DELETE /api/v1/admin/tax-identifiers", requireSettingsWrite(rt.storeIdentityAdmin.DeleteTaxIdentifier()))
+	router.Handle("GET /api/v1/admin/tax-identifier-types", requireSettingsRead(rt.storeIdentityAdmin.ListTaxIdentifierTypes()))
+
+	router.Handle("GET /api/v1/admin/themes", requireSettingsRead(rt.themesAdmin.List()))
+	router.Handle("GET /api/v1/admin/themes/{code}/screenshot", requireSettingsRead(rt.themesAdmin.Screenshot()))
+	router.Handle("PUT /api/v1/admin/themes/active", requireSettingsWrite(rt.themesAdmin.Activate()))
+
+	router.Handle("GET /api/v1/admin/site-identity", requireSettingsRead(rt.siteIdentityAdmin.Get()))
+	router.Handle("PUT /api/v1/admin/site-identity", requireSettingsWrite(rt.siteIdentityAdmin.Put()))
+	router.Handle("GET /api/v1/admin/tax-rates", requireSettingsRead(rt.taxRateAdmin.List()))
+	router.Handle("PUT /api/v1/admin/tax-rates", requireSettingsWrite(rt.taxRateAdmin.Save()))
+	router.Handle("DELETE /api/v1/admin/tax-rates/{id}", requireSettingsWrite(rt.taxRateAdmin.Delete()))
 
 	// Plugin admin routes (permission-guarded; registered during plugin Init).
 	// Use TryHandle so a conflicting or malformed pattern fails startup instead of panicking.
@@ -354,6 +461,12 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 			return nil, fmt.Errorf("register plugin admin route: %w", err)
 		}
 	}
+
+	// Checkout method settings: shipping.* for shipping, settings.* for payment.
+	methodKindRead := admin.RequireKindPermission(checkoutMethodKindFromQuery, rbac.ShippingRead, rbac.SettingsRead)
+	methodKindWrite := admin.RequireKindPermission(checkoutMethodKindFromPath, rbac.ShippingWrite, rbac.SettingsWrite)
+	router.Handle("GET /api/v1/admin/checkout-methods", methodKindRead(rt.checkoutMethodAdmin.List()))
+	router.Handle("PUT /api/v1/admin/checkout-methods/{kind}/{code}", methodKindWrite(rt.checkoutMethodAdmin.Update()))
 
 	// Shipping zone admin routes.
 	router.Handle("GET /api/v1/admin/shipping/zones", requireShippingRead(rt.shippingZoneAdmin.ListZones()))
@@ -406,7 +519,9 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	router.Handle("DELETE /api/v1/account/addresses/{addressId}", requireAuth(addressHandler.Delete()))
 
 	// Shipping rates (behind RequireAuth — used during checkout).
+	router.Handle("GET /api/v1/store/identity", rt.storeIdentityHandler.Get())
 	router.Handle("GET /api/v1/shipping/rates", requireAuth(rt.shippingRates.List()))
+	router.Handle("GET /api/v1/checkout/payment-methods", requireAuth(storefront.PaymentMethods(rt.methodAvailability, rt.cartService, rt.checkoutService)))
 
 	// Payment webhook (public — called by external payment providers).
 	// Stripe-specific route first (exact match takes priority over {provider}).
@@ -432,20 +547,42 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 			// Fragment paths / htmx markup live in the storefront adapter, not domain.
 			domtheme.WithFragment(storefront.FragmentTemplateFunc(config.DevModeEnabled())),
 		}
-		themeEngine, thErr := themeapp.Load(cfg.Frontend.ThemePath, themeOpts...)
+		if rt.messageCatalog != nil {
+			// t / tn in every store's theme read the shop wording (PR-2232).
+			themeOpts = append(themeOpts, domtheme.WithMessages(rt.messageCatalog))
+		}
+		themeLoadPath := strings.TrimSpace(rt.resolvedThemePath)
+		if themeLoadPath == "" {
+			themeLoadPath = cfg.Frontend.ThemePath
+		}
+		themeEngine, thErr := themeapp.Load(themeLoadPath, themeOpts...)
 		if thErr != nil {
 			return nil, fmt.Errorf("theme load: %w", thErr)
 		}
 		sfHandler = storefront.NewStorefrontHandler(themeEngine, rt.repos.productRepo, rt.repos.categoryRepo, rt.pdp, rt.plp, rt.searchEngine).
 			WithVisibilityFacts(rt.visibilityFacts, rt.visibilityOpts).
+			WithWordingOverrides(rt.wording).
 			WithBus(rt.bus).
 			WithLegalConfig(rt.repos.configRepo).
+			WithShelfTax(appPricing.NewShelfTaxResolver(rt.repos.taxRateRepo, rt.repos.configRepo)).
+			WithStoreIdentity(rt.storeIdentitySvc).
+			WithSiteIdentity(rt.siteIdentitySvc).
 			WithMenus(rt.repos.menuRepo, rt.menuResolver).
 			WithContentBlocks(rt.repos.contentBlockRepo, rt.blockResolver, rt.repos.pageRepo).
 			WithCart(rt.repos.variantRepo, rt.cartService).
+			WithStockRules(rt.repos.stockRepo, rt.stockRules).
+			WithZeroStockDisplay(rt.stockRules).
+			WithInStockFilter(rt.stockRules).
+			WithBackInStock(rt.backInStock).
+			WithBundleComponents(rt.repos.bundleComponentRepo).
+			WithConfigurable(rt.repos.configurableOptionRepo, rt.configurableBindingService).
+			WithConfigurablePrices(rt.repos.priceRepo).
+			WithConfigurablePriceHistory(rt.repos.priceHistoryRepo).
 			WithExtensions(extensionApp.AsValueAPI(rt.extensionValueService)).
 			WithOrderLineHooks(rt.hookRegistry).
-			WithCheckout(rt.shippingReg.Providers(), rt.payRegistry, rt.checkoutService).
+			WithCheckout(rt.methodAvailability, rt.payRegistry, rt.checkoutService).
+			WithPaymentAvailability(rt.methodAvailability).
+			WithShippingZones(rt.repos.zoneRepo).
 			WithPublicBaseURL(cfg.Server.PublicBaseURL).
 			WithCheckoutFlashSecret(rt.jwtSecretStr).
 			WithAccount(rt.authService, rt.repos.orderRepo, rt.accountService).
@@ -455,10 +592,12 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 			WithAssets(rt.assetRegistry).
 			WithLayeredNavAttributes(rt.attributeStore).
 			WithAdvancedSearchAttributes(rt.attributeStore).
+			WithProductAttributes(rt.attributeStore).
+			WithImageRenditions(rt.mediaService).
+			WithSimilarProducts(catalogApp.NewSimilarProducts(rt.repos.productRepo, rt.repos.configRepo).WithVisibility(rt.visibilityFacts, rt.visibilityOpts)).
+			WithProductRelations(rt.productRelations).
+			WithProductDocuments(rt.productDocuments).
 			WithCSPEnabled(cfg.Frontend.CSPEnabled)
-		if cfg.Payment.Stripe.Enabled {
-			sfHandler = sfHandler.WithStripePublishableKey(cfg.Payment.Stripe.PublishableKey)
-		}
 		sfHandler = attachStorefrontClaimAPI(sfHandler, rt, cfg)
 		if cfg.Cache.FullPage.Enabled && rt.appCache != nil {
 			ttl, err := time.ParseDuration(cfg.Cache.FullPage.TTL)
@@ -496,18 +635,50 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 			})
 		}
 		router.Handle("GET /static/{path...}", themefs.StaticHandler(sfHandler.ThemeStaticRoots, config.DevModeEnabled()))
-		if config.DevModeEnabled() {
-			watchCtx := serveCtx
-			if watchCtx == nil {
-				watchCtx = context.Background()
+
+		clearThemeCaches := func() error {
+			sfHandler.ClearCategoryNavCache()
+			if rt.appCache == nil {
+				return nil
 			}
-			go themeapp.WatchLoop(watchCtx, cfg.Frontend.ThemePath, time.Second, themeOpts, func(e *domtheme.Engine) {
-				sfHandler.ReplaceEngine(e)
-				sfHandler.ClearCategoryNavCache()
-				if rt.appCache != nil {
-					_ = rt.appCache.DeleteByPrefix(context.Background(), "fpc:")
-				}
-			}, log)
+			return rt.appCache.DeleteByPrefix(context.Background(), "fpc:")
+		}
+
+		// One engine per store with its own active theme (PR-2220); the
+		// rest use the default store's engine loaded above.
+		themes := &storefrontThemes{
+			handler:        sfHandler,
+			opts:           themeOpts,
+			strictMarkers:  cfg.Frontend.StrictSlotMarkers,
+			devMode:        config.DevModeEnabled(),
+			parentCtx:      serveCtx,
+			slots:          rt.slotRegistry,
+			clearCaches:    clearThemeCaches,
+			log:            log,
+			defaultStoreID: rt.defaultStoreID,
+			paths:          map[string]string{},
+			codes:          map[string]string{},
+			cancel:         map[string]context.CancelFunc{},
+			gen:            map[string]uint64{},
+		}
+		bootThemeCode := ""
+		if rt.themeCatalog != nil {
+			if active, err := rt.themeCatalog.Resolve(context.Background(), rt.defaultStoreID); err == nil {
+				bootThemeCode = active.Code
+			}
+		}
+		themes.bootDefault(themeLoadPath, bootThemeCode)
+		if rt.themeCatalog != nil && rt.defaultStoreID != "" {
+			stores, err := rt.repos.storeRepo.FindAll(context.Background())
+			if err != nil {
+				return nil, fmt.Errorf("theme resolve: stores: %w", err)
+			}
+			if err := themes.bootStores(context.Background(), stores, rt.themeCatalog); err != nil {
+				return nil, err
+			}
+		}
+		if rt.themesAdmin != nil {
+			rt.themesAdmin.OnActivated = themes.activated
 		}
 		router.HandleFunc("GET /cart", sfHandler.Cart())
 		router.HandleFunc("GET /account/login", sfHandler.Login())
@@ -519,6 +690,7 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 		router.HandleFunc("GET /account/orders", sfHandler.AccountOrders())
 		router.HandleFunc("GET /account/orders/claim", sfHandler.AccountOrdersClaim())
 		router.HandleFunc("POST /account/orders/claim", sfHandler.AccountOrdersClaim())
+		router.HandleFunc("POST /account/orders/attach-guest", sfHandler.AccountOrdersAttachGuest())
 		router.HandleFunc("GET /account/orders/{orderId}", sfHandler.AccountOrderDetail())
 		router.HandleFunc("POST /account/orders/{orderId}/returns", sfHandler.AccountOrderReturnRequest())
 		router.HandleFunc("GET /account/returns", sfHandler.AccountReturns())
@@ -564,6 +736,12 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 		router.HandleFunc("PUT /storefront/cart/items/{variantId}", sfHandler.UpdateStorefrontCartJSON())
 		router.HandleFunc("DELETE /storefront/cart/items/{variantId}", sfHandler.RemoveStorefrontCartJSON())
 		router.HandleFunc("POST /cart/add", sfHandler.AddToCart())
+		// PR-1984: back-in-stock alerts (plain forms, no JS).
+		router.HandleFunc("POST /back-in-stock", sfHandler.BackInStockSubscribe())
+		router.HandleFunc("GET /back-in-stock/confirm", sfHandler.BackInStockConfirm())
+		router.HandleFunc("POST /back-in-stock/confirm", sfHandler.BackInStockConfirm())
+		router.HandleFunc("GET /back-in-stock/unsubscribe", sfHandler.BackInStockUnsubscribe())
+		router.HandleFunc("POST /back-in-stock/unsubscribe", sfHandler.BackInStockUnsubscribe())
 		router.HandleFunc("POST /cart/update", sfHandler.UpdateCart())
 		router.HandleFunc("POST /cart/remove", sfHandler.RemoveCartItem())
 		router.HandleFunc("POST /fragments/cart/add", sfHandler.AddToCart())
@@ -575,7 +753,8 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	}
 
 	if sfHandler == nil {
-		sfHandler = attachStorefrontClaimAPI(storefront.NewStorefrontHandler(nil, rt.repos.productRepo, rt.repos.categoryRepo, rt.pdp, rt.plp, rt.searchEngine), rt, cfg)
+		sfHandler = attachStorefrontClaimAPI(storefront.NewStorefrontHandler(nil, rt.repos.productRepo, rt.repos.categoryRepo, rt.pdp, rt.plp, rt.searchEngine).
+			WithBundleComponents(rt.repos.bundleComponentRepo), rt, cfg)
 	}
 	// Guest order claim routes (public, no auth required). Available with or without SSR.
 	router.HandleFunc("POST /api/v1/orders/claim-search", sfHandler.ClaimOrderSearch())
@@ -588,7 +767,13 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 	// resolved entity type + ID as JSON — callers (frontend, API composers)
 	// decide how to render or redirect from there, per the original design
 	// in PR-089 (storefront rewrite resolver). On no match, 404.
-	router.Handle("GET /{path...}", shophttp.ResolverMiddleware(rt.repos.rewriteRepo, log)(storefront.NewRewriteHandler().Resolve()))
+	// frontend.enabled=false: GET / names the switch (PR-1966). Headless mode
+	// (enabled, mode=headless) is a deliberate choice and keeps the plain 404.
+	rewriteHandler := storefront.NewRewriteHandler()
+	if !cfg.Frontend.Enabled {
+		rewriteHandler = rewriteHandler.WithStorefrontOffHint()
+	}
+	router.Handle("GET /{path...}", shophttp.ResolverMiddleware(rt.repos.rewriteRepo, log)(rewriteHandler.Resolve()))
 
 	// Probes skip the store/auth stack (hung DB must not block liveness).
 	// Cheap middleware is applied to probe handlers only — not re-wrapped around the app.
@@ -617,25 +802,95 @@ func buildServeHandler(cfg *config.Config, log logger.Logger, rt *serveRuntime, 
 }
 
 func attachStorefrontClaimAPI(sf *storefront.StorefrontHandler, rt *serveRuntime, cfg *config.Config) *storefront.StorefrontHandler {
-	claimService := orderApp.NewClaimService(rt.repos.orderRepo)
-	claimEmailer := storefrontOrderClaimEmailer{
-		mailer: smtpmail.New(smtpmail.Config{
-			Host:     cfg.Mail.SMTP.Host,
-			Port:     cfg.Mail.SMTP.Port,
-			User:     cfg.Mail.SMTP.User,
-			Password: cfg.Mail.SMTP.Password,
-			From:     cfg.Mail.SMTP.From,
-		}),
-		claimURL: storefrontClaimPageURL(cfg),
-	}
-	linkService := orderApp.NewLinkOrderService(rt.repos.orderRepo, rt.authService, rt.jwtIssuer)
+	orders, auther := claimAttachDeps(rt)
+	claimService := orderApp.NewClaimService(orders)
+	linkService := orderApp.NewLinkOrderService(orders, auther, rt.jwtIssuer).
+		WithVouchers(rt.voucherService).
+		WithTxStarter(rt.db)
 	sf = sf.
 		WithOrderClaim(claimService).
-		WithOrderClaimEmailer(claimEmailer).
 		WithOrderLinker(storefront.NewStorefrontOrderLinkerAdapter(linkService)).
 		WithAccountSecurity(rt.jwtSecretStr, 10*time.Minute)
-	if strings.TrimSpace(cfg.Server.PublicBaseURL) != "" {
-		sf = sf.WithAccountSecurityEmailLinks(cfg.Server.PublicBaseURL, 45*time.Minute)
+	if rt.repos != nil && rt.repos.customerRepo != nil {
+		// Existing-account claim of guest orders (PR-1996).
+		linkService.WithCustomers(rt.repos.customerRepo)
+		sf = sf.WithGuestOrderAttacher(storefront.NewStorefrontGuestOrderAttacher(linkService))
 	}
-	return sf
+	if strings.TrimSpace(cfg.Server.PublicBaseURL) != "" {
+		// Same TTL orderClaimToken writes into ExpiresAt and claim mail advertises.
+		sf = sf.WithAccountSecurityEmailLinks(cfg.Server.PublicBaseURL, storefront.OrderClaimEmailTokenTTL)
+	}
+	return sf.WithOrderClaimEmailer(newStorefrontOrderClaimEmailer(sf, rt, cfg))
 }
+
+// claimAttachDeps resolves order/auth deps for claim wiring. Test overrides
+// (claimAPIOrders / claimAPIAuther) win when set; otherwise production repos.
+func claimAttachDeps(rt *serveRuntime) (domainOrder.OrderRepository, orderApp.OrderAuther) {
+	var orders domainOrder.OrderRepository
+	if rt.repos != nil {
+		orders = rt.repos.orderRepo
+	}
+	if rt.claimAPIOrders != nil {
+		orders = rt.claimAPIOrders
+	}
+	var auther orderApp.OrderAuther = rt.authService
+	if rt.claimAPIAuther != nil {
+		auther = rt.claimAPIAuther
+	}
+	return orders, auther
+}
+
+// newStorefrontOrderClaimEmailer builds the claim mailer using the verifier TTL
+// already configured on sf (attachStorefrontClaimAPI must call this after
+// WithAccountSecurity / WithAccountSecurityEmailLinks).
+func newStorefrontOrderClaimEmailer(sf *storefront.StorefrontHandler, rt *serveRuntime, cfg *config.Config) storefrontOrderClaimEmailer {
+	var brand storeidentity.EmailBrandSource
+	var mailer mail.Mailer
+	var templates *mail.Templates
+	var layout mail.Layout
+	if rt != nil {
+		mailer = rt.mailer
+		templates = rt.mailTemplates
+		layout = rt.emailLayout
+		// Typed-nil *StoreRepo in an interface is non-nil; only wire brand
+		// when the concrete repo pointer is present.
+		if rt.repos != nil && rt.repos.storeRepo != nil {
+			brand = storeidentity.EmailBrandSource{
+				Identity: rt.storeIdentitySvc,
+				Stores:   rt.repos.storeRepo,
+				Config:   rt.repos.configRepo,
+				Site:     rt.siteIdentitySvc,
+			}
+		}
+	}
+	tokenTTL := storefront.DefaultSecurityEmailTokenTTL
+	if sf != nil {
+		tokenTTL = sf.SecurityEmailTokenTTL()
+	}
+	publicBase := ""
+	if cfg != nil {
+		publicBase = strings.TrimRight(strings.TrimSpace(cfg.Server.PublicBaseURL), "/")
+	}
+	var overrides mail.OverrideSource
+	var resolveFn func(context.Context) (storeID, locale string, err error)
+	if rt != nil && rt.repos != nil && rt.repos.emailTemplateRepo != nil {
+		overrides = mail.RepoOverrideSource{Repo: rt.repos.emailTemplateRepo}
+	}
+	if rt != nil && rt.repos != nil && rt.repos.storeRepo != nil {
+		resolveFn = defaultStoreIDAndLocale(rt.repos.storeRepo)
+	}
+	return storefrontOrderClaimEmailer{
+		mailer:    mailer,
+		claimURL:  storefrontClaimPageURL(cfg),
+		storeURL:  publicBase,
+		templates: templates,
+		layout:    layout,
+		overrides: overrides,
+		resolve:   resolveFn,
+		brand:     brand,
+		tokenTTL:  tokenTTL,
+	}
+}
+
+func checkoutMethodKindFromQuery(r *http.Request) string { return r.URL.Query().Get("kind") }
+func checkoutMethodKindFromPath(r *http.Request) string  { return r.PathValue("kind") }

@@ -5,8 +5,6 @@ import (
 
 	extensionapp "github.com/akarso/shopanda/internal/application/extension"
 	"github.com/akarso/shopanda/internal/domain/order"
-	"github.com/akarso/shopanda/internal/domain/store"
-	"github.com/akarso/shopanda/internal/domain/translation"
 )
 
 func orderItemExtensionsMap(ctx context.Context, values extensionapp.ValueAPI, orderID string, variantIDs []string, onFieldErr extensionapp.SoftFieldError) (map[string][]cartItemExtensionResponse, error) {
@@ -17,18 +15,11 @@ func orderItemExtensionsMap(ctx context.Context, values extensionapp.ValueAPI, o
 	if len(byVariant) == 0 {
 		return nil, nil
 	}
+	registry := values.Registry()
+	lang := extensionValueLanguage(ctx)
 	out := make(map[string][]cartItemExtensionResponse, len(byVariant))
 	for variantID, apiValues := range byVariant {
-		items := make([]cartItemExtensionResponse, 0, len(apiValues))
-		for _, item := range apiValues {
-			items = append(items, cartItemExtensionResponse{
-				FieldCode: item.FieldCode,
-				Label:     item.Label,
-				Type:      item.Type,
-				Value:     item.Value,
-			})
-		}
-		out[variantID] = items
+		out[variantID] = extensionResponses(registry, apiValues, lang)
 	}
 	return out, nil
 }
@@ -43,6 +34,7 @@ func orderItemExtensionsFromMap(byVariant map[string][]cartItemExtensionResponse
 // storefrontOrderLineItems builds account/confirm line rows with VariantID and
 // public order_item extensions (same ExtensionDisplayRows + enrich order as email).
 func (h *StorefrontHandler) storefrontOrderLineItems(ctx context.Context, o *order.Order) ([]StorefrontAccountOrderItem, error) {
+	money := storefrontLocale(ctx)
 	if o == nil {
 		return nil, nil
 	}
@@ -51,7 +43,7 @@ func (h *StorefrontHandler) storefrontOrderLineItems(ctx context.Context, o *ord
 	variantIDs := make([]string, len(orderItems))
 	for i, item := range orderItems {
 		variantIDs[i] = item.VariantID
-		lineTotal, err := item.LineTotal()
+		lineTotal, err := item.DisplayLineTotal()
 		if err != nil {
 			return nil, err
 		}
@@ -60,9 +52,12 @@ func (h *StorefrontHandler) storefrontOrderLineItems(ctx context.Context, o *ord
 			SKU:           item.SKU,
 			VariantID:     item.VariantID,
 			Quantity:      item.Quantity,
-			UnitPriceText: formatStorefrontMoney(item.UnitPrice.Amount(), item.UnitPrice.Currency()),
-			LineTotalText: formatStorefrontMoney(lineTotal.Amount(), lineTotal.Currency()),
+			UnitPriceText: formatStorefrontMoney(money, item.UnitPrice.Amount(), item.UnitPrice.Currency()),
+			LineTotalText: formatStorefrontMoney(money, lineTotal.Amount(), lineTotal.Currency()),
 		})
+		if d := item.Discount(); d.IsPositive() {
+			items[len(items)-1].DiscountText = "-" + formatStorefrontMoney(money, d.Amount(), d.Currency())
+		}
 	}
 	if h == nil || len(variantIDs) == 0 {
 		return items, nil
@@ -92,19 +87,11 @@ func (h *StorefrontHandler) storefrontOrderLineItems(ctx context.Context, o *ord
 			reg = h.extensions.Registry()
 		}
 	}
-	storeLang := ""
-	if st := store.FromContext(ctx); st != nil {
-		storeLang = st.Language
-	}
-	preferred := ""
-	if raw, ok := translation.LanguageOK(ctx); ok {
-		preferred = raw
-	}
-	lang := translation.DisplayLanguage(preferred, storeLang)
+	lang := extensionValueLanguage(ctx)
 	for i := range items {
 		apiItems := byVariant[items[i].VariantID]
 		extMap := extensionapp.ExtensionMapFromAPIItems(apiItems)
-		rows := extensionapp.ExtensionDisplayRows(reg, apiItems)
+		rows := extensionapp.ExtensionDisplayRows(reg, apiItems, lang)
 		hookExt := extensionapp.CloneExtensionMap(extMap)
 		rows = extensionapp.EnrichOrderLineDisplayRows(ctx, h.orderLineHooks, o.ID, items[i].VariantID, lang, hookExt, rows,
 			func(registrant string, hookErr error) {

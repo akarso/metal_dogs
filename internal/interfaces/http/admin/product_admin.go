@@ -8,11 +8,13 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	httpshared "github.com/akarso/shopanda/internal/interfaces/http/shared"
 
 	"github.com/akarso/shopanda/internal/application/admin"
 	"github.com/akarso/shopanda/internal/domain/catalog"
+	"github.com/akarso/shopanda/internal/domain/download"
 	"github.com/akarso/shopanda/internal/domain/identity"
 	"github.com/akarso/shopanda/internal/domain/inventory"
 	"github.com/akarso/shopanda/internal/domain/pricing"
@@ -72,6 +74,24 @@ type downloadableFileTypeGuard interface {
 	CountByProductID(ctx context.Context, productID string) (int, error)
 }
 
+type configurableOptionTypeGuard interface {
+	CountByProductID(ctx context.Context, productID string) (int, error)
+}
+
+type configurableBindingTypeGuard interface {
+	CountByProductID(ctx context.Context, productID string) (int, error)
+}
+
+// txConfigurableOptionRepo binds option counts to the product update transaction.
+type txConfigurableOptionRepo interface {
+	WithTx(tx *sql.Tx) catalog.ConfigurableOptionRepository
+}
+
+// txConfigurableBindingRepo binds binding counts to the product update transaction.
+type txConfigurableBindingRepo interface {
+	WithTx(tx *sql.Tx) catalog.ConfigurableVariantBindingRepository
+}
+
 // txDownloadableFileRepo is a downloadable file repository that can bind to a transaction.
 type txDownloadableFileRepo interface {
 	WithTx(tx *sql.Tx) catalog.DownloadableFileRepository
@@ -79,17 +99,22 @@ type txDownloadableFileRepo interface {
 
 // ProductAdminHandler serves product write endpoints.
 type ProductAdminHandler struct {
-	repo              catalog.ProductRepository
-	bundleComponents  bundleComponentTypeGuard
-	groupedMembers    groupedMemberTypeGuard
-	downloadableFiles downloadableFileTypeGuard
-	variants          catalog.VariantRepository
-	prices            pricing.PriceRepository
-	stock             inventory.StockRepository
-	txStarter         txStarter
-	bus               *event.Bus
-	auditor           *admin.Auditor
-	log               logger.Logger
+	repo                 catalog.ProductRepository
+	bundleComponents     bundleComponentTypeGuard
+	groupedMembers       groupedMemberTypeGuard
+	downloadableFiles    downloadableFileTypeGuard
+	configurableOptions  configurableOptionTypeGuard
+	configurableBindings configurableBindingTypeGuard
+	grantSettings        download.SettingsRepository
+	variants             catalog.VariantRepository
+	prices               pricing.PriceRepository
+	stock                inventory.StockRepository
+	skus                 catalog.VariantSKUReader
+	counter              catalog.ProductCounter
+	txStarter            txStarter
+	bus                  *event.Bus
+	auditor              *admin.Auditor
+	log                  logger.Logger
 
 	// facts + opts + enforced back the "visibility" payload on Get. Nil facts
 	// (the default — WithVisibilityFacts not called) omits the
@@ -100,6 +125,16 @@ type ProductAdminHandler struct {
 	facts    catalog.VisibilityFactsAdminSource
 	opts     catalog.VisibilityOptions
 	enforced bool
+
+	// attributeGroups checks a requested attribute_group (PR-2157). Nil:
+	// a request that changes the group is refused.
+	attributeGroups productAttributeGroupLister
+}
+
+// productAttributeGroupLister lists the attribute groups (admin
+// AttributeStore).
+type productAttributeGroupLister interface {
+	ListGroups(ctx context.Context) ([]catalog.AttributeGroup, error)
 }
 
 type productCategoryAssignmentReader interface {
@@ -191,6 +226,46 @@ func (h *ProductAdminHandler) WithDownloadableFiles(files downloadableFileTypeGu
 	return h
 }
 
+// txGrantSettings binds grant-override deletes to the product update transaction.
+type txGrantSettings interface {
+	WithTx(tx *sql.Tx) download.SettingsRepository
+}
+
+// WithConfigurableOptions wires option counts for product type-change guards (PR-1088).
+// A nil repo fails closed on any type change. A wired repo blocks any target
+// other than configurable while option rows exist, including rows whose product
+// type is already something else. Codes are the stable identity; row ids are not.
+func (h *ProductAdminHandler) WithConfigurableOptions(options configurableOptionTypeGuard) *ProductAdminHandler {
+	h.configurableOptions = options
+	return h
+}
+
+// WithConfigurableVariantBindings wires binding counts for product type-change
+// guards (Phase 12 PR-1094). A nil repo fails closed on any type change. A
+// wired repo blocks any target other than configurable while binding rows exist.
+func (h *ProductAdminHandler) WithConfigurableVariantBindings(bindings configurableBindingTypeGuard) *ProductAdminHandler {
+	h.configurableBindings = bindings
+	return h
+}
+
+// WithGrantSettings wires per-product download grant overrides. Leaving
+// downloadable deletes that row in the same transaction as the type write.
+// A nil repo fails closed only on that type change.
+func (h *ProductAdminHandler) WithGrantSettings(settings download.SettingsRepository) *ProductAdminHandler {
+	if h == nil {
+		return nil
+	}
+	h.grantSettings = settings
+	return h
+}
+
+// WithAttributeGroups wires the attribute groups a product's
+// attribute_group is checked against (PR-2157).
+func (h *ProductAdminHandler) WithAttributeGroups(groups productAttributeGroupLister) *ProductAdminHandler {
+	h.attributeGroups = groups
+	return h
+}
+
 // WithTxStarter wires the transaction beginner used for every product update
 // that persists. *sql.DB satisfies this. The update locks the row and re-reads
 // type, pricing_mode, and stock_mode before writing, so a nil starter fails closed.
@@ -214,6 +289,67 @@ func (h *ProductAdminHandler) WithVariantPrices(variants catalog.VariantReposito
 func (h *ProductAdminHandler) WithVariantStock(stock inventory.StockRepository) *ProductAdminHandler {
 	h.stock = stock
 	return h
+}
+
+// WithVariantSKUs wires the batch SKU read behind the list's SKU column
+// (PR-1958). Nil omits skus and variant_count from list items. cmd/api
+// always sets it.
+func (h *ProductAdminHandler) WithVariantSKUs(skus catalog.VariantSKUReader) *ProductAdminHandler {
+	h.skus = skus
+	return h
+}
+
+// WithProductCounter wires include_total=1 on the list (PR-1918). Nil
+// refuses include_total with 422. cmd/api always sets it.
+func (h *ProductAdminHandler) WithProductCounter(counter catalog.ProductCounter) *ProductAdminHandler {
+	h.counter = counter
+	return h
+}
+
+// listSKUsPerProduct is how many SKUs a list item carries; the cell shows the
+// first and "+N more" from variant_count.
+const listSKUsPerProduct = 5
+
+// adminProductListItem is a list row: the product plus its first SKUs and
+// variant count. The embedded product keeps its field names on the wire.
+type adminProductListItem struct {
+	catalog.Product
+	SKUs         *[]string `json:"skus,omitempty"`
+	VariantCount *int      `json:"variant_count,omitempty"`
+}
+
+// listItems adds SKUs to one page of products with one batch read. A failed
+// read is logged and the page is served without SKUs.
+func (h *ProductAdminHandler) listItems(ctx context.Context, products []catalog.Product) []adminProductListItem {
+	items := make([]adminProductListItem, len(products))
+	for i := range products {
+		items[i].Product = products[i]
+	}
+	if h.skus == nil || len(products) == 0 {
+		return items
+	}
+	ids := make([]string, len(products))
+	for i := range products {
+		ids[i] = products[i].ID
+	}
+	byProduct, err := h.skus.ListSKUsByProductIDs(ctx, ids, listSKUsPerProduct)
+	if err != nil {
+		if h.log != nil {
+			h.log.Warn("admin.products.list_skus_failed", map[string]interface{}{"error": err.Error()})
+		}
+		return items
+	}
+	for i := range items {
+		entry := byProduct[items[i].ID]
+		skus := entry.SKUs
+		if skus == nil {
+			skus = []string{}
+		}
+		count := entry.Count
+		items[i].SKUs = &skus
+		items[i].VariantCount = &count
+	}
+	return items
 }
 
 const ownPriceVariantPage = 100
@@ -323,7 +459,7 @@ func bindVariantStock(tx *sql.Tx, variants catalog.VariantRepository, stock inve
 	return variants, stock, nil
 }
 
-func (h *ProductAdminHandler) validateProductTypeChange(ctx context.Context, components bundleComponentTypeGuard, members groupedMemberTypeGuard, files downloadableFileTypeGuard, productID string, oldType, newType catalog.Type) error {
+func (h *ProductAdminHandler) validateProductTypeChange(ctx context.Context, components bundleComponentTypeGuard, members groupedMemberTypeGuard, files downloadableFileTypeGuard, options configurableOptionTypeGuard, bindings configurableBindingTypeGuard, productID string, oldType, newType catalog.Type) error {
 	if oldType == newType {
 		return nil
 	}
@@ -387,6 +523,33 @@ func (h *ProductAdminHandler) validateProductTypeChange(ctx context.Context, com
 			return apperror.Validation("cannot change type: product has downloadable files")
 		}
 	}
+	// Same fail-closed shape as bundle, grouped, and downloadable: a missing
+	// repo blocks every type change. Illicit option rows block any target
+	// other than configurable, even when the locked type was never configurable.
+	if options == nil {
+		return apperror.Internal("product admin: configurable option repository is not configured")
+	}
+	if newType != catalog.TypeConfigurable {
+		n, err := options.CountByProductID(ctx, productID)
+		if err != nil {
+			return fmt.Errorf("product admin: count configurable options: %w", err)
+		}
+		if n > 0 {
+			return apperror.Validation("cannot change type: product has configurable options")
+		}
+	}
+	if bindings == nil {
+		return apperror.Internal("product admin: configurable variant binding repository is not configured")
+	}
+	if newType != catalog.TypeConfigurable {
+		n, err := bindings.CountByProductID(ctx, productID)
+		if err != nil {
+			return fmt.Errorf("product admin: count configurable variant bindings: %w", err)
+		}
+		if n > 0 {
+			return apperror.Validation("cannot change type: product has configurable variant bindings")
+		}
+	}
 	return nil
 }
 
@@ -448,7 +611,7 @@ func productAdminScopeDetailsFromRequest(r *http.Request) map[string]interface{}
 // List handles GET /api/v1/admin/products.
 func (h *ProductAdminHandler) List() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		offset, limit, err := httpshared.ParsePagination(r)
+		offset, limit, err := httpshared.ParseAdminPagination(r)
 		if err != nil {
 			httpshared.JSONError(w, err)
 			return
@@ -457,37 +620,121 @@ func (h *ProductAdminHandler) List() http.HandlerFunc {
 		adminID := h.getAdminID(r)
 		filter := catalog.ListFilter{Offset: offset, Limit: limit}
 
-		rawType := strings.TrimSpace(r.URL.Query().Get("type"))
-		if rawType != "" {
-			typ := catalog.Type(rawType)
-			if !typ.IsValid() {
-				msg := catalog.InvalidTypeMessage(typ)
-				details := productAdminScopeDetailsFromRequest(r)
-				details["offset"] = offset
-				details["limit"] = limit
-				details["type"] = rawType
-				h.auditor.LogAction(r.Context(), admin.AuditEntry{
-					AdminID:      adminID,
-					Action:       admin.AuditProductRead,
-					ResourceType: "products",
-					Details:      details,
-					Result:       "error",
-					Error:        msg,
-				})
-				httpshared.JSONError(w, apperror.Validation(msg))
-				return
-			}
-			filter.Type = typ
+		refuse := func(key string, value interface{}, msg string) {
+			details := productAdminScopeDetailsFromRequest(r)
+			details["offset"] = offset
+			details["limit"] = limit
+			details[key] = value
+			h.auditor.LogAction(r.Context(), admin.AuditEntry{
+				AdminID:      adminID,
+				Action:       admin.AuditProductRead,
+				ResourceType: "products",
+				Details:      details,
+				Result:       "error",
+				Error:        msg,
+			})
+			httpshared.JSONError(w, apperror.Validation(msg))
 		}
 
-		products, err := h.repo.List(r.Context(), filter)
-		if err != nil {
+		// PR-1947: type may list several types, comma-separated.
+		rawType := strings.TrimSpace(r.URL.Query().Get("type"))
+		if rawType != "" {
+			parts := strings.Split(rawType, ",")
+			types := make([]catalog.Type, 0, len(parts))
+			for _, part := range parts {
+				typ := catalog.Type(strings.TrimSpace(part))
+				if !typ.IsValid() {
+					refuse("type", rawType, catalog.InvalidTypeMessage(typ))
+					return
+				}
+				types = append(types, typ)
+			}
+			if len(types) == 1 {
+				filter.Type = types[0]
+			} else {
+				filter.Types = types
+			}
+		}
+
+		weightMissing, ok := parseQueryFlag(r.URL.Query().Get("weight_missing"))
+		if !ok {
+			refuse("weight_missing", r.URL.Query().Get("weight_missing"), "weight_missing must be true, false, 1 or 0")
+			return
+		}
+		filter.WeightMissing = weightMissing
+
+		search := strings.TrimSpace(r.URL.Query().Get("q"))
+		if utf8.RuneCountInString(search) > maxProductSearchRunes {
+			refuse("search_length", utf8.RuneCountInString(search), fmt.Sprintf("q must be at most %d characters", maxProductSearchRunes))
+			return
+		}
+		filter.Search = search
+
+		// PR-1918: grid picker column filters and category membership.
+		for _, f := range []struct {
+			key  string
+			max  int
+			dest *string
+		}{
+			{"sku", maxProductSearchRunes, &filter.SKU},
+			{"name", maxProductSearchRunes, &filter.Name},
+			{"category_id", maxCategoryFilterRunes, &filter.CategoryID},
+			{"not_in_category_id", maxCategoryFilterRunes, &filter.NotInCategoryID},
+		} {
+			v := strings.TrimSpace(r.URL.Query().Get(f.key))
+			if n := utf8.RuneCountInString(v); n > f.max {
+				refuse(f.key+"_length", n, fmt.Sprintf("%s must be at most %d characters", f.key, f.max))
+				return
+			}
+			*f.dest = v
+		}
+		// PR-1983d: stock state.
+		stock := catalog.StockFilter(strings.TrimSpace(r.URL.Query().Get("stock")))
+		if !stock.IsValid() {
+			refuse("stock", string(stock), catalog.InvalidStockFilterMessage)
+			return
+		}
+		filter.Stock = stock
+		includeTotal, ok := parseQueryFlag(r.URL.Query().Get("include_total"))
+		if !ok {
+			refuse("include_total", r.URL.Query().Get("include_total"), "include_total must be true, false, 1 or 0")
+			return
+		}
+		if includeTotal && h.counter == nil {
+			refuse("include_total", true, "include_total is not available")
+			return
+		}
+
+		listDetails := func() map[string]interface{} {
 			details := productAdminScopeDetailsFromRequest(r)
 			details["offset"] = offset
 			details["limit"] = limit
 			if filter.Type != "" {
 				details["type"] = string(filter.Type)
 			}
+			if len(filter.Types) > 0 {
+				details["type"] = rawType
+			}
+			if filter.WeightMissing {
+				details["weight_missing"] = true
+			}
+			if filter.Search != "" {
+				details["search"] = filter.Search
+			}
+			if filter.Stock != "" {
+				details["stock"] = string(filter.Stock)
+			}
+			for k, v := range map[string]string{"sku": filter.SKU, "name": filter.Name, "category_id": filter.CategoryID, "not_in_category_id": filter.NotInCategoryID} {
+				if v != "" {
+					details[k] = v
+				}
+			}
+			return details
+		}
+
+		products, err := h.repo.List(r.Context(), filter)
+		if err != nil {
+			details := listDetails()
 			h.auditor.LogAction(r.Context(), admin.AuditEntry{
 				AdminID:      adminID,
 				Action:       admin.AuditProductRead,
@@ -502,13 +749,25 @@ func (h *ProductAdminHandler) List() http.HandlerFunc {
 		if products == nil {
 			products = []catalog.Product{}
 		}
-
-		details := productAdminScopeDetailsFromRequest(r)
-		details["offset"] = offset
-		details["limit"] = limit
-		if filter.Type != "" {
-			details["type"] = string(filter.Type)
+		total := -1
+		if includeTotal {
+			n, err := h.counter.Count(r.Context(), filter)
+			if err != nil {
+				h.auditor.LogAction(r.Context(), admin.AuditEntry{
+					AdminID:      adminID,
+					Action:       admin.AuditProductRead,
+					ResourceType: "products",
+					Details:      listDetails(),
+					Result:       "error",
+					Error:        err.Error(),
+				})
+				httpshared.JSONError(w, err)
+				return
+			}
+			total = n
 		}
+
+		details := listDetails()
 		h.auditor.LogAction(r.Context(), admin.AuditEntry{
 			AdminID:      adminID,
 			Action:       admin.AuditProductRead,
@@ -517,10 +776,31 @@ func (h *ProductAdminHandler) List() http.HandlerFunc {
 			Details:      details,
 		})
 
-		httpshared.JSON(w, http.StatusOK, map[string]interface{}{
-			"products": products,
-		})
+		payload := map[string]interface{}{
+			"products": h.listItems(r.Context(), products),
+		}
+		if total >= 0 {
+			payload["total"] = total
+		}
+		httpshared.JSON(w, http.StatusOK, payload)
 	}
+}
+
+const maxProductSearchRunes = 100
+
+// maxCategoryFilterRunes bounds category_id / not_in_category_id.
+const maxCategoryFilterRunes = 200
+
+// parseQueryFlag reads an on/off query parameter (weight_missing,
+// include_total): true or 1, false, 0 or empty; anything else is invalid.
+func parseQueryFlag(raw string) (bool, bool) {
+	switch strings.TrimSpace(raw) {
+	case "", "false", "0":
+		return false, true
+	case "true", "1":
+		return true, true
+	}
+	return false, false
 }
 
 // Get handles GET /api/v1/admin/products/{id}.
@@ -759,6 +1039,10 @@ type createProductRequest struct {
 	ExplodeOrderLines    *bool                   `json:"explode_order_lines"`
 	RequiresLinkedParent *bool                   `json:"requires_linked_parent"`
 	VisibilityModes      *visibilityModesRequest `json:"visibility_modes"`
+	HasWeight            *bool                   `json:"has_weight"`      // omitted: default for the type
+	Weight               httpshared.WeightField  `json:"weight"`          // kg: number, "1,25" or null
+	TaxClass             *string                 `json:"tax_class"`       // "" or omitted: shop default (PR-1913e)
+	AttributeGroup       *string                 `json:"attribute_group"` // "" or omitted: none chosen (PR-2157)
 	Attributes           map[string]interface{}  `json:"attributes"`
 }
 
@@ -774,6 +1058,10 @@ type updateProductRequest struct {
 	ExplodeOrderLines    *bool                   `json:"explode_order_lines"`
 	RequiresLinkedParent *bool                   `json:"requires_linked_parent"`
 	VisibilityModes      *visibilityModesRequest `json:"visibility_modes"`
+	HasWeight            *bool                   `json:"has_weight"`      // omitted: unchanged
+	Weight               httpshared.WeightField  `json:"weight"`          // kg; omitted: unchanged, null/"": clear
+	TaxClass             *string                 `json:"tax_class"`       // omitted: unchanged; "": shop default (PR-1913e)
+	AttributeGroup       *string                 `json:"attribute_group"` // omitted: unchanged; "": none chosen (PR-2157)
 	Attributes           map[string]interface{}  `json:"attributes"`
 }
 
@@ -785,15 +1073,16 @@ func (h *ProductAdminHandler) Create() http.HandlerFunc {
 
 		var req createProductRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			msg := productBodyErrorMessage(err)
 			h.auditor.LogAction(r.Context(), admin.AuditEntry{
 				AdminID:      adminID,
 				Action:       admin.AuditProductCreate,
 				ResourceType: "product",
 				Result:       "error",
-				Error:        "invalid request body",
+				Error:        msg,
 				Details:      details,
 			})
-			httpshared.JSONError(w, apperror.Validation("invalid request body"))
+			httpshared.JSONError(w, apperror.Validation(msg))
 			return
 		}
 
@@ -870,6 +1159,20 @@ func (h *ProductAdminHandler) Create() http.HandlerFunc {
 		product.VisibilityModes = modes
 		if req.Attributes != nil {
 			product.Attributes = req.Attributes
+		}
+		applyCreateProductWeight(&product, req)
+		applyProductTaxClass(&product, req.TaxClass)
+		if err := h.applyProductAttributeGroup(r.Context(), &product, req.AttributeGroup); err != nil {
+			h.auditor.LogAction(r.Context(), admin.AuditEntry{
+				AdminID:      adminID,
+				Action:       admin.AuditProductCreate,
+				ResourceType: "product",
+				Result:       "error",
+				Error:        adminAuditMessage(err),
+				Details:      details,
+			})
+			httpshared.JSONError(w, err)
+			return
 		}
 		if err := h.rejectDynamicOwnPrices(r.Context(), &product); err != nil {
 			h.auditor.LogAction(r.Context(), admin.AuditEntry{
@@ -1084,7 +1387,82 @@ func applyProductVisibilityAndAttributes(product *catalog.Product, req updatePro
 	if req.Attributes != nil {
 		product.Attributes = req.Attributes
 	}
+	applyUpdateProductWeight(product, req)
+	applyProductTaxClass(product, req.TaxClass)
 	return before, after, changed, nil
+}
+
+// applyCreateProductWeight sets "this item has weight" (default from the
+// product type: off for virtual and downloadable) and the weight (PR-1992).
+func applyCreateProductWeight(product *catalog.Product, req createProductRequest) {
+	product.HasWeight = catalog.DefaultHasWeight(product.Type)
+	if req.HasWeight != nil {
+		product.HasWeight = *req.HasWeight
+	}
+	if req.Weight.Set {
+		product.WeightGrams = req.Weight.Grams
+	}
+}
+
+// applyUpdateProductWeight changes only the weight fields the request sends.
+func applyUpdateProductWeight(product *catalog.Product, req updateProductRequest) {
+	if req.HasWeight != nil {
+		product.HasWeight = *req.HasWeight
+	}
+	if req.Weight.Set {
+		product.WeightGrams = req.Weight.Grams
+	}
+}
+
+// applyProductAttributeGroup sets the product's attribute group when the
+// request sends one (PR-2157). "" clears it. Another code must name a group
+// a product chooses (PerProduct); the code the product already has is kept
+// as it is, even if that group was deleted or put on every product since,
+// so a save of other fields is never refused for it.
+func (h *ProductAdminHandler) applyProductAttributeGroup(ctx context.Context, product *catalog.Product, raw *string) error {
+	if raw == nil {
+		return nil
+	}
+	code := strings.TrimSpace(*raw)
+	if code == "" || code == product.AttributeGroup {
+		product.AttributeGroup = code
+		return nil
+	}
+	if h.attributeGroups == nil {
+		return apperror.Internal("product admin: attribute groups are not configured")
+	}
+	groups, err := h.attributeGroups.ListGroups(ctx)
+	if err != nil {
+		return fmt.Errorf("product admin: list attribute groups: %w", err)
+	}
+	if err := catalog.ValidateChosenAttributeGroup(groups, code); err != nil {
+		return apperror.Validation(err.Error())
+	}
+	product.AttributeGroup = code
+	return nil
+}
+
+// applyProductTaxClass sets the product's own tax class when the request
+// sends one (PR-1913e), lower-cased. An unknown class is kept as sent so
+// product.Validate refuses it with a 422.
+func applyProductTaxClass(product *catalog.Product, raw *string) {
+	if raw == nil {
+		return
+	}
+	class, err := catalog.NormalizeProductTaxClass(*raw)
+	if err != nil {
+		product.TaxClass = *raw
+		return
+	}
+	product.TaxClass = class
+}
+
+// productBodyErrorMessage keeps the weight message readable.
+func productBodyErrorMessage(err error) string {
+	if errors.Is(err, catalog.ErrInvalidWeight) {
+		return catalog.ErrInvalidWeight.Error()
+	}
+	return "invalid request body"
 }
 
 // updateProductWithTypeLock locks the product row, validates an optional type
@@ -1095,31 +1473,31 @@ func applyProductVisibilityAndAttributes(product *catalog.Product, req updatePro
 // explode_order_lines keeps the locked flag only while the product is still
 // allowed to explode; otherwise it is stored false. ApplyPricingMode,
 // ApplyStockMode, and ApplyExplodeOrderLines do not see the earlier FindByID.
-func (h *ProductAdminHandler) updateProductWithTypeLock(ctx context.Context, product *catalog.Product, req updateProductRequest, newType *catalog.Type) (before, after catalog.VisibilityAxes, changed bool, err error) {
+func (h *ProductAdminHandler) updateProductWithTypeLock(ctx context.Context, product *catalog.Product, req updateProductRequest, newType *catalog.Type) (before, after catalog.VisibilityAxes, changed bool, clearedGrantSettings bool, err error) {
 	if h.txStarter == nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, apperror.Internal("product admin: transaction starter is not configured")
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, apperror.Internal("product admin: transaction starter is not configured")
 	}
 	tx, err := h.txStarter.BeginTx(ctx, nil)
 	if err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: begin tx: %w", err)
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: begin tx: %w", err)
 	}
 	defer tx.Rollback()
 
 	txProducts, ok := h.repo.(txProductRepo)
 	if !ok {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: product repository does not support transactions")
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: product repository does not support transactions")
 	}
 	boundProducts := txProducts.WithTx(tx)
 	locker, ok := boundProducts.(lockingProductRepo)
 	if !ok {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: product repository does not support row locks")
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: product repository does not support row locks")
 	}
 	oldType, lockedPricing, lockedStock, lockedExplode, lockedStatus, err := locker.LockTypeAndModes(ctx, product.ID)
 	if err != nil {
 		if apperror.Is(err, apperror.CodeNotFound) {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 		}
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: lock product: %w", err)
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: lock product: %w", err)
 	}
 	// Omitted pricing_mode, stock_mode, explode_order_lines, and status defaults
 	// use the locked row, not the earlier FindByID.
@@ -1135,7 +1513,7 @@ func (h *ProductAdminHandler) updateProductWithTypeLock(ctx context.Context, pro
 	if h.bundleComponents != nil {
 		txComponents, ok := h.bundleComponents.(txBundleComponentRepo)
 		if !ok {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: bundle component repository does not support transactions")
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: bundle component repository does not support transactions")
 		}
 		components = txComponents.WithTx(tx)
 	}
@@ -1143,7 +1521,7 @@ func (h *ProductAdminHandler) updateProductWithTypeLock(ctx context.Context, pro
 	if h.groupedMembers != nil {
 		txMembers, ok := h.groupedMembers.(txGroupedMemberRepo)
 		if !ok {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: grouped member repository does not support transactions")
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: grouped member repository does not support transactions")
 		}
 		members = txMembers.WithTx(tx)
 	}
@@ -1151,37 +1529,53 @@ func (h *ProductAdminHandler) updateProductWithTypeLock(ctx context.Context, pro
 	if h.downloadableFiles != nil {
 		txFiles, ok := h.downloadableFiles.(txDownloadableFileRepo)
 		if !ok {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: downloadable file repository does not support transactions")
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: downloadable file repository does not support transactions")
 		}
 		files = txFiles.WithTx(tx)
 	}
+	options := h.configurableOptions
+	if h.configurableOptions != nil {
+		txOptions, ok := h.configurableOptions.(txConfigurableOptionRepo)
+		if !ok {
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: configurable option repository does not support transactions")
+		}
+		options = txOptions.WithTx(tx)
+	}
+	bindings := h.configurableBindings
+	if h.configurableBindings != nil {
+		txBindings, ok := h.configurableBindings.(txConfigurableBindingRepo)
+		if !ok {
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: configurable variant binding repository does not support transactions")
+		}
+		bindings = txBindings.WithTx(tx)
+	}
 	if newType != nil {
-		if err := h.validateProductTypeChange(ctx, components, members, files, product.ID, oldType, *newType); err != nil {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+		if err := h.validateProductTypeChange(ctx, components, members, files, options, bindings, product.ID, oldType, *newType); err != nil {
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 		}
 		product.Type = *newType
 	}
 	if err := applyPricingModePatch(product, req); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 	}
 	if err := applyStockModePatch(product, req); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 	}
 	if err := applyExplodeOrderLinesPatch(product, req); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 	}
 	// Omitted requires_linked_parent keeps the locked row, not the earlier FindByID.
 	if req.RequiresLinkedParent == nil {
 		reader, ok := boundProducts.(linkedParentLockRepo)
 		if !ok {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: product repository does not support requires_linked_parent lock read")
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: product repository does not support requires_linked_parent lock read")
 		}
 		flag, err := reader.RequiresLinkedParentForUpdate(ctx, product.ID)
 		if err != nil {
 			if apperror.Is(err, apperror.CodeNotFound) {
-				return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+				return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 			}
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: read requires_linked_parent: %w", err)
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: read requires_linked_parent: %w", err)
 		}
 		product.RequiresLinkedParent = flag
 	}
@@ -1191,39 +1585,60 @@ func (h *ProductAdminHandler) updateProductWithTypeLock(ctx context.Context, pro
 	// because variant price repos are unwired.
 	if newType != nil || req.PricingMode != nil {
 		if err := h.rejectDynamicOwnPrices(ctx, product); err != nil {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 		}
 	}
 	if newType != nil || req.StockMode != nil {
 		variants, stock, err := bindVariantStock(tx, h.variants, h.stock)
 		if err != nil {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 		}
 		if err := h.rejectDynamicOwnStockOn(ctx, product, variants, stock); err != nil {
-			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 		}
 	}
 	before, after, changed, err = applyProductVisibilityAndAttributes(product, req)
 	if err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, apperror.Validation(err.Error())
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, apperror.Validation(err.Error())
+	}
+	if err := h.applyProductAttributeGroup(ctx, product, req.AttributeGroup); err != nil {
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 	}
 	// Scalars (name/slug/description) were applied on product before the lock
 	// in Update(); status was re-applied from the locked row when omitted.
 	// Soft-write uses locked status and oldType (not FindByID) so a concurrent
 	// Active→Draft or type change cannot skip the file check or overwrite Draft.
 	if err := h.ensureActiveDownloadableHasFile(ctx, files, product, lockedStatus, oldType); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
 	}
 	if err := product.Validate(); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, apperror.Validation(err.Error())
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, apperror.Validation(err.Error())
 	}
 	if err := locker.Update(ctx, product); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, err
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
+	}
+	leavingDownloadable := oldType == catalog.TypeDownloadable && product.Type != catalog.TypeDownloadable
+	enteringDownloadable := oldType != catalog.TypeDownloadable && product.Type == catalog.TypeDownloadable
+	if leavingDownloadable || enteringDownloadable {
+		if h.grantSettings == nil {
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, apperror.Internal("product admin: grant settings repository is not configured")
+		}
+		binder, ok := h.grantSettings.(txGrantSettings)
+		if !ok {
+			return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, apperror.Internal("product admin: grant settings repository does not support transactions")
+		}
+		if err := binder.WithTx(tx).Remove(ctx, product.ID); err != nil {
+			if !apperror.Is(err, apperror.CodeNotFound) {
+				return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, err
+			}
+		} else {
+			clearedGrantSettings = true
+		}
 	}
 	if err := tx.Commit(); err != nil {
-		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, fmt.Errorf("product admin: commit: %w", err)
+		return catalog.VisibilityAxes{}, catalog.VisibilityAxes{}, false, false, fmt.Errorf("product admin: commit: %w", err)
 	}
-	return before, after, changed, nil
+	return before, after, changed, clearedGrantSettings, nil
 }
 
 func (h *ProductAdminHandler) Update() http.HandlerFunc {
@@ -1245,16 +1660,17 @@ func (h *ProductAdminHandler) Update() http.HandlerFunc {
 
 		var req updateProductRequest
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			msg := productBodyErrorMessage(err)
 			h.auditor.LogAction(r.Context(), admin.AuditEntry{
 				AdminID:      adminID,
 				Action:       admin.AuditProductUpdate,
 				ResourceType: "product",
 				ResourceID:   pid,
 				Result:       "error",
-				Error:        "invalid request body",
+				Error:        msg,
 				Details:      productAdminScopeDetailsFromRequest(r),
 			})
-			httpshared.JSONError(w, apperror.Validation("invalid request body"))
+			httpshared.JSONError(w, apperror.Validation(msg))
 			return
 		}
 
@@ -1322,12 +1738,13 @@ func (h *ProductAdminHandler) Update() http.HandlerFunc {
 
 		var modesBefore, modes catalog.VisibilityAxes
 		visibilityModesChanged := false
+		clearedGrantSettings := false
 		// Always lock before persisting. An omitted type, pricing_mode,
 		// stock_mode, and status are taken from the locked row. An omitted
 		// explode flag is cleared when the locked type and the patched modes
 		// are no longer allowed to explode. Writing the earlier FindByID
 		// snapshot would clobber a concurrent switch.
-		modesBefore, modes, visibilityModesChanged, err = h.updateProductWithTypeLock(r.Context(), product, req, newType)
+		modesBefore, modes, visibilityModesChanged, clearedGrantSettings, err = h.updateProductWithTypeLock(r.Context(), product, req, newType)
 		if err != nil {
 			h.auditor.LogAction(r.Context(), admin.AuditEntry{
 				AdminID:      adminID,
@@ -1355,6 +1772,20 @@ func (h *ProductAdminHandler) Update() http.HandlerFunc {
 			Result:       "success",
 			Details:      successDetails,
 		})
+		if clearedGrantSettings && h.auditor != nil {
+			reason := "type left downloadable"
+			if product.Type == catalog.TypeDownloadable {
+				reason = "type entered downloadable"
+			}
+			h.auditor.LogAction(r.Context(), admin.AuditEntry{
+				AdminID:      adminID,
+				Action:       admin.AuditDownloadableSettingsDel,
+				ResourceType: "product",
+				ResourceID:   pid,
+				Result:       "success",
+				Details:      map[string]interface{}{"reason": reason},
+			})
+		}
 
 		_ = h.bus.Publish(r.Context(), event.New(catalog.EventProductUpdated, "product.admin", catalog.ProductUpdatedData{
 			ProductID: product.ID,

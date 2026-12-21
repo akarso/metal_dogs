@@ -4,6 +4,7 @@ import (
 	"errors"
 	"time"
 
+	"github.com/akarso/shopanda/internal/domain/checkoutmethod"
 	"github.com/akarso/shopanda/internal/domain/shared"
 )
 
@@ -34,13 +35,16 @@ const (
 	MethodStripe PaymentMethod = "stripe"
 )
 
-// IsValid returns true if m is a known payment method.
+// IsCore reports whether m is a method the core ships (manual, Stripe).
+// Any other code belongs to a plugin, loaded or not.
+func (m PaymentMethod) IsCore() bool {
+	return m == MethodManual || m == MethodStripe
+}
+
+// IsValid reports whether m is a valid method code. Provider registration
+// determines availability. The payments_method_check constraint uses the same format.
 func (m PaymentMethod) IsValid() bool {
-	switch m {
-	case MethodManual, MethodStripe:
-		return true
-	}
-	return false
+	return checkoutmethod.ValidCode(string(m))
 }
 
 // Payment represents a payment attempt for an order.
@@ -99,6 +103,22 @@ func (p *Payment) Complete(providerRef string) error {
 	}
 	p.status = StatusCompleted
 	p.ProviderRef = providerRef
+	p.UpdatedAt = time.Now().UTC()
+	return nil
+}
+
+// CompleteAfterFailure transitions a failed payment to completed. Use it
+// only when the provider reports success for a payment that was failed
+// before (a retry on the same PaymentIntent, PR-1920). An empty
+// providerRef keeps the stored reference.
+func (p *Payment) CompleteAfterFailure(providerRef string) error {
+	if p.status != StatusFailed {
+		return errors.New("payment: can only complete a failed payment after failure")
+	}
+	p.status = StatusCompleted
+	if providerRef != "" {
+		p.ProviderRef = providerRef
+	}
 	p.UpdatedAt = time.Now().UTC()
 	return nil
 }

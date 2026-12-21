@@ -12,6 +12,7 @@ import (
 
 type stubRolePermRepo struct {
 	assignments map[identity.Role][]rbac.Permission
+	applied     map[identity.Role]map[rbac.Permission]struct{}
 }
 
 func (s *stubRolePermRepo) ListAll(_ context.Context) (map[identity.Role][]rbac.Permission, error) {
@@ -35,10 +36,25 @@ func (s *stubRolePermRepo) ReplaceForRole(_ context.Context, role identity.Role,
 	return nil
 }
 
-func (s *stubRolePermRepo) EnsurePermissions(_ context.Context, role identity.Role, perms []rbac.Permission) error {
+func (s *stubRolePermRepo) ApplyDefaultsOnce(_ context.Context, role identity.Role, perms []rbac.Permission) error {
 	if s.assignments == nil {
 		s.assignments = make(map[identity.Role][]rbac.Permission)
 	}
+	if s.applied == nil {
+		s.applied = make(map[identity.Role]map[rbac.Permission]struct{})
+	}
+	if s.applied[role] == nil {
+		s.applied[role] = make(map[rbac.Permission]struct{})
+	}
+	var fresh []rbac.Permission
+	for _, p := range perms {
+		if _, done := s.applied[role][p]; done {
+			continue
+		}
+		s.applied[role][p] = struct{}{}
+		fresh = append(fresh, p)
+	}
+	perms = fresh
 	seen := make(map[rbac.Permission]struct{}, len(s.assignments[role]))
 	for _, p := range s.assignments[role] {
 		seen[p] = struct{}{}
@@ -92,6 +108,29 @@ func TestService_Catalog_IncludesCorePermissions(t *testing.T) {
 	catalog := svc.Catalog()
 	if len(catalog) < len(rbac.CorePermissions()) {
 		t.Fatalf("catalog count = %d, want at least %d", len(catalog), len(rbac.CorePermissions()))
+	}
+}
+
+func TestService_UpdateRole_AcceptsVouchersPermissions(t *testing.T) {
+	repo := &stubRolePermRepo{}
+	svc := adminroleApp.NewService(repo, rbac.NewRegistry())
+	resp, err := svc.UpdateRole(context.Background(), identity.RoleSupport, []string{
+		string(rbac.VouchersRead),
+		string(rbac.VouchersWrite),
+		string(rbac.OrdersRead),
+	})
+	if err != nil {
+		t.Fatalf("UpdateRole vouchers: %v", err)
+	}
+	got := map[string]bool{}
+	for _, p := range resp.Permissions {
+		got[p] = true
+	}
+	if !got[string(rbac.VouchersRead)] || !got[string(rbac.VouchersWrite)] {
+		t.Fatalf("permissions = %v, want vouchers.read/write kept", resp.Permissions)
+	}
+	if !rbac.IsCatalogPermission(rbac.VouchersRead) || !rbac.IsCatalogPermission(rbac.VouchersWrite) {
+		t.Fatal("vouchers.* must be catalog permissions")
 	}
 }
 

@@ -117,6 +117,34 @@ func TestOssExport_SummaryRows(t *testing.T) {
 	}
 }
 
+func TestOssExport_SummaryMergesUKIntoGB(t *testing.T) {
+	repo := &stubOssOrderRepo{
+		rows: []order.TaxSnapshotRow{
+			{OrderID: "o1", DestinationCountry: "UK", Currency: "GBP", SubtotalAmount: 1000, TaxAmount: 200},
+			{OrderID: "o2", DestinationCountry: "GB", Currency: "GBP", SubtotalAmount: 2000, TaxAmount: 400},
+		},
+	}
+	exp := exporter.NewOssExporter(repo, stubOssExportConfig{legal.OssEnabledConfigKey: true})
+	from := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	to := time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)
+
+	var buf bytes.Buffer
+	result, err := exp.Export(context.Background(), &buf, exporter.OssExportOptions{From: from, To: to, Summary: true})
+	if err != nil {
+		t.Fatalf("Export summary: %v", err)
+	}
+	if result.Rows != 1 {
+		t.Fatalf("summary rows = %d, want 1 (UK+GB merged)", result.Rows)
+	}
+	records := parseCSV(t, &buf)
+	if len(records) != 2 {
+		t.Fatalf("csv rows = %d", len(records))
+	}
+	if records[1][0] != "GB" || records[1][2] != "2" {
+		t.Fatalf("unexpected GB summary row: %v", records[1])
+	}
+}
+
 type stubOssExportConfig map[string]interface{}
 
 func (s stubOssExportConfig) Get(_ context.Context, key string) (interface{}, error) {
@@ -137,5 +165,23 @@ func TestOssExport_Disabled(t *testing.T) {
 	_, err := exp.Export(context.Background(), &bytes.Buffer{}, exporter.OssExportOptions{From: from, To: to})
 	if err == nil {
 		t.Fatal("expected error when oss export disabled")
+	}
+}
+
+// PR-2205: OSS amounts use the row currency's decimals.
+func TestOssExport_DetailRowsCurrencyDecimals(t *testing.T) {
+	repo := &stubOssOrderRepo{rows: []order.TaxSnapshotRow{{
+		OrderID: "ord-jp", CreatedAt: time.Date(2026, 3, 15, 10, 0, 0, 0, time.UTC),
+		DestinationCountry: "FR", Currency: "JPY", SubtotalAmount: 1235, TaxAmount: 247,
+	}}}
+	exp := exporter.NewOssExporter(repo, stubOssExportConfig{legal.OssEnabledConfigKey: true})
+	var buf bytes.Buffer
+	if _, err := exp.Export(context.Background(), &buf, exporter.OssExportOptions{
+		From: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), To: time.Date(2026, 4, 1, 0, 0, 0, 0, time.UTC),
+	}); err != nil {
+		t.Fatalf("Export: %v", err)
+	}
+	if body := buf.String(); !strings.Contains(body, "JPY,1235,247,1482") {
+		t.Fatalf("csv = %s", body)
 	}
 }

@@ -118,6 +118,9 @@ type CacheStore struct {
 	// beforeFlushDel is a test-only hook, scoped to this instance, run
 	// immediately before each FlushAll DEL batch.
 	beforeFlushDel func()
+	// now is the clock ListKeys checks its time limit against; nil is
+	// time.Now (a test hook).
+	now func() time.Time
 }
 
 // Config holds Redis cache connection settings.
@@ -143,6 +146,15 @@ func New(cfg Config) (*CacheStore, error) {
 
 // Client returns the underlying Redis client.
 func (s *CacheStore) Client() *goredis.Client { return s.client }
+
+// Close releases the Redis client. Postgres cache stores share the caller's
+// database connection and do not implement Close.
+func (s *CacheStore) Close() error {
+	if s == nil || s.client == nil {
+		return nil
+	}
+	return s.client.Close()
+}
 
 // Prefix returns the store's normalized key prefix (empty or trailing ":").
 func (s *CacheStore) Prefix() string { return s.prefix }

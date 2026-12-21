@@ -141,9 +141,24 @@ type Product struct {
 	// VisibilityModes are per-axis overrides (PR-1055). Effective flags come
 	// from Visibility(inputs, opts); enforcement is PR-1056/1057.
 	VisibilityModes VisibilityAxes
-	Attributes      map[string]interface{}
-	CreatedAt       time.Time
-	UpdatedAt       time.Time
+	// HasWeight is "this item has weight" (PR-1992). Off: weight-based
+	// shipping skips the product. WeightGrams is the product weight in whole
+	// grams, nil when not entered; a variant may override it. Defaults come
+	// from DefaultHasWeight(Type).
+	HasWeight   bool
+	WeightGrams *int64
+	// TaxClass is the product's own tax class (PR-1913e): one of
+	// ProductTaxClasses, or "" to use the type rule and the store's default
+	// class (Settings → Tax).
+	TaxClass string
+	// AttributeGroup is the code of the attribute group chosen for the
+	// product (PR-2157), one with PerProduct set; "" when none is chosen.
+	// It only decides which groups the admin product form shows: values of
+	// attributes outside the group are kept.
+	AttributeGroup string
+	Attributes     map[string]interface{}
+	CreatedAt      time.Time
+	UpdatedAt      time.Time
 }
 
 // NewProduct creates a Product with the required fields.
@@ -177,6 +192,7 @@ func NewProduct(id, name, slug string) (Product, error) {
 		ExplodeOrderLines:    false,
 		RequiresLinkedParent: false,
 		VisibilityModes:      DefaultVisibilityAxes(),
+		HasWeight:            DefaultHasWeight(TypeSimple),
 		Attributes:           make(map[string]interface{}),
 		CreatedAt:            now,
 		UpdatedAt:            now,
@@ -230,6 +246,12 @@ func (p *Product) Validate() error {
 		return errors.New(ExplodeOrderLinesRequiresDynamicMessage)
 	}
 	if err := p.VisibilityModes.Validate(); err != nil {
+		return err
+	}
+	if err := ValidateWeightGrams(p.WeightGrams); err != nil {
+		return err
+	}
+	if _, err := NormalizeProductTaxClass(p.TaxClass); err != nil {
 		return err
 	}
 	return nil

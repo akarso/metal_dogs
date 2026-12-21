@@ -6,6 +6,7 @@ import (
 
 	domainadmin "github.com/akarso/shopanda/internal/domain/admin"
 	"github.com/akarso/shopanda/internal/platform/logger"
+	"github.com/akarso/shopanda/internal/platform/requestctx"
 )
 
 // AuditAction represents an admin action that should be logged for compliance and security.
@@ -25,6 +26,9 @@ const (
 	AuditProductRead   AuditAction = "product.read"
 	AuditProductUpdate AuditAction = "product.update"
 
+	// Batch attribute edit from the product list (PR-1985)
+	AuditProductBatchAttributes AuditAction = "product.batch_attributes"
+
 	// Bundle and grouped composition (PR-1066)
 	AuditBundleComponentList   AuditAction = "product.bundle_component.list"
 	AuditBundleComponentAdd    AuditAction = "product.bundle_component.add"
@@ -32,6 +36,14 @@ const (
 	AuditGroupedMemberList     AuditAction = "product.grouped_member.list"
 	AuditGroupedMemberAdd      AuditAction = "product.grouped_member.add"
 	AuditGroupedMemberRemove   AuditAction = "product.grouped_member.remove"
+
+	// Configurable options (PR-1088)
+	AuditConfigurableOptionList    AuditAction = "product.configurable_option.list"
+	AuditConfigurableOptionReplace AuditAction = "product.configurable_option.replace"
+
+	// Configurable variant bindings (Phase 12 PR-1094)
+	AuditConfigurableBindingList    AuditAction = "product.configurable_binding.list"
+	AuditConfigurableBindingReplace AuditAction = "product.configurable_binding.replace"
 
 	// Linked-product eligibility (PR-1073)
 	AuditLinkedEligibleParentList     AuditAction = "product.linked_eligible_parent.list"
@@ -46,12 +58,17 @@ const (
 	AuditProductTranslationUpdate AuditAction = "product.translation.update"
 	AuditPriceRead                AuditAction = "price.read"
 	AuditPriceUpdate              AuditAction = "price.update"
+	AuditPriceCurrencyRelabel     AuditAction = "price.currency_relabel"
+	AuditPriceBatchUpdate         AuditAction = "price.batch_update" // Bulk Prices one Save (PR-1972b)
+	AuditStockBatchUpdate         AuditAction = "stock.batch_update" // Inventory one Save (PR-1972c)
 
 	// Scoped content editing (PR-E content slice)
 	AuditPageRead   AuditAction = "page.read"
 	AuditPageCreate AuditAction = "page.create"
 	AuditPageUpdate AuditAction = "page.update"
 	AuditPageDelete AuditAction = "page.delete"
+	// AuditPageBatch is one batch publish or unpublish (PR-1918f).
+	AuditPageBatch AuditAction = "page.batch"
 
 	AuditMenuRead   AuditAction = "menu.read"
 	AuditMenuUpdate AuditAction = "menu.update"
@@ -60,6 +77,17 @@ const (
 	AuditContentBlockCreate AuditAction = "content_block.create"
 	AuditContentBlockUpdate AuditAction = "content_block.update"
 	AuditContentBlockDelete AuditAction = "content_block.delete"
+	AuditContentBlockBatch  AuditAction = "content_block.batch"
+
+	AuditWordingUpdate AuditAction = "wording.update" // PR-2239
+	AuditWordingDelete AuditAction = "wording.delete"
+
+	AuditEmailTemplateList     AuditAction = "email_template.list"
+	AuditEmailTemplateRead     AuditAction = "email_template.read"
+	AuditEmailTemplateUpdate   AuditAction = "email_template.update"
+	AuditEmailTemplateDelete   AuditAction = "email_template.delete"
+	AuditEmailTemplatePreview  AuditAction = "email_template.preview"
+	AuditEmailTemplateTestSend AuditAction = "email_template.test_send"
 
 	// Category operations
 	AuditCategoryCreate          AuditAction = "category.create"
@@ -71,17 +99,25 @@ const (
 	// Store operations
 	AuditStoreCreate AuditAction = "store.create"
 	AuditStoreUpdate AuditAction = "store.update"
+	AuditStoreCopy   AuditAction = "store.copy"
 
 	// Media operations
 	AuditMediaUpload AuditAction = "media.upload"
 	AuditMediaDelete AuditAction = "media.delete"
+	AuditMediaBatch  AuditAction = "media.batch"
 
-	AuditStatsRead      AuditAction = "stats.read"
-	AuditCustomerDelete AuditAction = "customer.delete"
-	AuditCustomerRead   AuditAction = "customer.read"
-	AuditCustomerRevoke AuditAction = "customer.revoke_sessions"
-	AuditSettingsRead   AuditAction = "settings.read"
-	AuditSettingsChange AuditAction = "settings.change"
+	AuditStatsRead           AuditAction = "stats.read"
+	AuditCustomerDelete      AuditAction = "customer.delete"
+	AuditCustomerRead        AuditAction = "customer.read"
+	AuditCustomerRevoke      AuditAction = "customer.revoke_sessions"
+	AuditCustomerBatchUpdate AuditAction = "customer.batch_update"
+	AuditSettingsRead        AuditAction = "settings.read"
+	AuditSettingsChange      AuditAction = "settings.change"
+
+	// Tax rate settings (Phase 12 PR-1091).
+	AuditTaxRateList   AuditAction = "tax_rate.list"
+	AuditTaxRateSave   AuditAction = "tax_rate.save"
+	AuditTaxRateDelete AuditAction = "tax_rate.delete"
 
 	// Coupon operations
 	AuditCouponRead   AuditAction = "coupon.read"
@@ -94,10 +130,21 @@ const (
 	AuditPromotionCreate AuditAction = "promotion.create"
 	AuditPromotionUpdate AuditAction = "promotion.update"
 	AuditPromotionDelete AuditAction = "promotion.delete"
+	// AuditPromotionBatch is one batch activate or deactivate (PR-1918e).
+	AuditPromotionBatch AuditAction = "promotion.batch"
+	// AuditCouponBatch is one batch activate, deactivate or delete
+	// (PR-1918e2).
+	AuditCouponBatch AuditAction = "coupon.batch"
 
 	// Stock operations
 	AuditStockRead   AuditAction = "stock.read"
 	AuditStockUpdate AuditAction = "stock.update"
+
+	// Back-in-stock sign-ups (PR-2114)
+	AuditBackInStockRead   AuditAction = "back_in_stock.read"
+	AuditBackInStockExport AuditAction = "back_in_stock.export"
+	// AuditBackInStockUnsubscribe is one batch unsubscribe (PR-1918c2).
+	AuditBackInStockUnsubscribe AuditAction = "back_in_stock.unsubscribe"
 
 	// Attribute operations
 	AuditAttributeRead   AuditAction = "attribute.read"
@@ -134,6 +181,8 @@ const (
 	AuditReviewRead    AuditAction = "review.read"
 	AuditReviewApprove AuditAction = "review.approve"
 	AuditReviewReject  AuditAction = "review.reject"
+	// AuditReviewBatchModerate is one batch approve or reject (PR-1918c).
+	AuditReviewBatchModerate AuditAction = "review.batch_moderate"
 
 	AuditAdminUserList          AuditAction = "admin_user.list"
 	AuditAdminUserRead          AuditAction = "admin_user.read"
@@ -148,6 +197,9 @@ const (
 
 	AuditPaymentList AuditAction = "payment.list"
 	AuditPaymentRead AuditAction = "payment.read"
+	// AuditPaymentMarkPaid / AuditPaymentMarkFailed: staff settled a pending plugin payment by hand (PR-2103).
+	AuditPaymentMarkPaid   AuditAction = "payment.mark_paid"
+	AuditPaymentMarkFailed AuditAction = "payment.mark_failed"
 
 	// Store credit operations
 	AuditStoreCreditRead  AuditAction = "store_credit.read"
@@ -174,12 +226,23 @@ const (
 	AuditDownloadGrantRevoke  AuditAction = "download_grant.revoke"
 	AuditDownloadGrantReissue AuditAction = "download_grant.reissue"
 
+	// Voucher admin operations (PR-1803 / PR-1804)
+	AuditVoucherList           AuditAction = "voucher.list"
+	AuditVoucherRedeem         AuditAction = "voucher.redeem"
+	AuditVoucherUnredeem       AuditAction = "voucher.unredeem"
+	AuditVoucherReissue        AuditAction = "voucher.reissue"
+	AuditVoucherResendEmail    AuditAction = "voucher.resend_email"
+	AuditVoucherSettingsGet    AuditAction = "product.voucher_settings.get"
+	AuditVoucherSettingsPut    AuditAction = "product.voucher_settings.put"
+	AuditVoucherSettingsDelete AuditAction = "product.voucher_settings.delete"
+
 	// Job admin operations (PR-1029)
-	AuditJobList   AuditAction = "job.list"
-	AuditJobRead   AuditAction = "job.read"
+	AuditJobList    AuditAction = "job.list"
+	AuditJobRead    AuditAction = "job.read"
 	AuditJobRetry   AuditAction = "job.retry"
 	AuditJobRequeue AuditAction = "job.requeue"
 	AuditJobCancel  AuditAction = "job.cancel"
+	AuditJobBatch   AuditAction = "job.batch" // PR-1918g
 
 	// Scheduler admin operations (PR-1030)
 	AuditScheduleList    AuditAction = "schedule.list"
@@ -199,6 +262,10 @@ const (
 	AuditCacheStats    AuditAction = "cache.stats"
 	AuditCacheClear    AuditAction = "cache.clear"
 	AuditCachePurgeURL AuditAction = "cache.purge_url"
+	// Key search and counts in the clear form (PR-1906c2); audited only
+	// when they fail, like stats (they run as the operator types).
+	AuditCacheKeys  AuditAction = "cache.keys"
+	AuditCacheCount AuditAction = "cache.count"
 )
 
 // AuditEntry represents a single admin audit log entry.
@@ -265,6 +332,12 @@ func (a *Auditor) LogAction(ctx context.Context, entry AuditEntry) {
 	if entry.Error != "" {
 		logFields["error"] = entry.Error
 	}
+	// The request id ties the entry to the server log lines of the same
+	// request (PR-1918i2).
+	requestID := requestctx.RequestID(ctx)
+	if requestID != "" {
+		logFields["request_id"] = requestID
+	}
 	details := make(map[string]interface{}, len(entry.Details))
 	for k, v := range entry.Details {
 		details[k] = v
@@ -280,14 +353,17 @@ func (a *Auditor) LogAction(ctx context.Context, entry AuditEntry) {
 		a.log.Info("admin.action", logFields)
 	}
 
-	a.persistEntry(ctx, entry)
+	a.persistEntry(ctx, entry, requestID)
 }
 
-func (a *Auditor) persistEntry(ctx context.Context, entry AuditEntry) {
+func (a *Auditor) persistEntry(ctx context.Context, entry AuditEntry, requestID string) {
 	if a == nil || a.repo == nil {
 		return
 	}
 	record := auditRecordFromEntry(entry)
+	if _, set := record.Metadata["request_id"]; requestID != "" && !set {
+		record.Metadata["request_id"] = requestID
+	}
 	if err := a.repo.Insert(ctx, record); err != nil {
 		a.log.Warn("admin.audit.persist_failed", map[string]interface{}{
 			"admin_id":      record.AdminID,

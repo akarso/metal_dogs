@@ -142,7 +142,7 @@ func (h *StorefrontHandler) withFullPageCache(routeTemplate string, inner http.H
 			inner.ServeHTTP(w, r)
 			return
 		}
-		if r.Method != http.MethodGet || !cacheapp.Cacheable(routeTemplate, r.URL.Path) {
+		if r.Method != http.MethodGet || !cacheapp.Cacheable(routeTemplate, r.URL.Path) || storefrontHasClaimNotice(r) {
 			if h.fpc.exposeHeader {
 				w.Header().Set(fpcHeader, "BYPASS")
 			}
@@ -322,7 +322,8 @@ func (h *StorefrontHandler) renderFPCMiss(routeTemplate, key string, ttl time.Du
 			StoredAt: now,
 			TTLNanos: int64(ttl),
 		}
-		tags := domaincache.UniqueTags(cacheapp.PageTags(r.Context()))
+		// Language tags (PR-2239): merchant wording saves purge by language.
+		tags := domaincache.UniqueTags(append(cacheapp.PageTags(r.Context()), cacheapp.LanguageTags(h.fpcVary(r).Language)...))
 		if err := h.fpc.backend.SetWithTags(r.Context(), key, stored, ttl, tags...); err != nil {
 			h.log.Warn("storefront.fpc.set_failed", map[string]interface{}{
 				"path":  r.URL.Path,
@@ -389,7 +390,11 @@ func (h *StorefrontHandler) applyFPCCacheControl(w http.ResponseWriter, r *http.
 }
 
 func (h *StorefrontHandler) fpcKey(routeTemplate string, r *http.Request, extra []string) string {
-	return cacheapp.Key(routeTemplate, r.URL.Path, r.URL.RawQuery, h.fpcVary(r), extra...)
+	key := cacheapp.Key(routeTemplate, r.URL.Path, r.URL.RawQuery, h.fpcVary(r), extra...)
+	if token := h.fpcThemeTokenValue(r.Context()); token != "" {
+		return key + "\x1f" + "theme:" + token
+	}
+	return key
 }
 
 type fpcAttrBagKey struct{}
@@ -456,6 +461,16 @@ func (h *StorefrontHandler) fpcLoadAttrBag(ctx context.Context, includeAdvanced 
 		}
 		seen[k] = struct{}{}
 		keys = append(keys, k)
+		if attr.Type != catalog.AttributeTypeNumber {
+			continue
+		}
+		for _, rangeKey := range []string{storefrontRangeMinKey(attr.Code), storefrontRangeMaxKey(attr.Code)} {
+			if _, ok := seen[rangeKey]; ok {
+				continue
+			}
+			seen[rangeKey] = struct{}{}
+			keys = append(keys, rangeKey)
+		}
 	}
 	bag.extraKeys = keys
 	return bag, nil
@@ -480,27 +495,31 @@ func (h *StorefrontHandler) fpcVary(r *http.Request) cacheapp.Vary {
 	return v
 }
 
-func (h *StorefrontHandler) layoutForCacheablePage(r *http.Request, categories []catalog.Category) StorefrontLayoutData {
+func (h *StorefrontHandler) layoutForCacheablePage(w http.ResponseWriter, r *http.Request, categories []catalog.Category) StorefrontLayoutData {
+	var layout StorefrontLayoutData
 	if h.fpc == nil {
 		if categories != nil {
-			return h.buildLayoutData(r, categories, false)
-		}
-		return h.layoutDataBestEffort(r)
-	}
-	if categories == nil {
-		cats, err := h.cachedCategories(r.Context())
-		if err != nil {
-			h.log.Warn("storefront.categories.load_failed", map[string]interface{}{
-				"path":  r.URL.Path,
-				"error": err.Error(),
-			})
-			cacheapp.SkipStore(r.Context())
+			layout = h.buildLayoutData(r, categories, false)
 		} else {
-			categories = cats
+			layout = h.layoutWithoutClaimNotice(r)
 		}
+	} else {
+		if categories == nil {
+			cats, err := h.cachedCategories(r.Context())
+			if err != nil {
+				h.log.Warn("storefront.categories.load_failed", map[string]interface{}{
+					"path":  r.URL.Path,
+					"error": err.Error(),
+				})
+				cacheapp.SkipStore(r.Context())
+			} else {
+				categories = cats
+			}
+		}
+		addCategoryTreeTags(r.Context(), categories)
+		layout = h.buildLayoutData(r, categories, true)
 	}
-	addCategoryTreeTags(r.Context(), categories)
-	return h.buildLayoutData(r, categories, true)
+	return h.applyClaimNotice(w, r, layout)
 }
 
 func fpcHTMLUnsafe(html string, r *http.Request) bool {

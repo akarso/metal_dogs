@@ -75,7 +75,7 @@ func (m *mockAssetRepo) FindByID(_ context.Context, id string) (*domainMedia.Ass
 	return m.findByID[id], nil
 }
 
-func (m *mockAssetRepo) List(_ context.Context, _ int, _ int) ([]domainMedia.Asset, error) {
+func (m *mockAssetRepo) List(_ context.Context, _ domainMedia.ListFilter) ([]domainMedia.Asset, error) {
 	return m.assets, nil
 }
 
@@ -158,7 +158,7 @@ func TestUpload_PrivateDownload(t *testing.T) {
 	svc := NewService(storage, repo, bus, mockLogger{})
 
 	result, err := svc.Upload(context.Background(), UploadInput{
-		Filename:        "guide.pdf",
+		Filename:        "guide.jpg",
 		File:            bytes.NewReader(jpegHeader),
 		PrivateDownload: true,
 	})
@@ -233,21 +233,100 @@ func TestUpload_PrivateDownload_ZIP(t *testing.T) {
 	}
 }
 
-func TestUpload_PublicRejectsPDF(t *testing.T) {
+// PR-1962c: a public PDF is a document: stored as-is under uploads/, with
+// a .pdf name, and no thumbnails.
+func TestUpload_PublicPDF(t *testing.T) {
+	storage := &mockStorage{name: "test"}
+	svc := NewService(storage, &mockAssetRepo{}, event.NewBus(mockLogger{}), mockLogger{})
+	svc.SetImageProcessor(&mockProcessor{}, []domainMedia.ThumbnailPreset{{Name: "small", Width: 150, Height: 150, Fit: "cover"}})
+	for name, want := range map[string]string{"guide.pdf": "guide.pdf", "Guide.PDF": "Guide.pdf", "manual.png": "manual.pdf", "manual": "manual.pdf"} {
+		storage.saved = nil
+		res, err := svc.Upload(context.Background(), UploadInput{Filename: name, File: bytes.NewReader(pdfHeader)})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		a := res.Asset
+		if a.MimeType != "application/pdf" || a.Filename != want || !strings.HasPrefix(a.Path, "uploads/") || !strings.HasSuffix(a.Path, "/"+want) {
+			t.Fatalf("%s: %q %q %q", name, a.MimeType, a.Filename, a.Path)
+		}
+		if len(res.Thumbnails) != 0 || len(storage.saved) != 1 || res.Sanitized {
+			t.Fatalf("%s: thumbnails %v saved %v", name, res.Thumbnails, storage.saved)
+		}
+	}
+	for _, name := range []string{"photo.pdf", "photo.PDF"} {
+		_, err := svc.Upload(context.Background(), UploadInput{Filename: name, File: bytes.NewReader(jpegHeader)})
+		if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "named .pdf but is not a PDF") {
+			t.Fatalf("%s: a renamed non-PDF: %v", name, err)
+		}
+	}
+}
+
+func TestUpload_FileLimits(t *testing.T) {
+	big := func(head []byte, n int) []byte {
+		return append(append([]byte{}, head...), make([]byte, n-len(head))...)
+	}
+	storage := &mockStorage{name: "test"}
+	svc := NewService(storage, &mockAssetRepo{}, event.NewBus(mockLogger{}), mockLogger{})
+	if _, err := svc.Upload(context.Background(), UploadInput{Filename: "a.pdf", File: bytes.NewReader(big(pdfHeader, 5000))}); err != nil {
+		t.Fatalf("no limits set: %v", err)
+	}
+	svc.SetFileLimits(100, 1000)
+	for _, c := range []struct {
+		name    string
+		data    []byte
+		private bool
+		err     string
+	}{
+		{"a.pdf", big(pdfHeader, 1000), false, ""},
+		{"a.pdf", big(pdfHeader, 1001), false, "PDF files may be at most 1000 bytes"},
+		{"a.pdf", big(pdfHeader, 1001), true, "PDF files may be at most 1000 bytes"},
+		{"a.jpg", big(jpegHeader, 100), false, ""},
+		{"a.jpg", big(jpegHeader, 101), false, "file exceeds maximum upload size of 100 bytes"},
+		{"a.zip", big(zipHeader, 101), true, "file exceeds maximum upload size of 100 bytes"},
+		{"a.pdf", big(pdfHeader, 500), true, ""},
+	} {
+		_, err := svc.Upload(context.Background(), UploadInput{Filename: c.name, File: bytes.NewReader(c.data), PrivateDownload: c.private})
+		if c.err == "" && err != nil || c.err != "" && (!apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), c.err)) {
+			t.Errorf("%s %d private=%v: %v, want %q", c.name, len(c.data), c.private, err, c.err)
+		}
+	}
+	// A PDF limit below the general one holds only PDFs.
+	svc.SetFileLimits(1000, 100)
+	if _, err := svc.Upload(context.Background(), UploadInput{Filename: "b.jpg", File: bytes.NewReader(big(jpegHeader, 500))}); err != nil {
+		t.Errorf("jpeg 500 under a 100-byte PDF limit: %v", err)
+	}
+	if _, err := svc.Upload(context.Background(), UploadInput{Filename: "b.pdf", File: bytes.NewReader(big(pdfHeader, 101))}); err == nil || !strings.Contains(err.Error(), "at most 100 bytes") {
+		t.Errorf("pdf 101 under a 100-byte PDF limit: %v", err)
+	}
+}
+
+// icoHeader is the ICONDIR magic http.DetectContentType maps to image/x-icon.
+var icoHeader = []byte{0x00, 0x00, 0x01, 0x00, 0x01, 0x00}
+
+func TestUpload_ICO(t *testing.T) {
 	storage := &mockStorage{name: "test"}
 	repo := &mockAssetRepo{}
 	bus := event.NewBus(mockLogger{})
 	svc := NewService(storage, repo, bus, mockLogger{})
-
-	_, err := svc.Upload(context.Background(), UploadInput{
-		Filename: "guide.pdf",
-		File:     bytes.NewReader(pdfHeader),
+	svc.SetImageProcessor(&mockProcessor{}, []domainMedia.ThumbnailPreset{
+		{Name: "small", Width: 150, Height: 150, Fit: "cover"},
 	})
-	if err == nil {
-		t.Fatal("expected error for public PDF upload")
+
+	result, err := svc.Upload(context.Background(), UploadInput{
+		Filename: "favicon.ico",
+		File:     bytes.NewReader(icoHeader),
+	})
+	if err != nil {
+		t.Fatalf("Upload: %v", err)
 	}
-	if len(storage.saved) != 0 {
-		t.Error("file should not be saved for unsupported public type")
+	if result.Asset.MimeType != "image/x-icon" {
+		t.Fatalf("MimeType = %q, want image/x-icon", result.Asset.MimeType)
+	}
+	if len(result.Thumbnails) != 0 {
+		t.Fatalf("Thumbnails = %v, want none for ico", result.Thumbnails)
+	}
+	if len(storage.saved) != 1 {
+		t.Fatalf("saved = %d, want 1 (no resize outputs)", len(storage.saved))
 	}
 }
 
@@ -338,7 +417,7 @@ func TestList(t *testing.T) {
 	bus := event.NewBus(mockLogger{})
 	svc := NewService(storage, repo, bus, mockLogger{})
 
-	views, err := svc.List(context.Background(), 0, 20)
+	views, err := svc.List(context.Background(), domainMedia.ListFilter{Limit: 20})
 	if err != nil {
 		t.Fatalf("List: %v", err)
 	}
@@ -594,6 +673,8 @@ func TestDelete_ZeroAttachmentsAllows(t *testing.T) {
 	bus := event.NewBus(mockLogger{})
 	svc := NewService(storage, repo, bus, mockLogger{}).
 		WithAssetAttachments(mockAssetAttachments{count: 0}).
+		WithProductImages(&fakeProductImages{}).
+		WithAssetUses(&fakeAssetUses{}).
 		WithAssetGrants(mockAssetGrants{count: 0})
 
 	if err := svc.Delete(context.Background(), "asset-1"); err != nil {
@@ -625,6 +706,8 @@ func TestDelete_DeletesAssetRowBeforeBlob(t *testing.T) {
 	bus := event.NewBus(mockLogger{})
 	svc := NewService(storage, repo, bus, mockLogger{}).
 		WithAssetAttachments(mockAssetAttachments{count: 0}).
+		WithProductImages(&fakeProductImages{}).
+		WithAssetUses(&fakeAssetUses{}).
 		WithAssetGrants(mockAssetGrants{count: 0})
 
 	if err := svc.Delete(context.Background(), "asset-1"); err != nil {
@@ -646,6 +729,8 @@ func TestDelete_LiveGrantRejects_PreservesExpiredRows(t *testing.T) {
 	bus := event.NewBus(mockLogger{})
 	svc := NewService(storage, repo, bus, mockLogger{}).
 		WithAssetAttachments(mockAssetAttachments{count: 0}).
+		WithProductImages(&fakeProductImages{}).
+		WithAssetUses(&fakeAssetUses{}).
 		WithAssetGrants(grants)
 
 	err = svc.Delete(context.Background(), "asset-1")
@@ -671,6 +756,8 @@ func TestDelete_LiveGrantInTx_RollsBackPurge(t *testing.T) {
 	bus := event.NewBus(mockLogger{})
 	svc := NewService(storage, repo, bus, mockLogger{}).
 		WithAssetAttachments(mockAssetAttachments{count: 0}).
+		WithProductImages(&fakeProductImages{}).
+		WithAssetUses(&fakeAssetUses{}).
 		WithAssetGrants(grants).
 		WithTxStarter(mediaFakeTxDB())
 
@@ -706,6 +793,8 @@ func TestDelete_BlobFailureAfterRowDelete_PublishesEventReturnsNil(t *testing.T)
 	})
 	svc := NewService(storage, repo, bus, log).
 		WithAssetAttachments(mockAssetAttachments{count: 0}).
+		WithProductImages(&fakeProductImages{}).
+		WithAssetUses(&fakeAssetUses{}).
 		WithAssetGrants(mockAssetGrants{count: 0})
 
 	if err := svc.Delete(context.Background(), "asset-1"); err != nil {
@@ -971,5 +1060,38 @@ func TestUpload_WebPDisabled(t *testing.T) {
 	}
 	if len(result.Thumbnails) != 1 {
 		t.Errorf("thumbnail URLs = %d, want 1", len(result.Thumbnails))
+	}
+}
+
+func TestService_PublicImageURL_RejectsPrivatePath(t *testing.T) {
+	repo := &mockAssetRepo{findByID: map[string]*domainMedia.Asset{
+		"priv": {ID: "priv", Path: "private/downloads/x/y.pdf", Filename: "y.pdf", MimeType: "application/pdf", Size: 1},
+	}}
+	svc := NewService(&mockStorage{name: "local"}, repo, event.NewBus(mockLogger{}), mockLogger{})
+	_, err := svc.PublicImageURL(context.Background(), "priv")
+	if err == nil || !apperror.Is(err, apperror.CodeValidation) {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestService_PublicImageURL_RejectsPDF(t *testing.T) {
+	repo := &mockAssetRepo{findByID: map[string]*domainMedia.Asset{
+		"doc": {ID: "doc", Path: "uploads/doc/manual.pdf", Filename: "manual.pdf", MimeType: "application/pdf", Size: 1},
+	}}
+	svc := NewService(&mockStorage{name: "local"}, repo, event.NewBus(mockLogger{}), mockLogger{})
+	_, err := svc.PublicImageURL(context.Background(), "doc")
+	if err == nil || !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "not an image") {
+		t.Fatalf("err=%v", err)
+	}
+}
+
+func TestService_PublicImageURL_OK(t *testing.T) {
+	repo := &mockAssetRepo{findByID: map[string]*domainMedia.Asset{
+		"a1": {ID: "a1", Path: "uploads/a1/logo.png", Filename: "logo.png", MimeType: "image/png", Size: 1},
+	}}
+	svc := NewService(&mockStorage{name: "local"}, repo, event.NewBus(mockLogger{}), mockLogger{})
+	u, err := svc.PublicImageURL(context.Background(), "a1")
+	if err != nil || u != "/media/uploads/a1/logo.png" {
+		t.Fatalf("u=%q err=%v", u, err)
 	}
 }

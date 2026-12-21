@@ -21,6 +21,7 @@ import (
 	"github.com/akarso/shopanda/internal/domain/rbac"
 	"github.com/akarso/shopanda/internal/domain/search"
 	"github.com/akarso/shopanda/internal/domain/shipping"
+	"github.com/akarso/shopanda/internal/domain/store"
 	"github.com/akarso/shopanda/internal/domain/tax"
 	"github.com/akarso/shopanda/internal/platform/cli"
 	"github.com/akarso/shopanda/internal/platform/config"
@@ -76,10 +77,15 @@ type App struct {
 	requeuedHooks    []RequeuedHook
 	paymentRegistry  *payment.ProviderRegistry
 	shippingRegistry *shipping.ProviderRegistry
-	mediaStorage     media.Storage // plugin-registered backend (RegisterMediaStorage)
-	boundMedia       media.Storage // composition-root bind after resolve
+	paymentOwnersMu  sync.RWMutex
+	paymentOwners    map[string]string // payment method code -> registering plugin
+	mediaStorage     media.Storage     // plugin-registered backend (RegisterMediaStorage)
+	boundMedia       media.Storage     // composition-root bind after resolve
 	taxCalculator    tax.Calculator
 	mailSender       mail.Mailer
+
+	taxIdentifierTypes   *store.TaxIdentifierTypeRegistry
+	taxIdentifierTypesMu sync.Mutex
 
 	configRegistry *ConfigRegistry
 

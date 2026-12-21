@@ -18,8 +18,14 @@ import (
 // StoreAdminHandler serves store write endpoints.
 type StoreAdminHandler struct {
 	repo    store.StoreRepository
+	copier  store.StoreCopier
 	bus     *event.Bus
 	auditor *admin.Auditor
+}
+
+// SetCopier wires the store copy port used by Copy (PR-1986).
+func (h *StoreAdminHandler) SetCopier(c store.StoreCopier) {
+	h.copier = c
 }
 
 // NewStoreAdminHandler creates a StoreAdminHandler with a default info-level
@@ -65,6 +71,8 @@ type createStoreRequest struct {
 	Language  string `json:"language"`
 	Domain    string `json:"domain"`
 	IsDefault *bool  `json:"is_default"`
+	// ExtraLanguages are the other languages the store offers (PR-2230).
+	ExtraLanguages []string `json:"extra_languages"`
 }
 
 type updateStoreRequest struct {
@@ -75,6 +83,8 @@ type updateStoreRequest struct {
 	Language  *string `json:"language"`
 	Domain    *string `json:"domain"`
 	IsDefault *bool   `json:"is_default"`
+	// ExtraLanguages replaces the list when present ([] clears it).
+	ExtraLanguages *[]string `json:"extra_languages"`
 }
 
 // List handles GET /api/v1/admin/stores.
@@ -114,6 +124,12 @@ func (h *StoreAdminHandler) Create() http.HandlerFunc {
 		}
 		if req.IsDefault != nil && *req.IsDefault {
 			s.IsDefault = true
+		}
+		if err := s.SetExtraLanguages(req.ExtraLanguages); err != nil {
+			verr := apperror.Validation(err.Error())
+			h.audit(r, admin.AuditStoreCreate, "", nil, verr)
+			httpshared.JSONError(w, verr)
+			return
 		}
 
 		if err := h.repo.Create(r.Context(), &s); err != nil {
@@ -223,6 +239,18 @@ func (h *StoreAdminHandler) Update() http.HandlerFunc {
 		if req.IsDefault != nil {
 			s.IsDefault = *req.IsDefault
 		}
+		// Checked after language: the primary language may not also be an
+		// extra one (PR-2230).
+		extras := s.ExtraLanguages
+		if req.ExtraLanguages != nil {
+			extras = *req.ExtraLanguages
+		}
+		if err := s.SetExtraLanguages(extras); err != nil {
+			verr := apperror.Validation(err.Error())
+			h.audit(r, admin.AuditStoreUpdate, sid, nil, verr)
+			httpshared.JSONError(w, verr)
+			return
+		}
 
 		if err := h.repo.Update(r.Context(), s); err != nil {
 			h.audit(r, admin.AuditStoreUpdate, sid, nil, err)
@@ -238,6 +266,88 @@ func (h *StoreAdminHandler) Update() http.HandlerFunc {
 		}))
 
 		httpshared.JSON(w, http.StatusOK, map[string]interface{}{
+			"store": s,
+		})
+	}
+}
+
+type copyStoreRequest struct {
+	Code string `json:"code"`
+	Name string `json:"name"`
+}
+
+// Copy handles POST /api/v1/admin/stores/{id}/copy (PR-1986). It creates a
+// store from the source store's settings: the store record (new code, name
+// or the source name, blank domain, never default) and its per-store settings
+// rows. Prices and products are not copied.
+func (h *StoreAdminHandler) Copy() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		sid := r.PathValue("id")
+		if h.copier == nil {
+			err := apperror.Unavailable("store copy is not available")
+			h.audit(r, admin.AuditStoreCopy, sid, nil, err)
+			httpshared.JSONError(w, err)
+			return
+		}
+		var req copyStoreRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			verr := apperror.Validation("invalid request body")
+			h.audit(r, admin.AuditStoreCopy, sid, nil, verr)
+			httpshared.JSONError(w, verr)
+			return
+		}
+		code := strings.TrimSpace(req.Code)
+		if code == "" {
+			verr := apperror.Validation("code is required")
+			h.audit(r, admin.AuditStoreCopy, sid, nil, verr)
+			httpshared.JSONError(w, verr)
+			return
+		}
+
+		src, err := h.repo.FindByID(r.Context(), sid)
+		if err != nil {
+			h.audit(r, admin.AuditStoreCopy, sid, nil, err)
+			httpshared.JSONError(w, err)
+			return
+		}
+		if src == nil {
+			nf := apperror.NotFound("store not found")
+			h.audit(r, admin.AuditStoreCopy, sid, nil, nf)
+			httpshared.JSONError(w, nf)
+			return
+		}
+
+		name := strings.TrimSpace(req.Name)
+		if name == "" {
+			name = src.Name
+		}
+		s, err := store.NewStore(id.New(), code, name, src.Currency, src.Country, src.Language, "")
+		if err == nil {
+			err = s.SetExtraLanguages(src.ExtraLanguages)
+		}
+		if err != nil {
+			verr := apperror.Validation(err.Error())
+			h.audit(r, admin.AuditStoreCopy, sid, nil, verr)
+			httpshared.JSONError(w, verr)
+			return
+		}
+
+		details := map[string]interface{}{"code": s.Code, "source_store_id": src.ID}
+		if err := h.copier.CopySettings(r.Context(), src.ID, &s); err != nil {
+			h.audit(r, admin.AuditStoreCopy, s.ID, details, err)
+			httpshared.JSONError(w, err)
+			return
+		}
+
+		h.audit(r, admin.AuditStoreCopy, s.ID, details, nil)
+
+		_ = h.bus.Publish(r.Context(), event.New("store.created", "store.admin", map[string]interface{}{
+			"store_id":        s.ID,
+			"code":            s.Code,
+			"source_store_id": src.ID,
+		}))
+
+		httpshared.JSON(w, http.StatusCreated, map[string]interface{}{
 			"store": s,
 		})
 	}

@@ -2,9 +2,11 @@ package postgres_test
 
 import (
 	"context"
+	"os"
 	"testing"
 
 	"github.com/akarso/shopanda/internal/infrastructure/postgres"
+	"github.com/akarso/shopanda/internal/platform/id"
 	"github.com/akarso/shopanda/internal/platform/migrate"
 )
 
@@ -227,5 +229,99 @@ func TestConfigRepo_SetMany_RollbackOnError(t *testing.T) {
 	}
 	if val != nil {
 		t.Fatalf("value = %v, want nil after rollback", val)
+	}
+}
+
+func TestMigration154_CopiesPromotionTimeZoneToLocale(t *testing.T) {
+	repo := setupConfigRepo(t)
+	db := testDB(t)
+	ctx := context.Background()
+	stmt, err := os.ReadFile("../../../migrations/154_copy_promotion_time_zone_to_locale.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	run := func() {
+		t.Helper()
+		if _, err := db.Exec(string(stmt)); err != nil {
+			t.Fatalf("run migration: %v", err)
+		}
+	}
+	get := func(key string) interface{} {
+		t.Helper()
+		v, err := repo.Get(ctx, key)
+		if err != nil {
+			t.Fatalf("Get %s: %v", key, err)
+		}
+		return v
+	}
+
+	// Nothing to copy.
+	run()
+	if v := get("locale.time_zone"); v != nil {
+		t.Fatalf("locale.time_zone = %v, want unset", v)
+	}
+
+	if err := repo.Set(ctx, "marketing.promotions.time_zone", "America/New_York"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	run()
+	if v := get("locale.time_zone"); v != "America/New_York" {
+		t.Fatalf("locale.time_zone = %v, want America/New_York", v)
+	}
+	if v := get("marketing.promotions.time_zone"); v != "America/New_York" {
+		t.Fatalf("old key = %v, want kept", v)
+	}
+
+	// A value already set under the new key wins; a re-run changes nothing.
+	if err := repo.Set(ctx, "locale.time_zone", "Asia/Tokyo"); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	run()
+	if v := get("locale.time_zone"); v != "Asia/Tokyo" {
+		t.Fatalf("locale.time_zone = %v, want Asia/Tokyo kept", v)
+	}
+}
+
+// PR-1913g: migration 159 pins every existing store to "prices exclude
+// tax", keeps a store's own value, and leaves stores created later unset
+// (they read the default, on).
+func TestMigration159_PinsExistingStoresTaxExclusive(t *testing.T) {
+	repo := setupConfigRepo(t)
+	db := testDB(t)
+	ctx := context.Background()
+	stmt, err := os.ReadFile("../../../migrations/159_pin_existing_stores_tax_exclusive.sql")
+	if err != nil {
+		t.Fatalf("read migration: %v", err)
+	}
+	pinned, own, later := "tx-"+id.New()[:8], "tx-"+id.New()[:8], "tx-"+id.New()[:8]
+	t.Cleanup(func() { db.Exec("DELETE FROM stores WHERE id IN ($1, $2, $3)", pinned, own, later) })
+	for _, sid := range []string{pinned, own} {
+		mustExec(t, db, "INSERT INTO stores (id, code, name, currency, country) VALUES ($1,$1,'Tax test','PLN','PL')", sid)
+	}
+	if err := repo.Set(ctx, "store::"+own+"::tax.included", true); err != nil {
+		t.Fatalf("Set: %v", err)
+	}
+	for i := 0; i < 2; i++ { // idempotent
+		if _, err := db.Exec(string(stmt)); err != nil {
+			t.Fatalf("run migration: %v", err)
+		}
+	}
+	mustExec(t, db, "INSERT INTO stores (id, code, name, currency, country) VALUES ($1,$1,'Tax test','PLN','PL')", later)
+
+	for _, tc := range []struct {
+		store string
+		want  interface{}
+	}{
+		{pinned, false},
+		{own, true},
+		{later, nil},
+	} {
+		v, err := repo.Get(ctx, "store::"+tc.store+"::tax.included")
+		if err != nil {
+			t.Fatalf("Get: %v", err)
+		}
+		if v != tc.want {
+			t.Fatalf("store %s tax.included = %v, want %v", tc.store, v, tc.want)
+		}
 	}
 }

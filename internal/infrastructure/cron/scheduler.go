@@ -21,6 +21,7 @@ var (
 // Logger is the logging interface used by the scheduler.
 type Logger interface {
 	Info(msg string, fields map[string]interface{})
+	Warn(msg string, fields map[string]interface{})
 	Error(msg string, err error, fields map[string]interface{})
 }
 
@@ -42,7 +43,17 @@ type Scheduler struct {
 	stopMu   sync.RWMutex // guards stopped, closing the wg.Add/Wait race (see tryAdd)
 	stopped  bool
 	wg       sync.WaitGroup
+
+	// now is the wall clock (time.Now outside tests).
+	now func() time.Time
+	// lastMinute is the last minute tick evaluated (zero before the first
+	// tick). Only the Start goroutine (or a test calling tick) touches it.
+	lastMinute time.Time
 }
+
+// maxCatchUpMinutes is how many missed minutes one tick still evaluates
+// (D15). Older missed minutes are skipped with a warning.
+const maxCatchUpMinutes = 5
 
 // isEnabledTimeout bounds each tick's override-check round-trip. The tick
 // loop is single-threaded (one Start goroutine evaluates every entry in
@@ -76,6 +87,7 @@ func New(log Logger, opts ...Option) *Scheduler {
 	s := &Scheduler{
 		log:  log,
 		stop: make(chan struct{}),
+		now:  time.Now,
 	}
 	for _, opt := range opts {
 		opt(s)
@@ -129,38 +141,24 @@ func (s *Scheduler) Start(ctx context.Context) {
 		}
 	}
 
-	// Align to the start of the next minute.
-	now := time.Now()
-	next := now.Truncate(time.Minute).Add(time.Minute)
-	alignTimer := time.NewTimer(time.Until(next))
-	defer alignTimer.Stop()
-
-	select {
-	case <-ctx.Done():
-		s.log.Info("scheduler.stopped", map[string]interface{}{"reason": "context"})
-		return
-	case <-s.stop:
-		s.log.Info("scheduler.stopped", map[string]interface{}{"reason": "stop"})
-		return
-	case <-alignTimer.C:
-	}
-
-	s.tick(time.Now())
-
-	ticker := time.NewTicker(time.Minute)
-	defer ticker.Stop()
-
+	// Re-arm a timer to the next wall-clock minute after every tick (not a
+	// fixed time.Ticker), so a clock step does not leave ticks landing
+	// mid-minute.
 	for {
+		now := s.now()
+		timer := time.NewTimer(now.Truncate(time.Minute).Add(time.Minute).Sub(now))
 		select {
 		case <-ctx.Done():
+			timer.Stop()
 			s.log.Info("scheduler.stopped", map[string]interface{}{"reason": "context"})
 			return
 		case <-s.stop:
+			timer.Stop()
 			s.log.Info("scheduler.stopped", map[string]interface{}{"reason": "stop"})
 			return
-		case t := <-ticker.C:
-			s.tick(t)
+		case <-timer.C:
 		}
+		s.tick(s.now())
 	}
 }
 
@@ -195,11 +193,49 @@ func (s *Scheduler) tryAdd() bool {
 	return true
 }
 
+// dueMinutes returns the minutes a tick at t must evaluate and records t's
+// minute as evaluated. A minute is never evaluated twice (clock stepped
+// back, or two ticks in one minute); after a gap only the
+// maxCatchUpMinutes most recent minutes are returned and the rest are
+// logged as skipped.
+func (s *Scheduler) dueMinutes(t time.Time) []time.Time {
+	cur := t.Truncate(time.Minute)
+	if s.lastMinute.IsZero() {
+		s.lastMinute = cur
+		return []time.Time{cur}
+	}
+	if !cur.After(s.lastMinute) {
+		return nil
+	}
+	from := s.lastMinute.Add(time.Minute)
+	s.lastMinute = cur
+	oldestKept := cur.Add(-(maxCatchUpMinutes - 1) * time.Minute)
+	if from.Before(oldestKept) {
+		skippedTo := oldestKept.Add(-time.Minute)
+		s.log.Warn("scheduler.minutes.skipped", map[string]interface{}{
+			"count": int(skippedTo.Sub(from)/time.Minute) + 1,
+			"from":  from,
+			"to":    skippedTo,
+		})
+		from = oldestKept
+	}
+	var minutes []time.Time
+	for m := from; !m.After(cur); m = m.Add(time.Minute) {
+		minutes = append(minutes, m)
+	}
+	return minutes
+}
+
 func (s *Scheduler) tick(t time.Time) {
+	minutes := s.dueMinutes(t)
 	var matched []entry
 	for _, e := range s.entries {
-		if e.expr.matches(t) {
-			matched = append(matched, e)
+		for _, m := range minutes {
+			if e.expr.matches(m) {
+				// Once per tick, even if several caught-up minutes match.
+				matched = append(matched, e)
+				break
+			}
 		}
 	}
 	if len(matched) == 0 {
@@ -323,9 +359,12 @@ type cronExpr struct {
 }
 
 // matches returns true if the time t satisfies the cron expression.
+// Fields are read in UTC, whatever the process time zone (PR-2212): a
+// spec's "3" is 03:00 UTC on every host.
 // DOM and DOW follow Vixie cron semantics: when both are restricted (non-*),
 // the day matches if either DOM or DOW matches.
 func (c *cronExpr) matches(t time.Time) bool {
+	t = t.UTC()
 	if !c.minute.contains(t.Minute()) || !c.hour.contains(t.Hour()) || !c.month.contains(int(t.Month())) {
 		return false
 	}
@@ -344,7 +383,7 @@ func (c *cronExpr) matches(t time.Time) bool {
 // syntactically valid but practically impossible spec; returns the zero
 // Time if no match is found within the bound.
 func (c *cronExpr) next(after time.Time) time.Time {
-	t := after.Truncate(time.Minute).Add(time.Minute)
+	t := after.UTC().Truncate(time.Minute).Add(time.Minute)
 	const maxLookahead = 4 * 366 * 24 * 60 // ~4 years of minutes
 	for i := 0; i < maxLookahead; i++ {
 		if c.matches(t) {

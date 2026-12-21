@@ -14,17 +14,19 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
-const maxListLimit = 100
+const maxListLimit = maxGridLimit
 
 // productSelectColumns is the column list for product scans (keep in sync with scanProduct).
 const productSelectColumns = `id, name, slug, description, status, type, pricing_mode, stock_mode, explode_order_lines,
 		requires_linked_parent,
 		visibility_catalog_mode, visibility_search_mode, visibility_individually_mode, visibility_purchasable_mode,
+		has_weight, weight_grams, tax_class, attribute_group,
 		attributes, created_at, updated_at`
 
 const productSelectColumnsPrefixed = `p.id, p.name, p.slug, p.description, p.status, p.type, p.pricing_mode, p.stock_mode, p.explode_order_lines,
 		p.requires_linked_parent,
 		p.visibility_catalog_mode, p.visibility_search_mode, p.visibility_individually_mode, p.visibility_purchasable_mode,
+		p.has_weight, p.weight_grams, p.tax_class, p.attribute_group,
 		p.attributes, p.created_at, p.updated_at`
 
 // Compile-time check that ProductRepo implements catalog.ProductRepository.
@@ -192,6 +194,47 @@ func (r *ProductRepo) ListByIDs(ctx context.Context, ids []string) (map[string]*
 
 // FindBySlug returns a product by its slug.
 // Returns (nil, nil) when no product matches the slug.
+// ListUsingImage returns up to limit products of any status whose featured
+// image or gallery shows the asset: matched by asset id, or by url (typed
+// image URLs have no id). Only ID, Name and Slug are set; ordered by name.
+// Media delete refuses such an asset (PR-2124).
+func (r *ProductRepo) ListUsingImage(ctx context.Context, assetID, url string, limit int) ([]catalog.Product, error) {
+	if assetID == "" || limit <= 0 {
+		return nil, nil
+	}
+	const q = `SELECT id, name, slug FROM products
+		WHERE attributes->>'image_asset_id' = $1
+		   OR ($2 <> '' AND attributes->>'image_url' = $2)
+		   OR (jsonb_typeof(attributes->'gallery_images') = 'array' AND (
+		          attributes->'gallery_images' @> jsonb_build_array(jsonb_build_object('asset_id', $1::text))
+		       OR ($2 <> '' AND attributes->'gallery_images' @> jsonb_build_array(jsonb_build_object('url', $2::text)))))
+		ORDER BY name, slug
+		LIMIT $3`
+	var querier interface {
+		QueryContext(context.Context, string, ...interface{}) (*sql.Rows, error)
+	} = r.db
+	if r.tx != nil {
+		querier = r.tx
+	}
+	rows, err := querier.QueryContext(ctx, q, assetID, url, limit)
+	if err != nil {
+		return nil, fmt.Errorf("product_repo: list using image: %w", err)
+	}
+	defer rows.Close()
+	var out []catalog.Product
+	for rows.Next() {
+		var p catalog.Product
+		if err := rows.Scan(&p.ID, &p.Name, &p.Slug); err != nil {
+			return nil, fmt.Errorf("product_repo: list using image scan: %w", err)
+		}
+		out = append(out, p)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("product_repo: list using image rows: %w", err)
+	}
+	return out, nil
+}
+
 func (r *ProductRepo) FindBySlug(ctx context.Context, slug string) (*catalog.Product, error) {
 	q := `SELECT ` + productSelectColumns + `
 		FROM products WHERE slug = $1`
@@ -219,6 +262,77 @@ func (r *ProductRepo) FindBySlug(ctx context.Context, slug string) (*catalog.Pro
 	return p, nil
 }
 
+// productWeightMissingSQL mirrors catalog.Product.ShipsByWeight and
+// CartWeight: virtual and downloadable never ship by weight.
+const productWeightMissingSQL = `has_weight
+		AND type NOT IN ('virtual', 'downloadable')
+		AND weight_grams IS NULL
+		AND (NOT EXISTS (SELECT 1 FROM variants v WHERE v.product_id = products.id)
+			OR EXISTS (SELECT 1 FROM variants v WHERE v.product_id = products.id AND v.weight_grams IS NULL))`
+
+// productSearchSQL matches name, slug or a variant SKU; %s is the pattern
+// placeholder, already wrapped in % and LIKE-escaped.
+const productSearchSQL = `(name ILIKE %[1]s ESCAPE '\'
+		OR slug ILIKE %[1]s ESCAPE '\'
+		OR EXISTS (SELECT 1 FROM variants v WHERE v.product_id = products.id AND v.sku ILIKE %[1]s ESCAPE '\'))`
+
+// productInCategorySQL matches products assigned to category %s.
+const productInCategorySQL = `EXISTS (SELECT 1 FROM product_categories pc WHERE pc.product_id = products.id AND pc.category_id = %s)`
+
+// productListWhere builds the WHERE terms and args shared by List and Count.
+func productListWhere(ctx context.Context, filter catalog.ListFilter) ([]string, []interface{}, error) {
+	if filter.Type != "" && !filter.Type.IsValid() {
+		return nil, nil, apperror.Validation(catalog.InvalidTypeMessage(filter.Type))
+	}
+	if !filter.Stock.IsValid() {
+		return nil, nil, apperror.Validation(catalog.InvalidStockFilterMessage)
+	}
+	types := make([]string, 0, len(filter.Types))
+	for _, t := range filter.Types {
+		if !t.IsValid() {
+			return nil, nil, apperror.Validation(catalog.InvalidTypeMessage(t))
+		}
+		types = append(types, string(t))
+	}
+	var where []string
+	args := make([]interface{}, 0, 8)
+	next := func(v interface{}) string {
+		args = append(args, v)
+		return fmt.Sprintf("$%d", len(args))
+	}
+	if !productReadIncludeNonActive(ctx, filter) {
+		where = append(where, "status = "+next(string(catalog.StatusActive)))
+	}
+	if filter.Type != "" {
+		where = append(where, "type = "+next(string(filter.Type)))
+	}
+	if len(types) > 0 {
+		where = append(where, "type = ANY("+next(types)+")")
+	}
+	if filter.WeightMissing {
+		where = append(where, productWeightMissingSQL)
+	}
+	if s := strings.TrimSpace(filter.Search); s != "" {
+		where = append(where, fmt.Sprintf(productSearchSQL, next("%"+escapeLike(s)+"%")))
+	}
+	if s := strings.TrimSpace(filter.SKU); s != "" {
+		where = append(where, fmt.Sprintf(`EXISTS (SELECT 1 FROM variants v WHERE v.product_id = products.id AND v.sku ILIKE %s ESCAPE '\')`, next("%"+escapeLike(s)+"%")))
+	}
+	if s := strings.TrimSpace(filter.Name); s != "" {
+		where = append(where, fmt.Sprintf(`name ILIKE %s ESCAPE '\'`, next("%"+escapeLike(s)+"%")))
+	}
+	if c := strings.TrimSpace(filter.CategoryID); c != "" {
+		where = append(where, fmt.Sprintf(productInCategorySQL, next(c)))
+	}
+	if c := strings.TrimSpace(filter.NotInCategoryID); c != "" {
+		where = append(where, "NOT "+fmt.Sprintf(productInCategorySQL, next(c)))
+	}
+	if filter.Stock != "" {
+		where = append(where, productStockFilterSQL("products", filter.Stock))
+	}
+	return where, args, nil
+}
+
 // List returns a page of products ordered by created_at desc.
 func (r *ProductRepo) List(ctx context.Context, filter catalog.ListFilter) ([]catalog.Product, error) {
 	if filter.Offset < 0 {
@@ -232,20 +346,9 @@ func (r *ProductRepo) List(ctx context.Context, filter catalog.ListFilter) ([]ca
 		limit = maxListLimit
 	}
 
-	if filter.Type != "" && !filter.Type.IsValid() {
-		return nil, apperror.Validation(catalog.InvalidTypeMessage(filter.Type))
-	}
-
-	includeNonActive := productReadIncludeNonActive(ctx, filter)
-	var where []string
-	args := make([]interface{}, 0, 4)
-	if !includeNonActive {
-		where = append(where, fmt.Sprintf("status = $%d", len(args)+1))
-		args = append(args, string(catalog.StatusActive))
-	}
-	if filter.Type != "" {
-		where = append(where, fmt.Sprintf("type = $%d", len(args)+1))
-		args = append(args, string(filter.Type))
+	where, args, err := productListWhere(ctx, filter)
+	if err != nil {
+		return nil, err
 	}
 	limitArg := len(args) + 1
 	offsetArg := len(args) + 2
@@ -259,7 +362,6 @@ func (r *ProductRepo) List(ctx context.Context, filter catalog.ListFilter) ([]ca
 	q += fmt.Sprintf(` ORDER BY created_at DESC, id DESC LIMIT $%d OFFSET $%d`, limitArg, offsetArg)
 
 	var rows *sql.Rows
-	var err error
 	if r.tx != nil {
 		rows, err = r.tx.QueryContext(ctx, q, args...)
 	} else {
@@ -284,6 +386,29 @@ func (r *ProductRepo) List(ctx context.Context, filter catalog.ListFilter) ([]ca
 	return products, nil
 }
 
+// Count returns how many products the filter matches (Offset and Limit are
+// ignored), under the same read scope as List (PR-1918).
+func (r *ProductRepo) Count(ctx context.Context, filter catalog.ListFilter) (int, error) {
+	where, args, err := productListWhere(ctx, filter)
+	if err != nil {
+		return 0, err
+	}
+	q := `SELECT COUNT(*) FROM products`
+	if len(where) > 0 {
+		q += ` WHERE ` + strings.Join(where, " AND ")
+	}
+	var n int
+	if r.tx != nil {
+		err = r.tx.QueryRowContext(ctx, q, args...).Scan(&n)
+	} else {
+		err = r.db.QueryRowContext(ctx, q, args...).Scan(&n)
+	}
+	if err != nil {
+		return 0, fmt.Errorf("product_repo: count: %w", err)
+	}
+	return n, nil
+}
+
 // Create persists a new product.
 func (r *ProductRepo) Create(ctx context.Context, p *catalog.Product) error {
 	if err := validateProduct(p); err != nil {
@@ -298,8 +423,8 @@ func (r *ProductRepo) Create(ctx context.Context, p *catalog.Product) error {
 		id, name, slug, description, status, type, pricing_mode, stock_mode, explode_order_lines,
 		requires_linked_parent,
 		visibility_catalog_mode, visibility_search_mode, visibility_individually_mode, visibility_purchasable_mode,
-		attributes, created_at, updated_at
-	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`
+		attributes, created_at, updated_at, has_weight, weight_grams, tax_class, attribute_group
+	) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21)`
 
 	var execer interface {
 		ExecContext(context.Context, string, ...interface{}) (sql.Result, error)
@@ -314,7 +439,8 @@ func (r *ProductRepo) Create(ctx context.Context, p *catalog.Product) error {
 		p.RequiresLinkedParent,
 		string(p.VisibilityModes.Catalog), string(p.VisibilityModes.Search),
 		string(p.VisibilityModes.Individually), string(p.VisibilityModes.Purchasable),
-		attrs, p.CreatedAt, p.UpdatedAt,
+		attrs, p.CreatedAt, p.UpdatedAt, p.HasWeight, nullableWeight(p.WeightGrams), nullableTaxClass(p.TaxClass),
+		nullableAttributeGroup(p.AttributeGroup),
 	)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -355,7 +481,8 @@ func (r *ProductRepo) Update(ctx context.Context, p *catalog.Product) error {
 			requires_linked_parent = $9,
 			visibility_catalog_mode = $10, visibility_search_mode = $11,
 			visibility_individually_mode = $12, visibility_purchasable_mode = $13,
-			attributes = $14, updated_at = $15
+			attributes = $14, updated_at = $15,
+			has_weight = $17, weight_grams = $18, tax_class = $19, attribute_group = $20
 		WHERE id = $16`
 
 	var execer interface {
@@ -371,7 +498,8 @@ func (r *ProductRepo) Update(ctx context.Context, p *catalog.Product) error {
 		p.RequiresLinkedParent,
 		string(p.VisibilityModes.Catalog), string(p.VisibilityModes.Search),
 		string(p.VisibilityModes.Individually), string(p.VisibilityModes.Purchasable),
-		attrs, updatedAt, p.ID,
+		attrs, updatedAt, p.ID, p.HasWeight, nullableWeight(p.WeightGrams), nullableTaxClass(p.TaxClass),
+		nullableAttributeGroup(p.AttributeGroup),
 	)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -436,12 +564,16 @@ func (r *ProductRepo) scanProduct(s scanner) (*catalog.Product, error) {
 	var requiresLinkedParent bool
 	var catalogMode, searchMode, individuallyMode, purchasableMode string
 	var attrsJSON []byte
+	var weightGrams sql.NullInt64
+	var taxClass sql.NullString
+	var attributeGroup sql.NullString
 
 	err := s.Scan(
 		&p.ID, &p.Name, &p.Slug, &p.Description,
 		&status, &productType, &pricingMode, &stockMode, &explodeOrderLines,
 		&requiresLinkedParent,
 		&catalogMode, &searchMode, &individuallyMode, &purchasableMode,
+		&p.HasWeight, &weightGrams, &taxClass, &attributeGroup,
 		&attrsJSON, &p.CreatedAt, &p.UpdatedAt,
 	)
 	if err != nil {
@@ -454,6 +586,9 @@ func (r *ProductRepo) scanProduct(s scanner) (*catalog.Product, error) {
 	p.StockMode = catalog.StockMode(stockMode)
 	p.ExplodeOrderLines = explodeOrderLines
 	p.RequiresLinkedParent = requiresLinkedParent
+	p.WeightGrams = weightFromNull(weightGrams)
+	p.TaxClass = taxClass.String
+	p.AttributeGroup = attributeGroup.String
 	p.VisibilityModes = catalog.VisibilityAxes{
 		Catalog:      catalog.VisibilityMode(catalogMode),
 		Search:       catalog.VisibilityMode(searchMode),
@@ -617,4 +752,36 @@ func (r *ProductRepo) ListCategoryIDsByProduct(ctx context.Context, productID st
 		return nil, fmt.Errorf("product_repo: list category ids by product rows: %w", err)
 	}
 	return ids, nil
+}
+
+// nullableWeight maps an optional weight (grams) to a SQL parameter (PR-1992).
+func nullableWeight(g *int64) interface{} {
+	if g == nil {
+		return nil
+	}
+	return *g
+}
+
+func weightFromNull(n sql.NullInt64) *int64 {
+	if !n.Valid {
+		return nil
+	}
+	g := n.Int64
+	return &g
+}
+
+// nullableTaxClass stores "" (shop default) as NULL (PR-1913e).
+func nullableTaxClass(class string) interface{} {
+	if class == "" {
+		return nil
+	}
+	return class
+}
+
+// nullableAttributeGroup stores "" (no group chosen) as NULL (PR-2157).
+func nullableAttributeGroup(code string) interface{} {
+	if code == "" {
+		return nil
+	}
+	return code
 }

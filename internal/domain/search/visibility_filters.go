@@ -14,6 +14,15 @@ const (
 	FilterPurchasable      = "purchasable"
 	FilterType             = "type"
 	FilterStatus           = "status"
+	// FilterHideZeroStock (PR-1983), when true, leaves out products whose
+	// zero stock display is "hide" and that have nothing to sell.
+	// Storefront listings, search and suggest always set it.
+	FilterHideZeroStock = "hide_zero_stock"
+	// FilterInStock (PR-1983b), when true, keeps only products whose
+	// Product.InStock is true: stock above zero, or stock not tracked.
+	// Products only on backorder are left out. The storefront "In stock
+	// only" filter sets it.
+	FilterInStock = "in_stock"
 )
 
 // Visibility axis strings for ApplyVisibilityAxisFilter — kept in the search
@@ -59,6 +68,28 @@ func ApplySuggestVisibilityAxisFilter(q *SuggestQuery, axis string) {
 	case VisibilityFilterCatalog:
 		q.Filters[FilterVisibleInCatalog] = true
 	}
+}
+
+// HideZeroStock sets FilterHideZeroStock on q (PR-1983).
+func HideZeroStock(q *SearchQuery) {
+	if q == nil {
+		return
+	}
+	if q.Filters == nil {
+		q.Filters = map[string]interface{}{}
+	}
+	q.Filters[FilterHideZeroStock] = true
+}
+
+// HideZeroStockSuggest sets FilterHideZeroStock on a SuggestQuery.
+func HideZeroStockSuggest(q *SuggestQuery) {
+	if q == nil {
+		return
+	}
+	if q.Filters == nil {
+		q.Filters = map[string]interface{}{}
+	}
+	q.Filters[FilterHideZeroStock] = true
 }
 
 // FilterBoolTrue reports whether a Filters map value means true.

@@ -128,8 +128,12 @@ func TestLoadDir(t *testing.T) {
 	registry := mail.NewTemplates()
 	loader := NewFileLoader(dir)
 
-	if err := LoadDir(registry, loader); err != nil {
+	names, err := LoadDir(registry, loader)
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(names) != 2 {
+		t.Fatalf("names = %v, want 2", names)
 	}
 
 	// Verify both templates were registered
@@ -159,13 +163,62 @@ func TestLoadDir_SkipsNonHTML(t *testing.T) {
 	registry := mail.NewTemplates()
 	loader := NewFileLoader(dir)
 
-	if err := LoadDir(registry, loader); err != nil {
+	names, err := LoadDir(registry, loader)
+	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(names) != 1 || names[0] != "order" {
+		t.Fatalf("names = %v, want [order]", names)
 	}
 
 	// order should be registered, readme.txt ignored
 	if _, err := registry.Render("order", "x@x.com", nil); err != nil {
 		t.Errorf("order template should exist: %v", err)
+	}
+}
+
+func TestLoadDir_ParseError(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplate(t, dir, "broken.html",
+		"<!-- Subject: Broken -->\n<p>{{</p>")
+
+	registry := mail.NewTemplates()
+	loader := NewFileLoader(dir)
+	_, err := LoadDir(registry, loader)
+	if err == nil {
+		t.Fatal("expected parse error")
+	}
+	if !strings.Contains(err.Error(), "parse template broken") {
+		t.Fatalf("err = %v, want parse template broken", err)
+	}
+	if _, renderErr := registry.Render("broken", "x@x.com", nil); renderErr == nil {
+		t.Fatal("broken template must not be registered")
+	}
+}
+
+func TestLoadDir_ParseErrorLeavesPriorUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplate(t, dir, "ok.html",
+		"<!-- Subject: OK -->\n<p>ok-body</p>")
+	writeTemplate(t, dir, "broken.html",
+		"<!-- Subject: Broken -->\n<p>{{</p>")
+
+	registry := mail.NewTemplates()
+	registry.Register("ok", "builtin-ok", "<p>builtin</p>")
+	loader := NewFileLoader(dir)
+	_, err := LoadDir(registry, loader)
+	if err == nil {
+		t.Fatal("expected parse error")
+	}
+	msg, renderErr := registry.Render("ok", "x@x.com", nil)
+	if renderErr != nil {
+		t.Fatalf("ok render: %v", renderErr)
+	}
+	if msg.Subject != "builtin-ok" || msg.Body != "<p>builtin</p>" {
+		t.Fatalf("ok must stay builtin after failed LoadDir, got subject=%q body=%q", msg.Subject, msg.Body)
+	}
+	if _, renderErr := registry.Render("broken", "x@x.com", nil); renderErr == nil {
+		t.Fatal("broken must not be registered")
 	}
 }
 
@@ -256,7 +309,7 @@ func TestLoadDir_OverwritesPreviousRegistration(t *testing.T) {
 	registry.Register("override_me", "Hardcoded Subject", "<p>Hardcoded Body</p>")
 
 	loader := NewFileLoader(dir)
-	if err := LoadDir(registry, loader); err != nil {
+	if _, err := LoadDir(registry, loader); err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -278,5 +331,29 @@ func writeTemplate(t *testing.T, dir, name, content string) {
 	t.Helper()
 	if err := os.WriteFile(filepath.Join(dir, name), []byte(content), 0644); err != nil {
 		t.Fatalf("write %s: %v", name, err)
+	}
+}
+
+// PR-1962b: mail clients rarely show SVG, so an SVG logo gives way to the
+// store name.
+func TestLayoutRenderer_Wrap_SVGLogo(t *testing.T) {
+	dir := t.TempDir()
+	writeTemplate(t, dir, "_layout.html", "{{if .LogoURL}}<img src=\"{{.LogoURL}}\">{{else}}<strong>{{.StoreName}}</strong>{{end}}")
+	lr, err := NewLayoutRenderer(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for logo, want := range map[string]string{
+		"https://shop.example/media/uploads/a/logo.svg":        "<strong>Shop</strong>",
+		"https://shop.example/media/uploads/a/LOGO.SVG?v=2":    "<strong>Shop</strong>",
+		"https://shop.example/media/uploads/a/logo.svg#x":      "<strong>Shop</strong>",
+		"https://shop.example/media/uploads/a/logo.png":        `<img src="https://shop.example/media/uploads/a/logo.png">`,
+		"https://shop.example/media/uploads/a/logo.png?f=.svg": `<img src="https://shop.example/media/uploads/a/logo.png?f=.svg">`,
+		"": "<strong>Shop</strong>",
+	} {
+		got, err := lr.Wrap("", mail.EmailData{StoreName: "Shop", LogoURL: logo})
+		if err != nil || got != want {
+			t.Errorf("%q: %q %v, want %q", logo, got, err, want)
+		}
 	}
 }

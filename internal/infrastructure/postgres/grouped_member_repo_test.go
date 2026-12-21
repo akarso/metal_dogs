@@ -563,6 +563,8 @@ func TestGroupedMemberRepo_MemberInTwoGroups(t *testing.T) {
 		WithBundleComponents(bundleRepo).
 		WithGroupedMembers(repo).
 		WithDownloadableFiles(dlRepo).
+		WithConfigurableOptions(mustConfigurableOptionRepo(t, db)).
+		WithConfigurableVariantBindings(mustConfigurableVariantBindingRepo(t, db)).
 		WithTxStarter(db)
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /api/v1/admin/products/{id}", h.Update())

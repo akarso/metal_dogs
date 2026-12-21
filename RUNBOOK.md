@@ -23,9 +23,9 @@ Govuln exceptions for this tree: [`docs/GOVULN_BASELINE.md`](docs/GOVULN_BASELIN
 
 Full Shopanda operator runbook and guides are **not** vendored in this fork. Read them at the pinned upstream commit:
 
-- Runbook: https://github.com/akarso/shopanda/blob/98d67491c3db574fefec59dee3f3b1af734a859b/RUNBOOK.md
-- Guides index: https://github.com/akarso/shopanda/tree/98d67491c3db574fefec59dee3f3b1af734a859b/docs/guides
-- Deployment: https://github.com/akarso/shopanda/blob/98d67491c3db574fefec59dee3f3b1af734a859b/docs/guides/DEPLOYMENT.md
-- Developer: https://github.com/akarso/shopanda/blob/98d67491c3db574fefec59dee3f3b1af734a859b/docs/guides/DEVELOPER.md
+- Runbook: https://github.com/akarso/shopanda/blob/8072c0db6cf9ce78cf8977b3311dc608f355afeb/RUNBOOK.md
+- Guides index: https://github.com/akarso/shopanda/tree/8072c0db6cf9ce78cf8977b3311dc608f355afeb/docs/guides
+- Deployment: https://github.com/akarso/shopanda/blob/8072c0db6cf9ce78cf8977b3311dc608f355afeb/docs/guides/DEPLOYMENT.md
+- Developer: https://github.com/akarso/shopanda/blob/8072c0db6cf9ce78cf8977b3311dc608f355afeb/docs/guides/DEVELOPER.md
 
 Pin record: [`docs/UPSTREAM_PIN.md`](docs/UPSTREAM_PIN.md).

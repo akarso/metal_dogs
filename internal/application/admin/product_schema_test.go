@@ -41,6 +41,9 @@ func TestRegisterProductSchemas_Form(t *testing.T) {
 	if form.Fields[2].Required {
 		t.Error("description field should not be required")
 	}
+	if form.Fields[2].Type != "textarea" {
+		t.Errorf("description field type = %q, want textarea", form.Fields[2].Type)
+	}
 
 	typeField := form.Fields[3]
 	if typeField.Type != "select" {
@@ -172,10 +175,14 @@ func TestRegisterProductSchemas_Grid(t *testing.T) {
 		t.Fatalf("columns count = %d, want 7", len(grid.Columns))
 	}
 
-	wantCols := []string{"id", "name", "slug", "type", "status", "created_at", "updated_at"}
+	// PR-1958: SKU first, no ID column.
+	wantCols := []string{"sku", "name", "slug", "type", "status", "created_at", "updated_at"}
 	for i, want := range wantCols {
 		if grid.Columns[i].Name != want {
 			t.Errorf("column[%d].Name = %q, want %q", i, grid.Columns[i].Name, want)
 		}
+	}
+	if grid.Columns[0].Label != "SKU" {
+		t.Errorf("column[0].Label = %q, want SKU", grid.Columns[0].Label)
 	}
 }

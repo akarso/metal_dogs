@@ -6,11 +6,13 @@ import (
 	"net/http"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	httpshared "github.com/akarso/shopanda/internal/interfaces/http/shared"
 
 	"github.com/akarso/shopanda/internal/application/admin"
 	mediaApp "github.com/akarso/shopanda/internal/application/media"
+	domainMedia "github.com/akarso/shopanda/internal/domain/media"
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/config"
 	"github.com/akarso/shopanda/internal/platform/logger"
@@ -18,11 +20,14 @@ import (
 
 const maxUploadSize = config.DefaultHTTPMediaMaxBodyBytes // default; overridable via SetMaxUploadBytes
 
+const maxMediaSearchRunes = 100
+
 // MediaHandler handles media endpoints.
 type MediaHandler struct {
 	svc            *mediaApp.Service
 	auditor        *admin.Auditor
 	maxUploadBytes int64
+	counter        domainMedia.AssetCounter // PR-1918f3; nil = no total
 }
 
 // NewMediaHandler creates a MediaHandler with a default auditor.
@@ -88,16 +93,42 @@ func toAssetResponse(view mediaApp.AssetView) assetResponse {
 	}
 }
 
-// List returns a handler for GET /api/v1/admin/media.
+// List returns a handler for GET /api/v1/admin/media: q = part of the
+// filename, type = image, pdf or zip, sort = created_at, filename or size
+// (- for descending; default newest first). With WithGrid the answer
+// carries total, offset and limit (PR-1918f3).
 func (h *MediaHandler) List() http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		offset, limit, err := httpshared.ParsePagination(r)
+		offset, limit, err := httpshared.ParseAdminPagination(r)
 		if err != nil {
 			httpshared.JSONError(w, err)
 			return
 		}
 
-		assets, err := h.svc.List(r.Context(), offset, limit)
+		search := strings.TrimSpace(r.URL.Query().Get("q"))
+		if utf8.RuneCountInString(search) > maxMediaSearchRunes {
+			httpshared.JSONError(w, apperror.Validation(fmt.Sprintf("q must be at most %d characters", maxMediaSearchRunes)))
+			return
+		}
+
+		f := domainMedia.ListFilter{Search: search, Offset: offset, Limit: limit}
+		if v := strings.TrimSpace(r.URL.Query().Get("type")); v != "" {
+			if !domainMedia.ValidTypeGroup(domainMedia.TypeGroup(v)) {
+				httpshared.JSONError(w, apperror.Validation("type must be image, pdf or zip"))
+				return
+			}
+			f.Type = domainMedia.TypeGroup(v)
+		}
+		if v := strings.TrimSpace(r.URL.Query().Get("sort")); v != "" {
+			sortBy, desc, err := domainMedia.ParseGridSort(v)
+			if err != nil {
+				httpshared.JSONError(w, apperror.Validation(err.Error()))
+				return
+			}
+			f.Sort, f.Desc = sortBy, desc
+		}
+
+		assets, err := h.svc.List(r.Context(), f)
 		if err != nil {
 			httpshared.JSONError(w, err)
 			return
@@ -107,8 +138,17 @@ func (h *MediaHandler) List() http.HandlerFunc {
 		for i := range assets {
 			out = append(out, toAssetResponse(assets[i]))
 		}
+		body := map[string]interface{}{"assets": out}
+		if h.counter != nil {
+			total, err := h.counter.Count(r.Context(), f)
+			if err != nil {
+				httpshared.JSONError(w, apperror.Internal("media list failed"))
+				return
+			}
+			body["total"], body["offset"], body["limit"] = total, offset, limit
+		}
 
-		httpshared.JSON(w, http.StatusOK, map[string]interface{}{"assets": out})
+		httpshared.JSON(w, http.StatusOK, body)
 	}
 }
 
@@ -163,7 +203,13 @@ func (h *MediaHandler) Upload() http.HandlerFunc {
 			return
 		}
 
-		h.audit(r, admin.AuditMediaUpload, result.Asset.ID, map[string]interface{}{"filename": filename}, nil)
+		details := map[string]interface{}{"filename": filename}
+		if result.Sanitized {
+			// An SVG is stored rebuilt (PR-1962b): say so, and how much went.
+			details["sanitized"] = true
+			details["removed"] = result.SVGRemoved
+		}
+		h.audit(r, admin.AuditMediaUpload, result.Asset.ID, details, nil)
 
 		httpshared.JSON(w, http.StatusCreated, toAssetResponse(mediaApp.AssetView{
 			Asset:      result.Asset,

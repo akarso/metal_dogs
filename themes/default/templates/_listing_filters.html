@@ -1,0 +1,45 @@
+{{ if .Filters }}
+<details class="listing-filters-disclosure" open>
+<summary class="listing-filters-disclosure__summary">{{ t "Filters" }}</summary>
+{{slot_container "plp.filters"}}
+<aside class="listing-filters" aria-label="{{ t "Available filters" }}">
+    {{ range $i, $f := .Filters }}
+    {{ $open := or .Range (lt $i 3) }}{{ range .Values }}{{ if .Selected }}{{ $open = true }}{{ end }}{{ end }}
+    <details class="facet-group"{{ if $open }} open{{ end }}>
+        <summary class="facet-group__summary"><span class="eyebrow">{{ .Name }}</span></summary>
+        {{ if .Range }}
+        <form class="range-filter" data-range-filter method="get" action="{{ .Range.Action }}">
+            {{ range .Range.Fields }}
+            <input type="hidden" name="{{ .Name }}" value="{{ .Value }}">
+            {{ end }}
+            <div class="range-filter__track">
+                <input type="range" min="{{ .Range.BoundMin }}" max="{{ .Range.BoundMax }}" step="{{ .Range.Step }}" value="{{ .Range.ValueMin }}" data-range="min" aria-label="{{ .Range.MinLabel }}">
+                <input type="range" min="{{ .Range.BoundMin }}" max="{{ .Range.BoundMax }}" step="{{ .Range.Step }}" value="{{ .Range.ValueMax }}" data-range="max" aria-label="{{ .Range.MaxLabel }}">
+            </div>
+            <div class="range-filter__values">
+                <label>{{ t "From" }}
+                    <input type="number" name="{{ .Range.MinName }}" min="{{ .Range.BoundMin }}" max="{{ .Range.BoundMax }}" step="{{ .Range.Step }}" value="{{ .Range.ValueMin }}" data-range-number="min" inputmode="decimal">
+                </label>
+                <label>{{ t "To" }}
+                    <input type="number" name="{{ .Range.MaxName }}" min="{{ .Range.BoundMin }}" max="{{ .Range.BoundMax }}" step="{{ .Range.Step }}" value="{{ .Range.ValueMax }}" data-range-number="max" inputmode="decimal">
+                </label>
+            </div>
+            <div class="range-filter__actions">
+                <button type="submit">{{ t "Apply" }}</button>
+                {{ if .Range.Active }}<a href="{{ .Range.ClearURL }}">{{ t "Clear" }}</a>{{ end }}
+            </div>
+        </form>
+        {{ else }}
+        <div class="facet-list">
+            {{ range .Values }}
+            <a class="chip{{ if .Selected }} chip--active{{ end }}" href="{{ .URL }}"{{ if .Selected }} aria-current="true"{{ end }}>{{ .Label }}{{ if .Count }} <strong>{{ .Count }}</strong>{{ end }}</a>
+            {{ end }}
+        </div>
+        {{ end }}
+    </details>
+    {{ end }}
+</aside>
+{{/slot_container}}
+</details>
+<script src="{{ static_url "js/range-filter.js" }}"{{ if .Layout.CSPEnabled }} nonce="{{ .Layout.CSPNonce }}"{{ end }} defer></script>
+{{ end }}

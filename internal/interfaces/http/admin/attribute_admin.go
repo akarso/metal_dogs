@@ -66,53 +66,59 @@ func attributeNotFound(err error) bool {
 }
 
 type createAttributeRequest struct {
-	Code                string   `json:"code"`
-	Label               string   `json:"label"`
-	Type                string   `json:"type"`
-	Required            bool     `json:"required"`
-	Options             []string `json:"options"`
-	UseInAdvancedSearch bool     `json:"use_in_advanced_search"`
-	UseInLayeredNav     bool     `json:"use_in_layered_nav"`
-	UseInPromoRules     bool     `json:"use_in_promo_rules"`
+	Code                string                    `json:"code"`
+	Label               string                    `json:"label"`
+	Type                string                    `json:"type"`
+	Required            bool                      `json:"required"`
+	Options             []catalog.AttributeOption `json:"options"`
+	UseInAdvancedSearch bool                      `json:"use_in_advanced_search"`
+	UseInLayeredNav     bool                      `json:"use_in_layered_nav"`
+	UseInPromoRules     bool                      `json:"use_in_promo_rules"`
 }
 
 type updateAttributeRequest struct {
-	Label               string   `json:"label"`
-	Type                string   `json:"type"`
-	Required            bool     `json:"required"`
-	Options             []string `json:"options"`
-	UseInAdvancedSearch bool     `json:"use_in_advanced_search"`
-	UseInLayeredNav     bool     `json:"use_in_layered_nav"`
-	UseInPromoRules     bool     `json:"use_in_promo_rules"`
+	Label               string                    `json:"label"`
+	Type                string                    `json:"type"`
+	Required            bool                      `json:"required"`
+	Options             []catalog.AttributeOption `json:"options"`
+	UseInAdvancedSearch bool                      `json:"use_in_advanced_search"`
+	UseInLayeredNav     bool                      `json:"use_in_layered_nav"`
+	UseInPromoRules     bool                      `json:"use_in_promo_rules"`
 }
 
 type createAttributeGroupRequest struct {
 	Code       string   `json:"code"`
 	Label      string   `json:"label"`
 	Attributes []string `json:"attributes"`
+	Hidden     bool     `json:"hidden"`
+	PerProduct bool     `json:"per_product"` // PR-2157: chosen per product, not on every product
 }
 
 type updateAttributeGroupRequest struct {
 	Label      string   `json:"label"`
 	Attributes []string `json:"attributes"`
+	Hidden     bool     `json:"hidden"`
+	PerProduct bool     `json:"per_product"`
 }
 
 type adminAttributeResponse struct {
-	Code                string   `json:"code"`
-	Label               string   `json:"label"`
-	Type                string   `json:"type"`
-	Required            bool     `json:"required"`
-	Options             []string `json:"options,omitempty"`
-	Groups              []string `json:"groups,omitempty"`
-	UseInAdvancedSearch bool     `json:"use_in_advanced_search"`
-	UseInLayeredNav     bool     `json:"use_in_layered_nav"`
-	UseInPromoRules     bool     `json:"use_in_promo_rules"`
+	Code                string                    `json:"code"`
+	Label               string                    `json:"label"`
+	Type                string                    `json:"type"`
+	Required            bool                      `json:"required"`
+	Options             []catalog.AttributeOption `json:"options,omitempty"`
+	Groups              []string                  `json:"groups,omitempty"`
+	UseInAdvancedSearch bool                      `json:"use_in_advanced_search"`
+	UseInLayeredNav     bool                      `json:"use_in_layered_nav"`
+	UseInPromoRules     bool                      `json:"use_in_promo_rules"`
 }
 
 type adminAttributeGroupResponse struct {
 	Code       string   `json:"code"`
 	Label      string   `json:"label"`
 	Attributes []string `json:"attributes"`
+	Hidden     bool     `json:"hidden"`
+	PerProduct bool     `json:"per_product"`
 }
 
 func (h *AttributeAdminHandler) auditAttribute(r *http.Request, action admin.AuditAction, resourceID string, details map[string]interface{}, err error) {
@@ -168,6 +174,8 @@ func toGroupResponse(group catalog.AttributeGroup) adminAttributeGroupResponse {
 		Code:       group.Code,
 		Label:      group.Label,
 		Attributes: attrs,
+		Hidden:     group.Hidden,
+		PerProduct: group.PerProduct,
 	}
 }
 
@@ -210,6 +218,8 @@ func groupFromCreateRequest(req createAttributeGroupRequest) (catalog.AttributeG
 		return catalog.AttributeGroup{}, err
 	}
 	group.Attributes = req.Attributes
+	group.Hidden = req.Hidden
+	group.PerProduct = req.PerProduct
 	return group, nil
 }
 
@@ -220,6 +230,8 @@ func groupFromUpdateRequest(req updateAttributeGroupRequest, code string) (catal
 		return catalog.AttributeGroup{}, err
 	}
 	group.Attributes = req.Attributes
+	group.Hidden = req.Hidden
+	group.PerProduct = req.PerProduct
 	return group, nil
 }
 
@@ -268,6 +280,19 @@ func (h *AttributeAdminHandler) ListAttributes() http.HandlerFunc {
 			"count": len(resp),
 		}, nil)
 		httpshared.JSON(w, http.StatusOK, map[string]interface{}{"attributes": resp})
+	}
+}
+
+// OptionLanguages handles GET /api/v1/admin/attribute-languages: the store
+// languages option labels may use (PR-1948b), for the option rows editor.
+func (h *AttributeAdminHandler) OptionLanguages() http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		langs, err := h.store.Languages(r.Context())
+		if err != nil {
+			httpshared.JSONError(w, apperror.Internal("failed to load store languages"))
+			return
+		}
+		httpshared.JSON(w, http.StatusOK, map[string]interface{}{"languages": langs})
 	}
 }
 
@@ -334,8 +359,17 @@ func (h *AttributeAdminHandler) CreateAttribute() http.HandlerFunc {
 			httpshared.JSONError(w, apiErr)
 			return
 		}
+		// Answer with what was saved: options normalized, label languages
+		// in the stores' spelling (PR-1948).
+		saved, serr := h.store.GetAttribute(r.Context(), attr.Code)
+		if serr != nil {
+			apiErr := storeAPIError(serr)
+			h.auditAttribute(r, admin.AuditAttributeCreate, attr.Code, nil, apiErr)
+			httpshared.JSONError(w, apiErr)
+			return
+		}
 		h.auditAttribute(r, admin.AuditAttributeCreate, attr.Code, nil, nil)
-		httpshared.JSON(w, http.StatusCreated, map[string]interface{}{"attribute": toAttributeResponse(attr, groups)})
+		httpshared.JSON(w, http.StatusCreated, map[string]interface{}{"attribute": toAttributeResponse(saved, groups)})
 	}
 }
 
@@ -380,8 +414,17 @@ func (h *AttributeAdminHandler) UpdateAttribute() http.HandlerFunc {
 			httpshared.JSONError(w, apiErr)
 			return
 		}
+		// Answer with what was saved: options normalized, label languages
+		// in the stores' spelling (PR-1948).
+		saved, serr := h.store.GetAttribute(r.Context(), attr.Code)
+		if serr != nil {
+			apiErr := storeAPIError(serr)
+			h.auditAttribute(r, admin.AuditAttributeUpdate, code, nil, apiErr)
+			httpshared.JSONError(w, apiErr)
+			return
+		}
 		h.auditAttribute(r, admin.AuditAttributeUpdate, code, nil, nil)
-		httpshared.JSON(w, http.StatusOK, map[string]interface{}{"attribute": toAttributeResponse(attr, groups)})
+		httpshared.JSON(w, http.StatusOK, map[string]interface{}{"attribute": toAttributeResponse(saved, groups)})
 	}
 }
 

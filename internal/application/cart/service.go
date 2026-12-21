@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sort"
 	"strings"
 	"time"
 
@@ -41,6 +42,7 @@ const mergeRestoreAttempts = 3
 
 // Service orchestrates cart use cases.
 type Service struct {
+	taxConfig         tax.ConfigGetter
 	carts             domainCart.CartRepository
 	prices            pricing.PriceRepository
 	promotions        promotion.PromotionRepository
@@ -52,6 +54,7 @@ type Service struct {
 	visibilityFacts   catalog.VisibilityFactsSource
 	visibilityOpts    catalog.VisibilityOptions
 	downloadableFiles catalogapp.DownloadableFileCounter
+	backorders        appinventory.BackorderPolicyReader
 	assignments       *assignmentapp.Flow
 	pipeline          pricing.Pipeline
 	extensions        extensionValueWriter
@@ -154,6 +157,28 @@ func (s *Service) WithDownloadableFiles(files catalogapp.DownloadableFileCounter
 	return s
 }
 
+// WithTaxConfig reads the store's tax rules (Settings → Tax): the default
+// tax class for lines whose type has no more specific class (PR-1913c) and
+// "Prices include tax" for the pricing tax mode (PR-1913g). Nil keeps
+// standard and exclusive.
+func (s *Service) WithTaxConfig(cfg tax.ConfigGetter) *Service {
+	if s == nil {
+		return nil
+	}
+	s.taxConfig = cfg
+	return s
+}
+
+// WithBackorders lets cart add sell a product at zero stock when its
+// backorder rule allows it (PR-1982). Nil refuses backorders.
+func (s *Service) WithBackorders(r appinventory.BackorderPolicyReader) *Service {
+	if s == nil {
+		return nil
+	}
+	s.backorders = r
+	return s
+}
+
 func (s *Service) ensureDownloadableHasFile(ctx context.Context, p *catalog.Product) error {
 	if p == nil || p.Type != catalog.TypeDownloadable {
 		return nil
@@ -181,6 +206,7 @@ func (s *Service) stockSources() appinventory.AvailableQtySources {
 		Variants:   s.variants,
 		Products:   s.products,
 		Components: s.unitPrices.Components,
+		Backorders: s.backorders,
 	}
 }
 
@@ -438,9 +464,29 @@ func (s *Service) ExtensionFieldExclusiveString(code string) bool {
 	return false
 }
 
+// GuestClaim is a finished guest-cart claim. DroppedVariantIDs are lines
+// that were not copied onto the customer cart. DroppedNames are the
+// shopper-facing labels for those lines, in the same order. The guest
+// cart is still deleted when the claim succeeds.
+type GuestClaim struct {
+	Cart              *domainCart.Cart
+	DroppedVariantIDs []string
+	DroppedNames      []string
+}
+
 // ClaimGuestCart assigns a guest cart to a customer or merges it into the
 // customer's active cart when one already exists.
 func (s *Service) ClaimGuestCart(ctx context.Context, guestCartID, customerID string) (*domainCart.Cart, error) {
+	out, err := s.ClaimGuestCartResult(ctx, guestCartID, customerID)
+	if out == nil {
+		return nil, err
+	}
+	return out.Cart, err
+}
+
+// ClaimGuestCartResult is ClaimGuestCart plus the variant ids that were
+// left out of the customer cart.
+func (s *Service) ClaimGuestCartResult(ctx context.Context, guestCartID, customerID string) (*GuestClaim, error) {
 	if guestCartID == "" {
 		return nil, nil
 	}
@@ -460,8 +506,13 @@ func (s *Service) ClaimGuestCart(ctx context.Context, guestCartID, customerID st
 			if err := s.finishAssignedGuestCleanup(ctx, guestCart); err != nil {
 				return nil, err
 			}
-			return guestCart, nil
+			return &GuestClaim{Cart: guestCart}, nil
 		}
+		return nil, nil
+	}
+	if !guestCart.IsActive() {
+		// Checked-out guest cart: its items are already ordered; never merge
+		// them into (or hand the cart to) the customer.
 		return nil, nil
 	}
 
@@ -478,10 +529,14 @@ func (s *Service) ClaimGuestCart(ctx context.Context, guestCartID, customerID st
 		if err := s.finishMergedGuestCleanup(ctx, guestCart.ID); err != nil {
 			return nil, err
 		}
-		return customerCart, nil
+		return &GuestClaim{Cart: customerCart}, nil
 	}
 	if customerCart == nil {
-		return s.assignGuestCart(ctx, guestCart, customerID)
+		cart, ids, err := s.assignGuestCart(ctx, guestCart, customerID)
+		if err != nil || cart == nil {
+			return nil, err
+		}
+		return s.guestClaim(ctx, cart, ids), nil
 	}
 
 	if customerCart.Currency != guestCart.Currency {
@@ -489,25 +544,72 @@ func (s *Service) ClaimGuestCart(ctx context.Context, guestCartID, customerID st
 			if err := s.carts.Delete(ctx, customerCart.ID); err != nil {
 				return nil, fmt.Errorf("cart service: claim guest cart: delete empty customer cart: %w", err)
 			}
-			return s.assignGuestCart(ctx, guestCart, customerID)
+			cart, ids, err := s.assignGuestCart(ctx, guestCart, customerID)
+			if err != nil || cart == nil {
+				return nil, err
+			}
+			return s.guestClaim(ctx, cart, ids), nil
 		}
 		if guestCart.ItemCount() == 0 {
 			if err := s.carts.Delete(ctx, guestCart.ID); err != nil {
 				return nil, fmt.Errorf("cart service: claim guest cart: delete empty guest cart: %w", err)
 			}
-			return customerCart, nil
+			return &GuestClaim{Cart: customerCart}, nil
 		}
 		return nil, apperror.Validation("cannot merge carts with different currencies")
 	}
 
-	return s.mergeIntoCustomerCart(ctx, guestCart, customerCart)
+	var ids []string
+	cart, err := s.mergeIntoCustomerCart(ctx, guestCart, customerCart, &ids)
+	if err != nil || cart == nil {
+		return nil, err
+	}
+	return s.guestClaim(ctx, cart, ids), nil
+}
+
+func (s *Service) guestClaim(ctx context.Context, cart *domainCart.Cart, ids []string) *GuestClaim {
+	if cart == nil {
+		return nil
+	}
+	return &GuestClaim{
+		Cart:              cart,
+		DroppedVariantIDs: ids,
+		DroppedNames:      s.droppedLineNames(ctx, ids),
+	}
+}
+
+func (s *Service) droppedLineNames(ctx context.Context, variantIDs []string) []string {
+	if len(variantIDs) == 0 {
+		return nil
+	}
+	names := make([]string, len(variantIDs))
+	for i, variantID := range variantIDs {
+		names[i] = s.lineDisplayName(ctx, variantID)
+	}
+	return names
+}
+
+func (s *Service) lineDisplayName(ctx context.Context, variantID string) string {
+	if s == nil || s.variants == nil || s.products == nil {
+		return variantID
+	}
+	v, err := s.variants.FindByID(ctx, variantID)
+	if err != nil || v == nil || strings.TrimSpace(v.ProductID) == "" {
+		return variantID
+	}
+	p, err := s.products.FindByID(ctx, v.ProductID)
+	if err != nil || p == nil || strings.TrimSpace(p.Name) == "" {
+		return variantID
+	}
+	return strings.TrimSpace(p.Name)
 }
 
 // unclaimableGuestLines checks every guest line before any cart or extension
 // mutation. into is the customer cart when merging and nil when assigning.
-// The check uses the quantity the line would have after the claim, so a
-// merge that adds guest units onto an existing customer line is dropped
-// when that total exceeds available quantity. Lines whose variant is gone,
+// The check uses the quantity the line will have after the claim. A merge
+// that adds guest units is dropped when that total exceeds available
+// quantity. A stamp that keeps an unstamped customer line checks that
+// line's quantity, not the sum. Lines whose variant is gone,
 // whose product is no longer purchasable, or whose resulting quantity is
 // above available are returned so the claim can drop them instead of
 // failing: a failed claim leaves the guest cookie in place and every later
@@ -523,7 +625,29 @@ func (s *Service) unclaimableGuestLines(ctx context.Context, customerID string, 
 			}
 			return nil, qtyErr
 		}
-		err := s.ensureVariantPurchasable(ctx, customerID, item.VariantID, guestCart.Currency, lineQty, lineAssignment(item))
+		existing := catalog.AssignmentContext{}
+		if into != nil {
+			existing = lineAssignmentFromCart(into, item.VariantID)
+		}
+		capQty := lineQty
+		if existing.Empty() {
+			capQty = item.Quantity
+		}
+		incoming := lineAssignment(item)
+		if oneTicketQuantityBlocked(existing, incoming, capQty) {
+			dropped[item.VariantID] = struct{}{}
+			continue
+		}
+		// A stamp onto an unstamped customer line keeps that line's quantity.
+		// The summed quantity would fail a warehouse that can already hold
+		// the customer line and would drop the guest unit anyway.
+		stockQty := lineQty
+		if into != nil && existing.Empty() && bindsOneTicket(incoming) {
+			if kept := customerLineQty(into, item.VariantID); kept > 0 {
+				stockQty = kept
+			}
+		}
+		err := s.ensureVariantPurchasable(ctx, customerID, item.VariantID, guestCart.Currency, stockQty, incoming)
 		if err == nil {
 			continue
 		}
@@ -594,40 +718,41 @@ func (s *Service) finishMergedGuestCleanup(ctx context.Context, guestCartID stri
 	return nil
 }
 
-func (s *Service) assignGuestCart(ctx context.Context, guestCart *domainCart.Cart, customerID string) (*domainCart.Cart, error) {
+func (s *Service) assignGuestCart(ctx context.Context, guestCart *domainCart.Cart, customerID string) (*domainCart.Cart, []string, error) {
 	dropped, err := s.unclaimableGuestLines(ctx, customerID, guestCart, nil)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	droppedIDs := orderedDroppedVariantIDs(guestCart, dropped)
 	// Drop lines in memory first; delete their extension rows only after Save
 	// succeeds. Extension deletes autocommit separately from cart Save — doing
 	// them earlier would leave the DB cart unchanged but wipe custom values if
 	// recalculate/Save fails (retry would then find the line without extensions).
 	for variantID := range dropped {
 		if err := guestCart.RemoveItem(variantID); err != nil {
-			return nil, apperror.Wrap(apperror.CodeValidation, "cannot drop unavailable guest cart item", err)
+			return nil, nil, apperror.Wrap(apperror.CodeValidation, "cannot drop unavailable guest cart item", err)
 		}
 	}
 	if err := guestCart.SetCustomerID(customerID); err != nil {
-		return nil, apperror.Wrap(apperror.CodeValidation, "cannot assign guest cart", err)
+		return nil, nil, apperror.Wrap(apperror.CodeValidation, "cannot assign guest cart", err)
 	}
 	if err := s.recalculate(ctx, guestCart); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := s.carts.Save(ctx, guestCart); err != nil {
-		return nil, fmt.Errorf("cart service: claim guest cart: save claimed cart: %w", err)
+		return nil, nil, fmt.Errorf("cart service: claim guest cart: save claimed cart: %w", err)
 	}
 	if err := s.finishAssignedGuestCleanup(ctx, guestCart); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	s.log.Info("cart.guest.claimed", map[string]interface{}{
 		"cart_id":     guestCart.ID,
 		"customer_id": customerID,
 	})
-	return guestCart, nil
+	return guestCart, droppedIDs, nil
 }
 
-func (s *Service) mergeIntoCustomerCart(ctx context.Context, guestCart, customerCart *domainCart.Cart) (*domainCart.Cart, error) {
+func (s *Service) mergeIntoCustomerCart(ctx context.Context, guestCart, customerCart *domainCart.Cart, droppedIDs *[]string) (*domainCart.Cart, error) {
 	// Apply any durable pre-merge backup left when a prior claim's CopyTarget
 	// committed but ReplaceTarget restore failed (possibly on another
 	// process). Must run before a new snapshot — otherwise the retry would
@@ -644,17 +769,59 @@ func (s *Service) mergeIntoCustomerCart(ctx context.Context, guestCart, customer
 	if err != nil {
 		return nil, err
 	}
+	if err := s.dropExclusiveValueConflicts(ctx, guestCart, customerCart, dropped); err != nil {
+		return nil, err
+	}
 	for _, item := range guestCart.Items {
 		if _, skip := dropped[item.VariantID]; skip {
 			continue
 		}
-		if assignmentsConflict(lineAssignmentFromCart(customerCart, item.VariantID), lineAssignment(item)) {
-			return nil, apperror.Validation(conflictingLinkedParentAssignmentMessage)
+		existing := lineAssignmentFromCart(customerCart, item.VariantID)
+		incoming := lineAssignment(item)
+		lineQty, qtyErr := guestLineQtyForClaim(customerCart, item.VariantID, item.Quantity)
+		capQty := lineQty
+		if existing.Empty() {
+			capQty = item.Quantity
 		}
+		customerQty := 0
+		for _, line := range customerCart.Items {
+			if line.VariantID == item.VariantID {
+				customerQty = line.Quantity
+				break
+			}
+		}
+		if existing.Empty() && bindsOneTicket(incoming) && customerQty > 1 {
+			dropped[item.VariantID] = struct{}{}
+			s.log.Warn("cart.guest.claim.lines_dropped", map[string]interface{}{
+				"guest_cart_id": guestCart.ID,
+				"variant_ids":   []string{item.VariantID},
+				"reason":        "linked_parent",
+			})
+			continue
+		}
+		if qtyErr != nil || assignmentsConflict(existing, incoming) || oneTicketQuantityBlocked(existing, incoming, capQty) {
+			dropped[item.VariantID] = struct{}{}
+			s.log.Warn("cart.guest.claim.lines_dropped", map[string]interface{}{
+				"guest_cart_id": guestCart.ID,
+				"variant_ids":   []string{item.VariantID},
+				"reason":        "linked_parent",
+			})
+		}
+	}
+	if droppedIDs != nil {
+		*droppedIDs = orderedDroppedVariantIDs(guestCart, dropped)
 	}
 	var copiedVariants []string
 	for _, item := range guestCart.Items {
 		if _, skip := dropped[item.VariantID]; skip {
+			continue
+		}
+		existing := lineAssignmentFromCart(customerCart, item.VariantID)
+		incoming := lineAssignment(item)
+		lineQty, qtyErr := guestLineQtyForClaim(customerCart, item.VariantID, item.Quantity)
+		if qtyErr == nil && existing.Empty() && bindsOneTicket(incoming) && lineQty > 1 {
+			stampLineAssignment(customerCart, item.VariantID, incoming)
+			copiedVariants = append(copiedVariants, item.VariantID)
 			continue
 		}
 		if err := customerCart.AddItem(item.VariantID, item.Quantity, item.UnitPrice); err != nil {
@@ -724,6 +891,76 @@ func (s *Service) mergeIntoCustomerCart(ctx context.Context, guestCart, customer
 		"customer_id":      customerCart.CustomerID,
 	})
 	return customerCart, nil
+}
+
+// dropExclusiveValueConflicts adds to dropped every guest line whose
+// variant is also on the customer cart with a different non-empty value of
+// an ExclusiveString field (private fields included). The customer line is
+// kept as it is (D17). It only reads, so it runs before any write.
+func (s *Service) dropExclusiveValueConflicts(ctx context.Context, guestCart, customerCart *domainCart.Cart, dropped map[string]struct{}) error {
+	if s.extensions == nil {
+		return nil
+	}
+	exclusive, ok := s.extensions.(exclusiveStringChecker)
+	if !ok {
+		return nil
+	}
+	var overlap []string
+	for _, item := range guestCart.Items {
+		if _, skip := dropped[item.VariantID]; skip {
+			continue
+		}
+		if customerLineQty(customerCart, item.VariantID) > 0 {
+			overlap = append(overlap, item.VariantID)
+		}
+	}
+	if len(overlap) == 0 {
+		return nil
+	}
+	guestVals, err := s.extensions.ListByCartItems(ctx, guestCart.ID, overlap, true)
+	if err != nil {
+		return fmt.Errorf("cart service: claim guest cart: list guest extensions: %w", err)
+	}
+	customerVals, err := s.extensions.ListByCartItems(ctx, customerCart.ID, overlap, true)
+	if err != nil {
+		return fmt.Errorf("cart service: claim guest cart: list customer extensions: %w", err)
+	}
+	var conflicted []string
+	for _, variantID := range overlap {
+		if exclusiveValuesConflict(exclusive, guestVals[variantID], customerVals[variantID]) {
+			dropped[variantID] = struct{}{}
+			conflicted = append(conflicted, variantID)
+		}
+	}
+	if len(conflicted) > 0 {
+		s.log.Warn("cart.guest.claim.lines_dropped", map[string]interface{}{
+			"guest_cart_id": guestCart.ID,
+			"variant_ids":   conflicted,
+			"reason":        "exclusive_value",
+		})
+	}
+	return nil
+}
+
+// exclusiveValuesConflict reports whether an ExclusiveString field is
+// non-empty on both lines with different values.
+func exclusiveValuesConflict(exclusive exclusiveStringChecker, guest, customer []domainext.Value) bool {
+	kept := map[string]string{}
+	for _, v := range customer {
+		if exclusive.IsExclusiveString(v.FieldCode) && v.Payload.StringValue != nil {
+			kept[v.FieldCode] = strings.TrimSpace(*v.Payload.StringValue)
+		}
+	}
+	for _, v := range guest {
+		if !exclusive.IsExclusiveString(v.FieldCode) || v.Payload.StringValue == nil {
+			continue
+		}
+		incoming := strings.TrimSpace(*v.Payload.StringValue)
+		if prev := kept[v.FieldCode]; prev != "" && incoming != "" && prev != incoming {
+			return true
+		}
+	}
+	return false
 }
 
 // finishMergedGuestExtensionCopies used to re-copy every guest variant that
@@ -929,10 +1166,10 @@ func (s *Service) applyEligibleGuestCoupon(ctx context.Context, customerCart *do
 	if err != nil {
 		return fmt.Errorf("cart service: claim guest cart: lookup promotion: %w", err)
 	}
-	if promo == nil || !promo.IsEligible(timeNow()) || promo.Type != promotion.TypeCatalog || !promo.CouponBound {
+	if promo == nil || !promo.IsEligible(timeNow()) || !couponApplicable(promo) {
 		return nil
 	}
-	if err := customerCart.ApplyCoupon(code); err != nil {
+	if err := customerCart.ApplyCoupon(coupon.Code); err != nil {
 		return apperror.Wrap(apperror.CodeValidation, "cannot merge guest cart coupon", err)
 	}
 	return nil
@@ -945,6 +1182,7 @@ func (s *Service) AddItem(ctx context.Context, cartID, customerID, variantID str
 	writeCtx := ctx
 	ctx = extensionapp.StripPluginWrite(ctx)
 	ctx = appPricing.WithUnitPriceCache(ctx)
+	ctx = withBundleComponentRows(ctx)
 	c, err := s.carts.FindByID(ctx, cartID)
 	if err != nil {
 		return nil, fmt.Errorf("cart service: add item: find: %w", err)
@@ -960,11 +1198,16 @@ func (s *Service) AddItem(ctx context.Context, cartID, customerID, variantID str
 	if err != nil {
 		return nil, err
 	}
-	if err := s.ensureVariantPurchasable(ctx, customerID, variantID, c.Currency, lineQty, lineAssignmentFromCart(c, variantID)); err != nil {
+	existingAssignment := lineAssignmentFromCart(c, variantID)
+	incomingAssignment := catalog.AssignmentContextFrom(ctx)
+	if err := s.ensureVariantPurchasable(ctx, customerID, variantID, c.Currency, lineQty, existingAssignment); err != nil {
 		return nil, err
 	}
-	if assignmentsConflict(lineAssignmentFromCart(c, variantID), catalog.AssignmentContextFrom(ctx)) {
+	if assignmentsConflict(existingAssignment, incomingAssignment) {
 		return nil, apperror.Validation(conflictingLinkedParentAssignmentMessage)
+	}
+	if oneTicketQuantityBlocked(existingAssignment, incomingAssignment, lineQty) {
+		return nil, apperror.Validation(oneTicketQuantityMessage(existingAssignment, incomingAssignment))
 	}
 
 	if len(opts.Extensions) > 0 {
@@ -1112,6 +1355,7 @@ func (s *Service) compensateAddItemCart(ctx context.Context, c *domainCart.Cart,
 			c.Items[i].AssignmentParentProductID = line.assign.ParentProductID
 			c.Items[i].AssignmentParentUnitID = line.assign.ParentUnitID
 			c.Items[i].AssignmentDeferred = line.assign.Deferred
+			c.Items[i].AssignmentLeaves = cartLeaves(line.assign.Leaves)
 			break
 		}
 	}
@@ -1146,9 +1390,13 @@ func (s *Service) UpdateItemQuantity(ctx context.Context, cartID, customerID, va
 		}
 	}
 	if quantity > currentQty {
+		ctx = withBundleComponentRows(ctx)
 		if err := s.ensureVariantPurchasable(ctx, customerID, variantID, c.Currency, quantity, lineAssignmentFromCart(c, variantID)); err != nil {
 			return nil, err
 		}
+	}
+	if oneTicketQuantityBlocked(lineAssignmentFromCart(c, variantID), catalog.AssignmentContext{}, quantity) {
+		return nil, apperror.Validation(oneTicketQuantityMessage(lineAssignmentFromCart(c, variantID), catalog.AssignmentContext{}))
 	}
 
 	if err := c.UpdateItemQuantity(variantID, quantity); err != nil {
@@ -1285,7 +1533,11 @@ func (s *Service) recalculate(ctx context.Context, c *domainCart.Cart) error {
 		}
 		if _, ok := pctx.Meta["tax_country"]; ok {
 			if _, ok := pctx.Meta["tax_mode"]; !ok {
-				pctx.Meta["tax_mode"] = string(tax.ModeExclusive)
+				included, err := tax.PricesIncludeTax(ctx, s.taxConfig, st.ID)
+				if err != nil {
+					return fmt.Errorf("cart service: %w", err)
+				}
+				pctx.Meta["tax_mode"] = string(tax.ModeFor(included))
 			}
 		}
 	}
@@ -1296,7 +1548,7 @@ func (s *Service) recalculate(ctx context.Context, c *domainCart.Cart) error {
 	// leaf check cannot reuse a sibling line's parent.
 	priceCtx := catalog.WithIncludeNonActiveProducts(ctx)
 	priceCtx = catalog.WithPurchaseAssignments(priceCtx, purchaseAssignments(ctx, c))
-	if err := s.ensureTaxClasses(priceCtx, c, pctx.Meta); err != nil {
+	if err := s.ResolvePricingTaxClasses(priceCtx, c, pctx.Meta); err != nil {
 		return err
 	}
 	if err := s.pipeline.Execute(priceCtx, &pctx); err != nil {
@@ -1319,15 +1571,17 @@ func (s *Service) recalculate(ctx context.Context, c *domainCart.Cart) error {
 	return nil
 }
 
-// ensureTaxClasses fills Meta["tax_classes"] (variantID → class) from product
-// type via shared appPricing.EnsureTaxClasses. Existing keys (hooks /
-// explicit overrides) are left untouched; empty/unknown overrides error.
+// ResolvePricingTaxClasses fills Meta["tax_classes"] (variantID → class) from product
+// type via shared appPricing.EnsureTaxClasses. A bundle, including one that
+// order creation will split, uses the types of its required components.
+// Existing keys (hooks / explicit overrides) are left untouched;
+// empty/unknown overrides error.
 //
 // Variants and products needed for fill-missing are loaded via
 // catalog.LookupVariants / LookupProducts (FindByIDs / ListByIDs when the
 // repository implements them). BasePriceStep still resolves unit prices
 // through its own catalog reads.
-func (s *Service) ensureTaxClasses(ctx context.Context, c *domainCart.Cart, meta map[string]interface{}) error {
+func (s *Service) ResolvePricingTaxClasses(ctx context.Context, c *domainCart.Cart, meta map[string]interface{}) error {
 	overrides := appPricing.TaxClassesFromMeta(meta)
 	needVariant := make([]string, 0, len(c.Items))
 	seenVariant := make(map[string]struct{}, len(c.Items))
@@ -1366,6 +1620,7 @@ func (s *Service) ensureTaxClasses(ctx context.Context, c *domainCart.Cart, meta
 	}
 
 	lines := make([]appPricing.LineTaxClass, 0, len(c.Items))
+	bundleTypes := map[string][]catalog.Type{}
 	for _, item := range c.Items {
 		if overrides != nil {
 			if _, ok := overrides[item.VariantID]; ok {
@@ -1382,9 +1637,29 @@ func (s *Service) ensureTaxClasses(ctx context.Context, c *domainCart.Cart, meta
 		if p == nil {
 			return apperror.NotFound(fmt.Sprintf("product for variant %q not found", item.VariantID))
 		}
-		lines = append(lines, appPricing.LineTaxClass{VariantID: item.VariantID, ProductType: p.Type})
+		line := appPricing.LineTaxClass{VariantID: item.VariantID, ProductType: p.Type, ProductTaxClass: p.TaxClass}
+		if p.Type == catalog.TypeBundle {
+			types, ok := bundleTypes[p.ID]
+			if !ok {
+				rows, err := s.listBundleComponents(ctx, p.ID)
+				if err != nil {
+					return err
+				}
+				types, err = catalogapp.RequiredComponentTypesFromRows(ctx, s.products, p.ID, rows)
+				if err != nil {
+					return err
+				}
+				bundleTypes[p.ID] = types
+			}
+			line.RequiredComponentTypes = types
+		}
+		lines = append(lines, line)
 	}
-	return appPricing.EnsureTaxClasses(meta, lines)
+	defaultClass, err := appPricing.StoreDefaultTaxClass(ctx, s.taxConfig)
+	if err != nil {
+		return fmt.Errorf("cart service: %w", err)
+	}
+	return appPricing.EnsureTaxClassesWithDefault(meta, lines, defaultClass)
 }
 
 func resultingLineQty(c *domainCart.Cart, variantID string, add int) (int, error) {
@@ -1406,10 +1681,11 @@ func resultingLineQty(c *domainCart.Cart, variantID string, add int) (int, error
 	return current + add, nil
 }
 
-// guestLineQtyForClaim is the quantity ensureVariantPurchasable must see.
-// Assign (into == nil) checks the guest line alone. Merge checks the sum
-// with the customer's existing line so a claim cannot raise that line
-// above the available quantity.
+// guestLineQtyForClaim is the quantity a merge would add up to. Assign
+// (into == nil) checks the guest line alone. Merge checks the sum with the
+// customer's existing line so a claim cannot raise that line above the
+// available quantity. A stamp that keeps the customer quantity uses that
+// quantity instead; see unclaimableGuestLines.
 func guestLineQtyForClaim(into *domainCart.Cart, variantID string, guestQty int) (int, error) {
 	if into == nil {
 		if guestQty < 1 {
@@ -1420,7 +1696,74 @@ func guestLineQtyForClaim(into *domainCart.Cart, variantID string, guestQty int)
 	return resultingLineQty(into, variantID, guestQty)
 }
 
-const conflictingLinkedParentAssignmentMessage = "cart item already has a different linked parent assignment"
+const conflictingLinkedParentAssignmentMessage = "cart item already has a different linked parent assignment. Remove the line and add it again."
+
+const linkedParentUnitQuantityMessage = "a card binds one ticket. Remove the line and add each ticket on its own."
+
+const deferredQuantityMessage = "assign later binds one set. Remove the line and add each set on its own."
+
+func oneTicketQuantityMessage(existing, incoming catalog.AssignmentContext) string {
+	if assignmentNamesUnit(existing) || assignmentNamesUnit(incoming) {
+		return linkedParentUnitQuantityMessage
+	}
+	return deferredQuantityMessage
+}
+
+func assignmentNamesUnit(ac catalog.AssignmentContext) bool {
+	if strings.TrimSpace(ac.ParentUnitID) != "" {
+		return true
+	}
+	for _, leaf := range ac.Leaves {
+		if strings.TrimSpace(leaf.ParentUnitID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func customerLineQty(cart *domainCart.Cart, variantID string) int {
+	if cart == nil {
+		return 0
+	}
+	for _, line := range cart.Items {
+		if line.VariantID == variantID {
+			return line.Quantity
+		}
+	}
+	return 0
+}
+
+func bindsOneTicket(ac catalog.AssignmentContext) bool {
+	if ac.Deferred || strings.TrimSpace(ac.ParentUnitID) != "" {
+		return true
+	}
+	for _, leaf := range ac.Leaves {
+		if leaf.Deferred || strings.TrimSpace(leaf.ParentUnitID) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func oneTicketQuantityBlocked(existing, incoming catalog.AssignmentContext, quantity int) bool {
+	if quantity <= 1 {
+		return false
+	}
+	return bindsOneTicket(existing) || bindsOneTicket(incoming)
+}
+
+func orderedDroppedVariantIDs(guest *domainCart.Cart, dropped map[string]struct{}) []string {
+	if guest == nil || len(dropped) == 0 {
+		return nil
+	}
+	out := make([]string, 0, len(dropped))
+	for _, item := range guest.Items {
+		if _, ok := dropped[item.VariantID]; ok {
+			out = append(out, item.VariantID)
+		}
+	}
+	return out
+}
 
 func assignmentsConflict(existing, incoming catalog.AssignmentContext) bool {
 	if existing.Empty() || incoming.Empty() {
@@ -1432,7 +1775,44 @@ func assignmentsConflict(existing, incoming catalog.AssignmentContext) bool {
 	incoming.ParentUnitID = strings.TrimSpace(incoming.ParentUnitID)
 	return existing.Deferred != incoming.Deferred ||
 		existing.ParentProductID != incoming.ParentProductID ||
-		existing.ParentUnitID != incoming.ParentUnitID
+		existing.ParentUnitID != incoming.ParentUnitID ||
+		leafSignature(existing) != leafSignature(incoming)
+}
+
+func leafSignature(ac catalog.AssignmentContext) string {
+	if len(ac.Leaves) == 0 {
+		return ""
+	}
+	ids := make([]string, 0, len(ac.Leaves))
+	for id := range ac.Leaves {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var b strings.Builder
+	for _, id := range ids {
+		leaf := ac.Leaves[id]
+		fmt.Fprintf(&b, "%s=%t|%s|%s\n", id, leaf.Deferred, strings.TrimSpace(leaf.ParentProductID), strings.TrimSpace(leaf.ParentUnitID))
+	}
+	return b.String()
+}
+
+func cartLeaves(leaves map[string]catalog.AssignmentContext) map[string]domainCart.LeafAssignment {
+	if len(leaves) == 0 {
+		return nil
+	}
+	out := make(map[string]domainCart.LeafAssignment, len(leaves))
+	for id, leaf := range leaves {
+		id = strings.TrimSpace(id)
+		unit := strings.TrimSpace(leaf.ParentUnitID)
+		if id == "" || (!leaf.Deferred && unit == "") {
+			continue
+		}
+		out[id] = domainCart.LeafAssignment{ParentUnitID: unit, Deferred: leaf.Deferred}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 func purchaseAssignments(ctx context.Context, c *domainCart.Cart) map[string]catalog.AssignmentContext {
@@ -1447,11 +1827,7 @@ func purchaseAssignments(ctx context.Context, c *domainCart.Cart) map[string]cat
 }
 
 func lineAssignment(item domainCart.Item) catalog.AssignmentContext {
-	return catalog.AssignmentContext{
-		ParentProductID: item.AssignmentParentProductID,
-		ParentUnitID:    item.AssignmentParentUnitID,
-		Deferred:        item.AssignmentDeferred,
-	}
+	return item.PurchaseAssignment()
 }
 
 func lineAssignmentFromCart(c *domainCart.Cart, variantID string) catalog.AssignmentContext {
@@ -1478,9 +1854,46 @@ func stampLineAssignment(c *domainCart.Cart, variantID string, ac catalog.Assign
 			c.Items[i].AssignmentParentProductID = ac.ParentProductID
 			c.Items[i].AssignmentParentUnitID = ac.ParentUnitID
 			c.Items[i].AssignmentDeferred = ac.Deferred
+			c.Items[i].AssignmentLeaves = cartLeaves(ac.Leaves)
 		}
 		return
 	}
+}
+
+type bundleComponentRowsKey struct{}
+
+func withBundleComponentRows(ctx context.Context) context.Context {
+	if bundleComponentRows(ctx) != nil {
+		return ctx
+	}
+	return context.WithValue(ctx, bundleComponentRowsKey{}, map[string][]catalog.BundleComponent{})
+}
+
+func bundleComponentRows(ctx context.Context) map[string][]catalog.BundleComponent {
+	rows, _ := ctx.Value(bundleComponentRowsKey{}).(map[string][]catalog.BundleComponent)
+	return rows
+}
+
+// listBundleComponents returns the bundle's component rows. A cache installed
+// by withBundleComponentRows is filled on the first read so AddItem's
+// purchase checks and the later tax pass share one ListByBundleID.
+func (s *Service) listBundleComponents(ctx context.Context, bundleID string) ([]catalog.BundleComponent, error) {
+	if cache := bundleComponentRows(ctx); cache != nil {
+		if rows, ok := cache[bundleID]; ok {
+			return rows, nil
+		}
+	}
+	if s.unitPrices.Components == nil {
+		return nil, apperror.Validation("bundle tax class requires products and components")
+	}
+	rows, err := s.unitPrices.Components.ListByBundleID(ctx, bundleID)
+	if err != nil {
+		return nil, fmt.Errorf("bundle %s components: %w", bundleID, err)
+	}
+	if cache := bundleComponentRows(ctx); cache != nil {
+		cache[bundleID] = rows
+	}
+	return rows, nil
 }
 
 func (s *Service) checkAssignmentPurchase(ctx context.Context, customerID string, p *catalog.Product, assignment catalog.AssignmentContext) error {
@@ -1492,6 +1905,10 @@ func (s *Service) checkAssignmentPurchase(ctx context.Context, customerID string
 		ids = []string{p.ID}
 	}
 	return s.assignments.CheckPurchaseAll(ctx, customerID, ids, assignment)
+}
+
+func (s *Service) checkLeafAssignmentPurchases(ctx context.Context, customerID string, assignment catalog.AssignmentContext) error {
+	return s.assignments.CheckLeafPurchases(ctx, customerID, assignment)
 }
 
 func (s *Service) ensureVariantPurchasable(ctx context.Context, customerID, variantID, currency string, lineQty int, line catalog.AssignmentContext) error {
@@ -1531,13 +1948,40 @@ func (s *Service) ensureVariantPurchasable(ctx context.Context, customerID, vari
 			return err
 		}
 	}
-	if p.Type == catalog.TypeBundle {
-		if err := catalogapp.RejectRequiredLinkedParentLeaves(lineCtx, s.products, s.unitPrices.Components, p.ID, assignment); err != nil {
+	if len(assignment.Leaves) > 0 && (p == nil || !p.ExplodeOrderLines) {
+		return catalogapp.RejectLeafAssignmentSet(p, nil, assignment)
+	}
+	if p.Type == catalog.TypeBundle && len(assignment.Leaves) > 0 && s.unitPrices.Components == nil {
+		return fmt.Errorf("cart service: bundle %s components: repository is not configured", p.ID)
+	}
+	if p.Type == catalog.TypeBundle && s.unitPrices.Components != nil {
+		rows, err := s.listBundleComponents(lineCtx, p.ID)
+		if err != nil {
 			return err
 		}
-		if err := catalogapp.RejectRequiredMissingDownloadableFileLeaves(lineCtx, s.products, s.unitPrices.Components, s.downloadableFiles, p.ID); err != nil {
+		byID, err := catalogapp.BundleComponentProducts(lineCtx, s.products, rows)
+		if err != nil {
 			return err
 		}
+		leafIDs, err := catalogapp.RequiredFlaggedLeafIDsFromProducts(p, rows, byID)
+		if err != nil {
+			return err
+		}
+		if err := catalogapp.RejectLeafAssignmentSet(p, leafIDs, assignment); err != nil {
+			return err
+		}
+		if err := catalogapp.RejectMultiLeafParentUnit(leafIDs, assignment); err != nil {
+			return err
+		}
+		if err := catalogapp.RejectRequiredLinkedParentLeavesFromProducts(rows, byID, assignment); err != nil {
+			return err
+		}
+		if err := catalogapp.RejectRequiredMissingDownloadableFileLeavesFromProducts(lineCtx, s.downloadableFiles, p.ID, rows, byID); err != nil {
+			return err
+		}
+	}
+	if err := s.checkLeafAssignmentPurchases(ctx, customerID, assignment); err != nil {
+		return err
 	}
 	// Listing HasPrice is a global-row flag. A dynamic bundle can be sellable
 	// from a store-scoped component price that flag never sees. Other purchasable
@@ -1700,6 +2144,10 @@ func (s *Service) ApplyCoupon(ctx context.Context, cartID, customerID, code stri
 		return nil, apperror.Forbidden("cannot modify another customer's cart")
 	}
 
+	code = promotion.NormalizeCouponCode(code)
+	if code == "" {
+		return nil, apperror.Validation("coupon code is required")
+	}
 	coupon, err := s.coupons.FindByCode(ctx, code)
 	if err != nil {
 		return nil, fmt.Errorf("cart service: apply coupon: lookup: %w", err)
@@ -1718,9 +2166,10 @@ func (s *Service) ApplyCoupon(ctx context.Context, cartID, customerID, code stri
 	if promo == nil || !promo.IsEligible(timeNow()) {
 		return nil, apperror.Validation("promotion is not active")
 	}
-	if promo.Type != promotion.TypeCatalog || !promo.CouponBound {
+	if !couponApplicable(promo) {
 		return nil, apperror.Validation("promotion not applicable for coupon")
 	}
+	code = coupon.Code
 
 	if err := c.ApplyCoupon(code); err != nil {
 		return nil, apperror.Wrap(apperror.CodeValidation, "cannot apply coupon", err)
@@ -1747,6 +2196,16 @@ func (s *Service) ApplyCoupon(ctx context.Context, cartID, customerID, code stri
 		CouponCode: code,
 	}))
 	return c, nil
+}
+
+// couponApplicable reports whether a coupon may activate promo: a
+// coupon-bound catalog promotion (line discounts) or cart promotion (cart
+// discount). Both pricing steps check the cart's coupon code for these.
+func couponApplicable(promo *promotion.Promotion) bool {
+	if !promo.CouponBound {
+		return false
+	}
+	return promo.Type == promotion.TypeCatalog || promo.Type == promotion.TypeCart
 }
 
 // RemoveCoupon removes the applied coupon from the cart and recalculates pricing.

@@ -130,11 +130,11 @@ func seedZone() *shipping.Zone {
 
 func seedRateTier() shipping.RateTier {
 	return shipping.RateTier{
-		ID:        "rt-1",
-		ZoneID:    "zone-1",
-		MinWeight: 0,
-		MaxWeight: 5,
-		Price:     shared.MustNewMoney(500, "EUR"),
+		ID:       "rt-1",
+		ZoneID:   "zone-1",
+		MinGrams: 0,
+		MaxGrams: 5000,
+		Price:    shared.MustNewMoney(500, "EUR"),
 	}
 }
 
@@ -648,75 +648,9 @@ func TestShippingZoneAdmin_DeleteRate_RejectsMismatchedZone(t *testing.T) {
 	}
 }
 
-// ── Free Shipping Threshold ─────────────────────────────────────────────
-
-func TestShippingZoneAdmin_CreateZone_WithThreshold(t *testing.T) {
-	repo := &mockZoneRepo{}
-	mux := zoneAdminSetup(repo)
-
-	body := `{"name":"EU","countries":["DE"],"priority":5,"free_shipping_threshold":5000,"free_shipping_currency":"EUR"}`
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/v1/admin/shipping/zones", strings.NewReader(body))
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
-
-	resp := zoneParseJSON(t, rec)
-	data := resp["data"].(map[string]interface{})
-	zone := data["zone"].(map[string]interface{})
-	if int64(zone["free_shipping_threshold"].(float64)) != 5000 {
-		t.Errorf("free_shipping_threshold = %v, want 5000", zone["free_shipping_threshold"])
-	}
-	if zone["free_shipping_currency"] != "EUR" {
-		t.Errorf("free_shipping_currency = %v, want EUR", zone["free_shipping_currency"])
-	}
-}
-
-func TestShippingZoneAdmin_CreateZone_ThresholdDefaultCurrency(t *testing.T) {
-	repo := &mockZoneRepo{}
-	mux := zoneAdminSetup(repo)
-
-	body := `{"name":"EU","countries":["DE"],"priority":5,"free_shipping_threshold":3000}`
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/v1/admin/shipping/zones", strings.NewReader(body))
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
-
-	resp := zoneParseJSON(t, rec)
-	data := resp["data"].(map[string]interface{})
-	zone := data["zone"].(map[string]interface{})
-	if zone["free_shipping_currency"] != "EUR" {
-		t.Errorf("free_shipping_currency = %v, want EUR (default)", zone["free_shipping_currency"])
-	}
-}
-
-func TestShippingZoneAdmin_CreateZone_NoThreshold(t *testing.T) {
-	repo := &mockZoneRepo{}
-	mux := zoneAdminSetup(repo)
-
-	body := `{"name":"EU","countries":["DE"],"priority":5}`
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("POST", "/api/v1/admin/shipping/zones", strings.NewReader(body))
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusCreated, rec.Body.String())
-	}
-
-	resp := zoneParseJSON(t, rec)
-	data := resp["data"].(map[string]interface{})
-	zone := data["zone"].(map[string]interface{})
-	if int64(zone["free_shipping_threshold"].(float64)) != 0 {
-		t.Errorf("free_shipping_threshold = %v, want 0", zone["free_shipping_threshold"])
-	}
-}
-
-func TestShippingZoneAdmin_UpdateZone_SetThreshold(t *testing.T) {
+// PR-2146: the zone free-shipping threshold is gone (the Free shipping
+// method replaced it). A client still sending it is not refused.
+func TestShippingZoneAdmin_NoFreeShippingThreshold(t *testing.T) {
 	z := seedZone()
 	repo := &mockZoneRepo{
 		findZoneByIDFn: func(_ context.Context, id string) (*shipping.Zone, error) {
@@ -728,113 +662,75 @@ func TestShippingZoneAdmin_UpdateZone_SetThreshold(t *testing.T) {
 	}
 	mux := zoneAdminSetup(repo)
 
-	body := `{"free_shipping_threshold":5000,"free_shipping_currency":"EUR"}`
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("PUT", "/api/v1/admin/shipping/zones/zone-1", strings.NewReader(body))
-	mux.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
-	}
-
-	resp := zoneParseJSON(t, rec)
-	data := resp["data"].(map[string]interface{})
-	zone := data["zone"].(map[string]interface{})
-	if int64(zone["free_shipping_threshold"].(float64)) != 5000 {
-		t.Errorf("free_shipping_threshold = %v, want 5000", zone["free_shipping_threshold"])
+	for _, tc := range []struct{ method, path, body string }{
+		{"POST", "/api/v1/admin/shipping/zones", `{"name":"EU","countries":["DE"],"priority":5,"free_shipping_threshold":5000,"free_shipping_currency":"EUR"}`},
+		{"PUT", "/api/v1/admin/shipping/zones/zone-1", `{"free_shipping_threshold":5000,"free_shipping_currency":"EUR"}`},
+	} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body)))
+		if rec.Code != http.StatusCreated && rec.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d; body: %s", tc.method, rec.Code, rec.Body.String())
+		}
+		zone := zoneParseJSON(t, rec)["data"].(map[string]interface{})["zone"].(map[string]interface{})
+		for _, key := range []string{"free_shipping_threshold", "free_shipping_currency"} {
+			if _, ok := zone[key]; ok {
+				t.Errorf("%s: zone JSON still has %s", tc.method, key)
+			}
+		}
 	}
 }
 
-func TestShippingZoneAdmin_UpdateZone_ClearThreshold(t *testing.T) {
-	z := seedZone()
-	z.FreeShippingThreshold = shared.MustNewMoney(5000, "EUR")
-	repo := &mockZoneRepo{
-		findZoneByIDFn: func(_ context.Context, id string) (*shipping.Zone, error) {
-			if id == "zone-1" {
-				return z, nil
-			}
-			return nil, nil
-		},
-	}
+func TestShippingZoneAdmin_CreateRate_KgStringStoredAsGrams(t *testing.T) {
+	repo := &mockZoneRepo{}
 	mux := zoneAdminSetup(repo)
 
-	body := `{"free_shipping_threshold":0}`
+	body := `{"min_weight":"0,5","max_weight":1.25,"price":900,"currency":"PLN"}`
 	rec := httptest.NewRecorder()
-	req := httptest.NewRequest("PUT", "/api/v1/admin/shipping/zones/zone-1", strings.NewReader(body))
+	req := httptest.NewRequest("POST", "/api/v1/admin/shipping/zones/zone-1/rates", strings.NewReader(body))
 	mux.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d; body: %s", rec.Code, rec.Body.String())
 	}
-
-	resp := zoneParseJSON(t, rec)
-	data := resp["data"].(map[string]interface{})
-	zone := data["zone"].(map[string]interface{})
-	if int64(zone["free_shipping_threshold"].(float64)) != 0 {
-		t.Errorf("free_shipping_threshold = %v, want 0", zone["free_shipping_threshold"])
+	rate := zoneParseJSON(t, rec)["data"].(map[string]interface{})["rate"].(map[string]interface{})
+	if rate["min_weight"] != 0.5 || rate["max_weight"] != 1.25 {
+		t.Errorf("kg out = %v..%v, want 0.5..1.25", rate["min_weight"], rate["max_weight"])
 	}
 }
 
-func TestShippingZoneAdmin_UpdateZone_SetThresholdDefaultCurrency(t *testing.T) {
-	z := seedZone()
-	repo := &mockZoneRepo{
-		findZoneByIDFn: func(_ context.Context, id string) (*shipping.Zone, error) {
-			if id == "zone-1" {
-				return z, nil
-			}
-			return nil, nil
-		},
-	}
-	mux := zoneAdminSetup(repo)
-
-	body2 := `{"free_shipping_threshold":5000}`
-	rec2 := httptest.NewRecorder()
-	req2 := httptest.NewRequest("PUT", "/api/v1/admin/shipping/zones/zone-1", strings.NewReader(body2))
-	mux.ServeHTTP(rec2, req2)
-
-	if rec2.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d; body: %s", rec2.Code, http.StatusOK, rec2.Body.String())
-	}
-
-	resp := zoneParseJSON(t, rec2)
-	data := resp["data"].(map[string]interface{})
-	zone2 := data["zone"].(map[string]interface{})
-	if zone2["free_shipping_currency"] != "EUR" {
-		t.Errorf("free_shipping_currency = %v, want EUR (default)", zone2["free_shipping_currency"])
-	}
-}
-
-func TestShippingZoneAdmin_CreateZone_NegativeThreshold(t *testing.T) {
+// PR-2117: the admin form sends the kg text as typed; empty max is "no limit".
+func TestShippingZoneAdmin_CreateRate_FormTextKg(t *testing.T) {
 	mux := zoneAdminSetup(&mockZoneRepo{})
 
-	body3 := `{"name":"EU","countries":["DE"],"priority":5,"free_shipping_threshold":-100}`
-	rec3 := httptest.NewRecorder()
-	req3 := httptest.NewRequest("POST", "/api/v1/admin/shipping/zones", strings.NewReader(body3))
-	mux.ServeHTTP(rec3, req3)
+	rec := httptest.NewRecorder()
+	body := `{"min_weight":"1,25","max_weight":"","price":900,"currency":"PLN"}`
+	mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/admin/shipping/zones/zone-1/rates", strings.NewReader(body)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d; body: %s", rec.Code, rec.Body.String())
+	}
+	rate := zoneParseJSON(t, rec)["data"].(map[string]interface{})["rate"].(map[string]interface{})
+	if rate["min_weight"] != 1.25 || rate["max_weight"] != 0.0 {
+		t.Errorf("kg out = %v..%v, want 1.25..0", rate["min_weight"], rate["max_weight"])
+	}
 
-	if rec3.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want %d; body: %s", rec3.Code, http.StatusUnprocessableEntity, rec3.Body.String())
+	for _, bad := range []string{`"1,2,5"`, `"abc"`, `"-1"`} {
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, httptest.NewRequest("POST", "/api/v1/admin/shipping/zones/zone-1/rates",
+			strings.NewReader(`{"min_weight":`+bad+`,"price":100}`)))
+		if rec.Code != http.StatusUnprocessableEntity {
+			t.Errorf("min_weight %s: status = %d, want 422", bad, rec.Code)
+		}
 	}
 }
 
-func TestShippingZoneAdmin_UpdateZone_NegativeThreshold(t *testing.T) {
-	z := seedZone()
-	repo := &mockZoneRepo{
-		findZoneByIDFn: func(_ context.Context, id string) (*shipping.Zone, error) {
-			if id == "zone-1" {
-				return z, nil
-			}
-			return nil, nil
-		},
-	}
-	mux := zoneAdminSetup(repo)
+func TestShippingZoneAdmin_CreateRate_BadKgIs422(t *testing.T) {
+	mux := zoneAdminSetup(&mockZoneRepo{})
 
-	body4 := `{"free_shipping_threshold":-100}`
-	rec4 := httptest.NewRecorder()
-	req4 := httptest.NewRequest("PUT", "/api/v1/admin/shipping/zones/zone-1", strings.NewReader(body4))
-	mux.ServeHTTP(rec4, req4)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/api/v1/admin/shipping/zones/zone-1/rates", strings.NewReader(`{"min_weight":"1.2345","price":100}`))
+	mux.ServeHTTP(rec, req)
 
-	if rec4.Code != http.StatusUnprocessableEntity {
-		t.Fatalf("status = %d, want %d; body: %s", rec4.Code, http.StatusUnprocessableEntity, rec4.Body.String())
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status = %d, want 422; body: %s", rec.Code, rec.Body.String())
 	}
 }

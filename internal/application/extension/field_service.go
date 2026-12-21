@@ -3,10 +3,16 @@ package extension
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
 
+	"github.com/akarso/shopanda/internal/domain/catalog"
 	domainext "github.com/akarso/shopanda/internal/domain/extension"
 	"github.com/akarso/shopanda/internal/platform/apperror"
+	"github.com/akarso/shopanda/internal/platform/logger"
 )
 
 var (
@@ -43,8 +49,84 @@ type RetireResult struct {
 
 // FieldService coordinates extension field definitions between persistence and the in-process registry.
 type FieldService struct {
-	registry *Registry
-	repo     domainext.FieldRepository
+	// mu serializes Create/Update/Delete/Retire with the reload's swap.
+	// The reload reads the store outside mu (PR-1946); gen tells it whether
+	// a local write ran since the read started, so a stale read cannot undo
+	// that write.
+	mu        sync.Mutex
+	gen       atomic.Uint64
+	registry  *Registry
+	repo      domainext.FieldRepository
+	languages OptionLanguages
+}
+
+// OptionLanguages lists the store languages enum option labels may use.
+type OptionLanguages interface {
+	Languages(ctx context.Context) ([]string, error)
+}
+
+// WithLanguages makes admin saves refuse enum option labels for a language
+// no store offers (keeping ones the option already had) and spell each key
+// as the store does (PR-1957). Without it, keys are kept.
+func (s *FieldService) WithLanguages(l OptionLanguages) *FieldService {
+	s.languages = l
+	return s
+}
+
+// checkEnumOptions applies the select attribute option rules (PR-1948) to
+// an enum field saved from the admin: values unique, texts at most 200
+// characters, label languages from the stores. Plugin registrations do not
+// pass here, so they behave as before.
+func (s *FieldService) checkEnumOptions(ctx context.Context, field *domainext.ExtensionField, prev domainext.Validation) error {
+	if field.Type != domainext.FieldTypeEnum {
+		return nil
+	}
+	opts := enumAsAttributeOptions(field.Validation)
+	if err := catalog.ValidateAttributeOptions(opts); err != nil {
+		return domainext.ValidationErr("extension field " + field.Code + ": " + err.Error())
+	}
+	if s.languages == nil || !catalog.AttributeOptionsHaveLanguageLabels(opts) {
+		return nil
+	}
+	langs, err := s.languages.Languages(ctx)
+	if err != nil {
+		return fmt.Errorf("extension field options: store languages: %w", err)
+	}
+	if err := catalog.ResolveOptionLanguages(opts, langs, enumAsAttributeOptions(prev)); err != nil {
+		return domainext.ValidationErr("extension field " + field.Code + ": " + err.Error())
+	}
+	for _, o := range opts {
+		if ol, ok := field.Validation.OptionLabels[o.Value]; ok {
+			ol.Labels = o.Labels
+			field.Validation.OptionLabels[o.Value] = ol
+		}
+	}
+	return nil
+}
+
+// Languages are the store languages enum option labels may use; none
+// without a language source.
+func (s *FieldService) Languages(ctx context.Context) ([]string, error) {
+	if s.languages == nil {
+		return []string{}, nil
+	}
+	langs, err := s.languages.Languages(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("extension option languages: %w", err)
+	}
+	if langs == nil {
+		langs = []string{}
+	}
+	return langs, nil
+}
+
+func enumAsAttributeOptions(v domainext.Validation) []catalog.AttributeOption {
+	out := make([]catalog.AttributeOption, len(v.Options))
+	for i, value := range v.Options {
+		ol := v.OptionLabels[value]
+		out[i] = catalog.AttributeOption{Value: value, Label: ol.Label, Labels: ol.Labels}
+	}
+	return out
 }
 
 // NewFieldService creates a FieldService.
@@ -81,6 +163,9 @@ func (s *FieldService) Get(code string, includePrivate bool) (domainext.Extensio
 
 // Create validates, persists, and registers a new field definition.
 func (s *FieldService) Create(ctx context.Context, def domainext.FieldDef) (domainext.ExtensionField, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.gen.Add(1) // runs before Unlock: see FieldService.gen
 	field, err := domainext.NewExtensionField(def)
 	if err != nil {
 		return domainext.ExtensionField{}, err
@@ -88,13 +173,16 @@ func (s *FieldService) Create(ctx context.Context, def domainext.FieldDef) (doma
 	if _, ok := s.registry.Get(field.Code); ok {
 		return domainext.ExtensionField{}, ErrFieldAlreadyExists
 	}
+	if err := s.checkEnumOptions(ctx, &field, domainext.Validation{}); err != nil {
+		return domainext.ExtensionField{}, err
+	}
 	if err := s.repo.Create(ctx, field); err != nil {
 		if apperror.Is(err, apperror.CodeConflict) {
 			return domainext.ExtensionField{}, ErrFieldAlreadyExists
 		}
 		return domainext.ExtensionField{}, err
 	}
-	if err := s.registry.Register(field.ToFieldDef()); err != nil {
+	if err := s.registry.registerPersisted(field); err != nil {
 		return domainext.ExtensionField{}, mapRegisterError(err)
 	}
 	return field, nil
@@ -107,6 +195,9 @@ func (s *FieldService) Update(ctx context.Context, code string, def domainext.Fi
 		return domainext.ExtensionField{}, domainext.ValidationErr("extension field code must not be empty")
 	}
 	def.Code = code
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.gen.Add(1) // runs before Unlock: see FieldService.gen
 	if err := s.guardPluginOnly(ctx, code); err != nil {
 		return domainext.ExtensionField{}, err
 	}
@@ -114,13 +205,19 @@ func (s *FieldService) Update(ctx context.Context, code string, def domainext.Fi
 	if err != nil {
 		return domainext.ExtensionField{}, err
 	}
-	if _, ok := s.registry.Get(code); !ok {
-		if _, err := s.repo.FindByCode(ctx, code); err != nil {
+	prev, ok := s.registry.Get(code)
+	if !ok {
+		stored, err := s.repo.FindByCode(ctx, code)
+		if err != nil {
 			if apperror.Is(err, apperror.CodeNotFound) {
 				return domainext.ExtensionField{}, ErrFieldNotFound
 			}
 			return domainext.ExtensionField{}, err
 		}
+		prev = stored
+	}
+	if err := s.checkEnumOptions(ctx, &field, prev.Validation); err != nil {
+		return domainext.ExtensionField{}, err
 	}
 	// Refuse before persisting so the store and the registry cannot diverge.
 	if err := s.registry.ValidateReplace(field); err != nil {
@@ -141,7 +238,7 @@ func (s *FieldService) Update(ctx context.Context, code string, def domainext.Fi
 		if !errors.Is(err, ErrNotRegistered) {
 			return domainext.ExtensionField{}, err
 		}
-		if err := s.registry.Register(field.ToFieldDef()); err != nil {
+		if err := s.registry.registerPersisted(field); err != nil {
 			return domainext.ExtensionField{}, mapRegisterError(err)
 		}
 	}
@@ -154,6 +251,9 @@ func (s *FieldService) Delete(ctx context.Context, code string) error {
 	if code == "" {
 		return domainext.ValidationErr("extension field code must not be empty")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.gen.Add(1) // runs before Unlock: see FieldService.gen
 	if err := s.guardPluginOnly(ctx, code); err != nil {
 		return err
 	}
@@ -179,6 +279,9 @@ func (s *FieldService) Retire(ctx context.Context, code string, opts RetireOptio
 	if opts.Store == nil {
 		return RetireResult{}, domainext.ValidationErr("retire store is required")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	defer s.gen.Add(1) // runs before Unlock: see FieldService.gen
 
 	stored, err := s.repo.FindByCode(ctx, code)
 	if err != nil && !apperror.Is(err, apperror.CodeNotFound) {
@@ -236,6 +339,54 @@ func (s *FieldService) Retire(ctx context.Context, code string, opts RetireOptio
 
 	s.registry.Remove(code)
 	return result, nil
+}
+
+// FieldReloadInterval is how often RunReload re-reads field definitions, so a
+// change made by another process applies here within this time (D13).
+const FieldReloadInterval = 30 * time.Second
+
+// RunReload re-reads persisted field definitions every interval until ctx is
+// done and reconciles the registry: new ones are registered, changed ones
+// replaced, deleted ones removed. Definitions registered in plugin code are
+// left as they are. Each read has a deadline of one interval (PR-1946). A
+// failed or timed-out read logs a warning and keeps the registry. Callers
+// run it in its own goroutine.
+func (s *FieldService) RunReload(ctx context.Context, interval time.Duration, log logger.Logger) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := s.reload(ctx, interval); err != nil && ctx.Err() == nil && log != nil {
+				log.Warn("extension.field_reload.failed", map[string]interface{}{
+					"error": err.Error(),
+				})
+			}
+		}
+	}
+}
+
+// reload reads the definitions with a deadline and outside s.mu, so a hung
+// read cannot block field writes. The result is applied only if no local
+// write ran since the read started; otherwise it is dropped and the next
+// tick reads again.
+func (s *FieldService) reload(ctx context.Context, timeout time.Duration) error {
+	gen := s.gen.Load()
+	readCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	fields, err := s.repo.ListActive(readCtx, "")
+	if err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.gen.Load() != gen {
+		return nil
+	}
+	s.registry.reconcilePersisted(fields)
+	return nil
 }
 
 func mapRetireStoreError(err error) error {

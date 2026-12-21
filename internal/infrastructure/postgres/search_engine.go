@@ -156,7 +156,7 @@ func (e *SearchEngine) Suggest(ctx context.Context, query search.SuggestQuery) (
 
 // appendSharedProductFilters applies Filters keys shared by Search and Suggest:
 // category, attr_<code>, visibility axes, purchasable, and type. Price /
-// in_stock remain Search-only (Postgres price shape differs from Meili).
+// in_stock (compileProductFilter) remain Search-only (Postgres price shape differs from Meili).
 func appendSharedProductFilters(
 	filters map[string]interface{},
 	nextArg func(interface{}) string,
@@ -197,6 +197,11 @@ func appendSharedProductFilters(
 	if search.FilterBoolTrue(filters[search.FilterPurchasable]) {
 		*wheres = append(*wheres, "p.search_purchasable = true")
 	}
+	// PR-1983: zero stock "hide" is resolved live (stock, product and shop
+	// settings), so no reindex is needed for the Postgres driver.
+	if search.FilterBoolTrue(filters[search.FilterHideZeroStock]) {
+		*wheres = append(*wheres, "NOT "+zeroStockHiddenSQL("p"))
+	}
 	if typeStr, ok := search.SanitizeFilterType(filters[search.FilterType]); ok {
 		*wheres = append(*wheres, fmt.Sprintf("p.type = %s", nextArg(typeStr)))
 	}
@@ -209,56 +214,18 @@ func (e *SearchEngine) Search(ctx context.Context, query search.SearchQuery) (se
 	}
 
 	limit := query.EffectiveLimit()
-	args := []interface{}{}
-	argN := 0
-
+	compiled := compileProductFilter(query, false, "")
+	args := append([]interface{}{}, compiled.args...)
+	argN := len(args)
 	nextArg := func(v interface{}) string {
 		argN++
 		args = append(args, v)
 		return fmt.Sprintf("$%d", argN)
 	}
-
-	// Base WHERE clause: only active products with a search vector.
-	wheres := []string{"p.status = 'active'", "p.search_vector IS NOT NULL"}
-	joins := []string{}
-	hasText := strings.TrimSpace(query.Text) != ""
-
-	// Full-text filter.
-	var tsQueryRef string
-	if hasText {
-		textArg := nextArg(query.Text)
-		tsQueryRef = fmt.Sprintf("plainto_tsquery('english', %s)", textArg)
-		wheres = append(wheres, fmt.Sprintf("p.search_vector @@ %s", tsQueryRef))
-	}
-
-	appendSharedProductFilters(query.Filters, nextArg, &joins, &wheres)
-
-	// Price filter.
-	if priceFilter, ok := query.Filters["price"]; ok {
-		if priceMap, ok := priceFilter.(map[string]interface{}); ok {
-			priceConds := []string{}
-			if gt, ok := toInt64(priceMap["gt"]); ok {
-				priceConds = append(priceConds, fmt.Sprintf("pr.amount > %s", nextArg(gt)))
-			}
-			if gte, ok := toInt64(priceMap["gte"]); ok {
-				priceConds = append(priceConds, fmt.Sprintf("pr.amount >= %s", nextArg(gte)))
-			}
-			if lt, ok := toInt64(priceMap["lt"]); ok {
-				priceConds = append(priceConds, fmt.Sprintf("pr.amount < %s", nextArg(lt)))
-			}
-			if lte, ok := toInt64(priceMap["lte"]); ok {
-				priceConds = append(priceConds, fmt.Sprintf("pr.amount <= %s", nextArg(lte)))
-			}
-			if len(priceConds) > 0 {
-				joins = append(joins, "INNER JOIN variants v ON v.product_id = p.id")
-				joins = append(joins, "INNER JOIN prices pr ON pr.variant_id = v.id")
-				wheres = append(wheres, priceConds...)
-			}
-		}
-	}
-
-	whereClause := strings.Join(wheres, " AND ")
-	joinClause := strings.Join(joins, " ")
+	hasText := compiled.hasText
+	tsQueryRef := compiled.tsQueryRef
+	whereClause := compiled.whereClause
+	joinClause := compiled.joinClause
 
 	// ORDER BY — used in outer query over deduplicated rows.
 	orderBy := "sort_key DESC"
@@ -294,24 +261,26 @@ func (e *SearchEngine) Search(ctx context.Context, query search.SearchQuery) (se
 	}
 
 	if total == 0 {
-		return search.SearchResult{
+		result := search.SearchResult{
 			Products: []search.Product{},
 			Facets:   map[string][]search.FacetValue{},
-		}, nil
+		}
+		if err := e.fillRangeStats(ctx, query, &result); err != nil {
+			return search.SearchResult{}, err
+		}
+		return result, nil
 	}
 
 	// Main query: inner subquery deduplicates and projects sort key,
 	// outer query applies ORDER BY, LIMIT, OFFSET.
 	filterArgs := make([]interface{}, len(args))
 	copy(filterArgs, args)
-	priceFilter := []string{"v.product_id = sub.id"}
-	priceOrder := "CASE WHEN pr.store_id = '' THEN 0 ELSE 1 END"
+	currencyArg, storeIDArg := "", ""
 	if query.Currency != "" {
-		priceFilter = append(priceFilter, fmt.Sprintf("pr.currency = %s", nextArg(query.Currency)))
+		currencyArg = nextArg(query.Currency)
 	}
 	if query.StoreID != "" {
-		storeIDArg := nextArg(query.StoreID)
-		priceOrder = fmt.Sprintf("CASE WHEN pr.store_id = %s THEN 0 WHEN pr.store_id = '' THEN 1 ELSE 2 END", storeIDArg)
+		storeIDArg = nextArg(query.StoreID)
 	}
 
 	limitArg := nextArg(limit)
@@ -330,36 +299,8 @@ func (e *SearchEngine) Search(ctx context.Context, query search.SearchQuery) (se
 			sub.search_visible_in_search,
 			sub.search_visible_individually,
 			sub.search_purchasable,
-			COALESCE(
-				(
-					SELECT pr.amount
-					FROM variants v
-					INNER JOIN prices pr ON pr.variant_id = v.id
-					WHERE %s
-					ORDER BY %s, pr.amount ASC, pr.created_at ASC
-					LIMIT 1
-				),
-				0
-			) AS price,
-			CASE
-				WHEN sub.type = 'grouped' THEN FALSE
-				WHEN sub.type = 'bundle' AND sub.stock_mode = 'dynamic' THEN
-					%s
-				ELSE EXISTS(
-					SELECT 1
-					FROM variants v
-					LEFT JOIN stock s ON s.variant_id = v.id
-					LEFT JOIN LATERAL (
-						SELECT COALESCE(SUM(r.quantity), 0) AS reserved_qty
-						FROM reservations r
-						WHERE r.variant_id = v.id
-						  AND r.status = 'active'
-						  AND r.expires_at > now()
-					) reserved ON TRUE
-					WHERE v.product_id = sub.id
-					  AND COALESCE(s.quantity, 0) - COALESCE(reserved.reserved_qty, 0) > 0
-				)
-			END AS in_stock
+			%s AS price,
+			%s AS in_stock
 		FROM (
 			SELECT DISTINCT ON (p.id)
 				p.id,
@@ -381,8 +322,8 @@ func (e *SearchEngine) Search(ctx context.Context, query search.SearchQuery) (se
 		) sub
 		ORDER BY %s
 		LIMIT %s OFFSET %s`,
-		strings.Join(priceFilter, " AND "), priceOrder,
-		dynamicBundleQuantityPositiveSQL("sub.id"),
+		searchPriceSQL("sub.id", currencyArg, storeIDArg),
+		searchInStockSQL("sub"),
 		sortExpr, joinClause, whereClause, sortExpr, orderBy, limitArg, offsetArg)
 
 	rows, err := e.db.QueryContext(ctx, mainQ, args...)
@@ -432,11 +373,15 @@ func (e *SearchEngine) Search(ctx context.Context, query search.SearchQuery) (se
 		facets[code] = values
 	}
 
-	return search.SearchResult{
+	result := search.SearchResult{
 		Products: products,
 		Total:    total,
 		Facets:   facets,
-	}, nil
+	}
+	if err := e.fillRangeStats(ctx, query, &result); err != nil {
+		return search.SearchResult{}, err
+	}
+	return result, nil
 }
 
 // categoryFacets computes category counts for the filtered product set.

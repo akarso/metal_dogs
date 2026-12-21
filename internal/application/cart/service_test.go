@@ -103,6 +103,7 @@ func (r *stubCartRepo) FindRecoveryCandidates(_ context.Context, _ time.Time, _ 
 func (r *stubCartRepo) MarkRecoveryEmailSent(_ context.Context, _ string, _ time.Time) (bool, error) {
 	return false, nil
 }
+func (r *stubCartRepo) ClearRecoveryEmailSent(context.Context, string, time.Time) error { return nil }
 
 // stubPriceRepo returns pre-set prices by variant+currency+store.
 type stubPriceRepo struct {
@@ -1169,6 +1170,395 @@ func TestService_AddItem_SetsTaxClassesByProductType(t *testing.T) {
 	}
 }
 
+type cartTaxClassConfig map[string]interface{}
+
+func (m cartTaxClassConfig) Get(_ context.Context, key string) (interface{}, error) {
+	return m[key], nil
+}
+
+// PR-1913c: cart pricing uses the store's default tax class for standard lines.
+func TestService_AddItem_UsesStoreDefaultTaxClass(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("v-simple", "EUR", 1000)
+	prices.set("v-downloadable", "EUR", 1000)
+	vr := mapVariantRepo{variants: map[string]*catalog.Variant{
+		"v-simple":       {ID: "v-simple", ProductID: "prod-simple"},
+		"v-downloadable": {ID: "v-downloadable", ProductID: "prod-downloadable"},
+	}}
+	pr := mapProductRepo{products: map[string]*catalog.Product{
+		"prod-simple":       {ID: "prod-simple", Status: catalog.StatusActive, Type: catalog.TypeSimple},
+		"prod-downloadable": {ID: "prod-downloadable", Status: catalog.StatusActive, Type: catalog.TypeDownloadable},
+	}}
+	saw := map[string]string{}
+	pipeline := pricing.NewPipeline(
+		appPricing.NewBasePriceStepLegacy(prices),
+		probeStep{name: "assert-tax-classes", fn: func(_ context.Context, pctx *pricing.PricingContext) error {
+			classes, _ := pctx.Meta["tax_classes"].(map[string]string)
+			for k, v := range classes {
+				saw[k] = v
+			}
+			return nil
+		}},
+		pricing.NewFinalizeStep(),
+	)
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), pipeline, testLogger(), testBus(), nil, nil).
+		WithDownloadableFiles(stubDownloadableFileCount{n: 1}).
+		WithTaxConfig(cartTaxClassConfig{"tax.default_class": "reduced"})
+	ctx := store.WithStore(context.Background(), &store.Store{ID: "store-1", Country: "PL"})
+	c, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart: %v", err)
+	}
+	for _, vid := range []string{"v-simple", "v-downloadable"} {
+		if _, err := svc.AddItem(ctx, c.ID, "cust-1", vid, 1, cartApp.AddItemOptions{}); err != nil {
+			t.Fatalf("AddItem(%s): %v", vid, err)
+		}
+	}
+	if saw["v-simple"] != "reduced" || saw["v-downloadable"] != "digital" {
+		t.Fatalf("tax_classes = %v, want simple=reduced, downloadable=digital", saw)
+	}
+}
+
+// PR-1913e: a product's own class reaches pricing before the store default.
+func TestService_AddItem_UsesProductTaxClass(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("v-book", "EUR", 1000)
+	prices.set("v-pen", "EUR", 1000)
+	vr := mapVariantRepo{variants: map[string]*catalog.Variant{
+		"v-book": {ID: "v-book", ProductID: "prod-book"},
+		"v-pen":  {ID: "v-pen", ProductID: "prod-pen"},
+	}}
+	pr := mapProductRepo{products: map[string]*catalog.Product{
+		"prod-book": {ID: "prod-book", Status: catalog.StatusActive, Type: catalog.TypeSimple, TaxClass: "reduced"},
+		"prod-pen":  {ID: "prod-pen", Status: catalog.StatusActive, Type: catalog.TypeSimple},
+	}}
+	saw := map[string]string{}
+	pipeline := pricing.NewPipeline(
+		appPricing.NewBasePriceStepLegacy(prices),
+		probeStep{name: "assert-tax-classes", fn: func(_ context.Context, pctx *pricing.PricingContext) error {
+			classes, _ := pctx.Meta["tax_classes"].(map[string]string)
+			for k, v := range classes {
+				saw[k] = v
+			}
+			return nil
+		}},
+		pricing.NewFinalizeStep(),
+	)
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), pipeline, testLogger(), testBus(), nil, nil).
+		WithTaxConfig(cartTaxClassConfig{"tax.default_class": "zero"})
+	ctx := store.WithStore(context.Background(), &store.Store{ID: "store-1", Country: "PL"})
+	c, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart: %v", err)
+	}
+	for _, vid := range []string{"v-book", "v-pen"} {
+		if _, err := svc.AddItem(ctx, c.ID, "cust-1", vid, 1, cartApp.AddItemOptions{}); err != nil {
+			t.Fatalf("AddItem(%s): %v", vid, err)
+		}
+	}
+	if saw["v-book"] != "reduced" || saw["v-pen"] != "zero" {
+		t.Fatalf("tax_classes = %v, want book=reduced, pen=zero (store default)", saw)
+	}
+}
+
+func TestService_AddItem_DownloadableBundleUsesDigitalTaxClass(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("v-kit", "EUR", 1000)
+	prices.set("v-mixed", "EUR", 1000)
+	prices.set("v-exploded", "EUR", 1000)
+	prices.set("v-exploded-mixed", "EUR", 1000)
+	vr := mapVariantRepo{variants: map[string]*catalog.Variant{
+		"v-kit":            {ID: "v-kit", ProductID: "kit"},
+		"v-mixed":          {ID: "v-mixed", ProductID: "mixed"},
+		"v-exploded":       {ID: "v-exploded", ProductID: "exploded"},
+		"v-exploded-mixed": {ID: "v-exploded-mixed", ProductID: "exploded-mixed"},
+	}}
+	pr := mapProductRepo{products: map[string]*catalog.Product{
+		"kit":            {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+		"mixed":          {ID: "mixed", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+		"exploded":       {ID: "exploded", Status: catalog.StatusActive, Type: catalog.TypeBundle, ExplodeOrderLines: true},
+		"exploded-mixed": {ID: "exploded-mixed", Status: catalog.StatusActive, Type: catalog.TypeBundle, ExplodeOrderLines: true},
+		"file":           {ID: "file", Status: catalog.StatusActive, Type: catalog.TypeDownloadable},
+		"shirt":          {ID: "shirt", Status: catalog.StatusActive, Type: catalog.TypeSimple},
+	}}
+	file, err := catalog.NewBundleComponent("kit", "file", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shirtOptional, err := catalog.NewBundleComponent("kit", "shirt", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	shirtOptional.Required = false
+	mixedFile, err := catalog.NewBundleComponent("mixed", "file", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixedShirt, err := catalog.NewBundleComponent("mixed", "shirt", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explodedFile, err := catalog.NewBundleComponent("exploded", "file", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explodedMixedFile, err := catalog.NewBundleComponent("exploded-mixed", "file", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	explodedMixedShirt, err := catalog.NewBundleComponent("exploded-mixed", "shirt", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	components := taxClassComponents{*file, *shirtOptional, *mixedFile, *mixedShirt, *explodedFile, *explodedMixedFile, *explodedMixedShirt}
+	saw := map[string]string{}
+	pipeline := pricing.NewPipeline(
+		appPricing.NewBasePriceStepLegacy(prices),
+		probeStep{name: "assert-tax-classes", fn: func(_ context.Context, pctx *pricing.PricingContext) error {
+			classes, _ := pctx.Meta["tax_classes"].(map[string]string)
+			for k, v := range classes {
+				saw[k] = v
+			}
+			return nil
+		}},
+		pricing.NewFinalizeStep(),
+	)
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, components, cartApp.PermissiveStock(), pipeline, testLogger(), testBus(), nil, nil).
+		WithDownloadableFiles(stubDownloadableFileCount{n: 1})
+	ctx := store.WithStore(context.Background(), &store.Store{ID: "store-1", Country: "DE"})
+
+	c, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatalf("CreateCart: %v", err)
+	}
+	for _, vid := range []string{"v-kit", "v-mixed", "v-exploded", "v-exploded-mixed"} {
+		if _, err := svc.AddItem(ctx, c.ID, "cust-1", vid, 1, cartApp.AddItemOptions{}); err != nil {
+			t.Fatalf("AddItem(%s): %v", vid, err)
+		}
+	}
+	want := map[string]string{
+		"v-kit":            tax.TaxClassDigital,
+		"v-mixed":          tax.TaxClassStandard,
+		"v-exploded":       tax.TaxClassDigital,
+		"v-exploded-mixed": tax.TaxClassStandard,
+	}
+	for vid, class := range want {
+		if got := saw[vid]; got != class {
+			t.Errorf("tax_classes[%q] = %q, want %q", vid, got, class)
+		}
+	}
+}
+
+func TestService_AddItem_MissingBundleComponentDoesNotUseStandard(t *testing.T) {
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("v-kit", "EUR", 1000)
+	vr := mapVariantRepo{variants: map[string]*catalog.Variant{
+		"v-kit": {ID: "v-kit", ProductID: "kit"},
+	}}
+	pr := mapProductRepo{products: map[string]*catalog.Product{
+		"kit": {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+	}}
+	comp, err := catalog.NewBundleComponent("kit", "gone", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	saw := map[string]string{}
+	pipeline := pricing.NewPipeline(
+		appPricing.NewBasePriceStepLegacy(prices),
+		probeStep{name: "assert-tax-classes", fn: func(_ context.Context, pctx *pricing.PricingContext) error {
+			classes, _ := pctx.Meta["tax_classes"].(map[string]string)
+			for k, v := range classes {
+				saw[k] = v
+			}
+			return nil
+		}},
+		pricing.NewFinalizeStep(),
+	)
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, taxClassComponents{*comp}, cartApp.PermissiveStock(), pipeline, testLogger(), testBus(), nil, nil)
+	ctx := store.WithStore(context.Background(), &store.Store{ID: "store-1", Country: "DE"})
+	c, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.AddItem(ctx, c.ID, "cust-1", "v-kit", 1, cartApp.AddItemOptions{})
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("AddItem = %v", err)
+	}
+	if saw["v-kit"] == tax.TaxClassStandard {
+		t.Fatal("missing component was taxed as standard")
+	}
+}
+
+func TestService_AddItem_ExplodedMissingBundleComponentDoesNotUseStandard(t *testing.T) {
+	err, saw := addKitForTaxClass(t, map[string]*catalog.Product{
+		"kit": {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle, ExplodeOrderLines: true},
+	}, taxClassComponents{*mustBundleComponent(t, "kit", "gone", true)}, false)
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("AddItem = %v", err)
+	}
+	if saw["v-kit"] == tax.TaxClassStandard {
+		t.Fatal("exploded missing component was taxed as standard")
+	}
+}
+
+func TestService_AddItem_InactiveBundleComponentDoesNotUseStandard(t *testing.T) {
+	err, saw := addKitForTaxClass(t, map[string]*catalog.Product{
+		"kit":  {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+		"file": {ID: "file", Status: catalog.StatusDraft, Type: catalog.TypeDownloadable},
+	}, taxClassComponents{*mustBundleComponent(t, "kit", "file", true)}, true)
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "is not active") {
+		t.Fatalf("AddItem = %v", err)
+	}
+	if saw["v-kit"] == tax.TaxClassStandard {
+		t.Fatal("inactive component was taxed as standard")
+	}
+}
+
+func TestService_AddItem_NestedBundleComponentDoesNotUseStandard(t *testing.T) {
+	err, saw := addKitForTaxClass(t, map[string]*catalog.Product{
+		"kit":   {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+		"child": {ID: "child", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+	}, taxClassComponents{*mustBundleComponent(t, "kit", "child", true)}, false)
+	if !apperror.Is(err, apperror.CodeValidation) || !errors.Is(err, catalog.ErrBundleTaxTypeNotLeaf) {
+		t.Fatalf("AddItem = %v", err)
+	}
+	if saw["v-kit"] == tax.TaxClassStandard {
+		t.Fatal("nested bundle was taxed as standard")
+	}
+}
+
+func TestService_AddItem_OnlyOptionalDownloadableDoesNotUseStandard(t *testing.T) {
+	err, saw := addKitForTaxClass(t, map[string]*catalog.Product{
+		"kit":  {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+		"file": {ID: "file", Status: catalog.StatusActive, Type: catalog.TypeDownloadable},
+	}, taxClassComponents{*mustBundleComponent(t, "kit", "file", false)}, true)
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "optional downloadable") {
+		t.Fatalf("AddItem = %v", err)
+	}
+	if saw["v-kit"] == tax.TaxClassStandard {
+		t.Fatal("optional downloadable kit was taxed as standard")
+	}
+}
+
+func TestService_AddItem_MissingOptionalComponentDoesNotUseStandard(t *testing.T) {
+	err, saw := addKitForTaxClass(t, map[string]*catalog.Product{
+		"kit": {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+	}, taxClassComponents{*mustBundleComponent(t, "kit", "gone", false)}, false)
+	if !apperror.Is(err, apperror.CodeValidation) || !strings.Contains(err.Error(), "was not found") {
+		t.Fatalf("AddItem = %v", err)
+	}
+	if saw["v-kit"] == tax.TaxClassStandard {
+		t.Fatal("missing optional component was taxed as standard")
+	}
+}
+
+func TestService_AddItem_BundleComponentListOnce(t *testing.T) {
+	components := &countingTaxComponents{rows: taxClassComponents{
+		*mustBundleComponent(t, "kit", "file", true),
+	}}
+	err, saw := addKitForTaxClass(t, map[string]*catalog.Product{
+		"kit":  {ID: "kit", Status: catalog.StatusActive, Type: catalog.TypeBundle},
+		"file": {ID: "file", Status: catalog.StatusActive, Type: catalog.TypeDownloadable},
+	}, components, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if saw["v-kit"] != tax.TaxClassDigital {
+		t.Fatalf("tax class = %q", saw["v-kit"])
+	}
+	if components.n != 1 {
+		t.Fatalf("ListByBundleID calls = %d, want 1", components.n)
+	}
+}
+
+func addKitForTaxClass(t *testing.T, products map[string]*catalog.Product, components catalog.BundleComponentRepository, withFiles bool) (error, map[string]string) {
+	t.Helper()
+	carts := newStubCartRepo()
+	prices := newStubPriceRepo()
+	prices.set("v-kit", "EUR", 1000)
+	vr := mapVariantRepo{variants: map[string]*catalog.Variant{
+		"v-kit": {ID: "v-kit", ProductID: "kit"},
+	}}
+	saw := map[string]string{}
+	pipeline := pricing.NewPipeline(
+		appPricing.NewBasePriceStepLegacy(prices),
+		probeStep{name: "assert-tax-classes", fn: func(_ context.Context, pctx *pricing.PricingContext) error {
+			classes, _ := pctx.Meta["tax_classes"].(map[string]string)
+			for k, v := range classes {
+				saw[k] = v
+			}
+			return nil
+		}},
+		pricing.NewFinalizeStep(),
+	)
+	svc := cartApp.NewService(carts, prices, nil, nil, vr, mapProductRepo{products: products}, components, cartApp.PermissiveStock(), pipeline, testLogger(), testBus(), nil, nil)
+	if withFiles {
+		svc = svc.WithDownloadableFiles(stubDownloadableFileCount{n: 1})
+	}
+	ctx := store.WithStore(context.Background(), &store.Store{ID: "store-1", Country: "DE"})
+	c, err := svc.CreateCart(ctx, "cust-1", "EUR")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.AddItem(ctx, c.ID, "cust-1", "v-kit", 1, cartApp.AddItemOptions{})
+	return err, saw
+}
+
+func mustBundleComponent(t *testing.T, bundleID, componentID string, required bool) *catalog.BundleComponent {
+	t.Helper()
+	component, err := catalog.NewBundleComponent(bundleID, componentID, 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	component.Required = required
+	return component
+}
+
+type countingTaxComponents struct {
+	rows taxClassComponents
+	n    int
+}
+
+func (c *countingTaxComponents) ListByBundleID(ctx context.Context, bundleProductID string) ([]catalog.BundleComponent, error) {
+	c.n++
+	return c.rows.ListByBundleID(ctx, bundleProductID)
+}
+func (c *countingTaxComponents) CountByBundleID(ctx context.Context, bundleProductID string) (int, error) {
+	return c.rows.CountByBundleID(ctx, bundleProductID)
+}
+func (c *countingTaxComponents) CountByComponentID(ctx context.Context, componentProductID string) (int, error) {
+	return c.rows.CountByComponentID(ctx, componentProductID)
+}
+func (c *countingTaxComponents) Upsert(ctx context.Context, component *catalog.BundleComponent) error {
+	return c.rows.Upsert(ctx, component)
+}
+func (c *countingTaxComponents) Remove(ctx context.Context, bundleProductID, componentProductID string) error {
+	return c.rows.Remove(ctx, bundleProductID, componentProductID)
+}
+
+type taxClassComponents []catalog.BundleComponent
+
+func (c taxClassComponents) ListByBundleID(_ context.Context, bundleProductID string) ([]catalog.BundleComponent, error) {
+	out := make([]catalog.BundleComponent, 0)
+	for _, row := range c {
+		if row.BundleProductID == bundleProductID {
+			out = append(out, row)
+		}
+	}
+	return out, nil
+}
+
+func (taxClassComponents) CountByBundleID(context.Context, string) (int, error) { return 0, nil }
+func (taxClassComponents) CountByComponentID(context.Context, string) (int, error) {
+	return 0, nil
+}
+func (taxClassComponents) Upsert(context.Context, *catalog.BundleComponent) error { return nil }
+func (taxClassComponents) Remove(context.Context, string, string) error           { return nil }
+
 func TestService_AddItem_PreservesExistingTaxClassKeys(t *testing.T) {
 	carts := newStubCartRepo()
 	prices := newStubPriceRepo()
@@ -1611,5 +2001,55 @@ func TestService_RemoveItem_PublishError_Ignored(t *testing.T) {
 	}
 	if len(got.Items) != 0 {
 		t.Errorf("len(Items) = %d, want 0", len(got.Items))
+	}
+}
+
+// PR-1913g: the cart prices in the store's "Prices include tax" mode: on when
+// nothing is stored, off when the store pins it, exclusive without a config.
+func TestService_AddItem_TaxModeFollowsPricesIncludeTax(t *testing.T) {
+	cases := []struct {
+		name string
+		cfg  cartTaxClassConfig
+		nil  bool
+		want string
+	}{
+		{name: "nothing stored", cfg: cartTaxClassConfig{}, want: "inclusive"},
+		{name: "store pinned off", cfg: cartTaxClassConfig{"store::store-1::tax.included": false}, want: "exclusive"},
+		{name: "no config", nil: true, want: "exclusive"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			carts := newStubCartRepo()
+			prices := newStubPriceRepo()
+			prices.set("v-simple", "EUR", 1000)
+			vr := mapVariantRepo{variants: map[string]*catalog.Variant{"v-simple": {ID: "v-simple", ProductID: "prod-simple"}}}
+			pr := mapProductRepo{products: map[string]*catalog.Product{
+				"prod-simple": {ID: "prod-simple", Status: catalog.StatusActive, Type: catalog.TypeSimple},
+			}}
+			mode := ""
+			pipeline := pricing.NewPipeline(
+				appPricing.NewBasePriceStepLegacy(prices),
+				probeStep{name: "assert-tax-mode", fn: func(_ context.Context, pctx *pricing.PricingContext) error {
+					mode, _ = pctx.Meta["tax_mode"].(string)
+					return nil
+				}},
+				pricing.NewFinalizeStep(),
+			)
+			svc := cartApp.NewService(carts, prices, nil, nil, vr, pr, cartApp.EmptyBundleComponents(), cartApp.PermissiveStock(), pipeline, testLogger(), testBus(), nil, nil)
+			if !tc.nil {
+				svc = svc.WithTaxConfig(tc.cfg)
+			}
+			ctx := store.WithStore(context.Background(), &store.Store{ID: "store-1", Country: "PL"})
+			c, err := svc.CreateCart(ctx, "cust-1", "EUR")
+			if err != nil {
+				t.Fatalf("CreateCart: %v", err)
+			}
+			if _, err := svc.AddItem(ctx, c.ID, "cust-1", "v-simple", 1, cartApp.AddItemOptions{}); err != nil {
+				t.Fatalf("AddItem: %v", err)
+			}
+			if mode != tc.want {
+				t.Fatalf("tax_mode = %q, want %q", mode, tc.want)
+			}
+		})
 	}
 }

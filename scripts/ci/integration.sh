@@ -22,6 +22,8 @@ fi
 pkgs=(
   ./internal/infrastructure/postgres/...
   ./internal/platform/migrate/...
+  ./internal/seed/
+  ./internal/application/tax/
   ./plugins/b2b/...
 )
 if [[ -n "${SHOPANDA_TEST_REDIS_URL:-}" ]]; then
@@ -58,6 +60,8 @@ fi
 canaries=(
   "github.com/akarso/shopanda/internal/infrastructure/postgres|TestProductRepo_CreateAndFindByID"
   "github.com/akarso/shopanda/plugins/b2b/groups|TestPostgresRepo_SaveListFind"
+  "github.com/akarso/shopanda/internal/application/tax|TestServiceSave_PostgresMirror"
+  "github.com/akarso/shopanda/internal/infrastructure/postgres|TestConfigurableVariantBindingRepo_ReplaceListUniqueAndCascade"
 )
 if [[ -n "${SHOPANDA_TEST_REDIS_URL:-}" ]]; then
   canaries+=(
