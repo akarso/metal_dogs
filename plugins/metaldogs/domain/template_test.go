@@ -161,7 +161,7 @@ func TestFileDefinition_OmitsMonochromeDefaultsTrue(t *testing.T) {
 		PromptInstructions: domain.PromptInstructions{
 			Text: "p", PromptVersion: "v",
 		},
-		ModelParameters: domain.ModelParameters{Model: "m", Width: 64, Height: 64},
+		ModelParameters:   domain.ModelParameters{Model: "m", Width: 64, Height: 64},
 		PhotoRequirements: domain.PhotoRequirements{Pose: "head_front"},
 		TextFields: domain.TextFields{
 			Editable: []domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish"}},

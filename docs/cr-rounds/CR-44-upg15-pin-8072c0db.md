@@ -61,16 +61,27 @@ The production plugin code compiled unchanged. Two root-package test files wire 
 
 Before the harness change, `TestCheckout_DesignSale` and `TestCheckout_OrderSnapshot` returned `500` (`create_order: shipping not quoted`).
 
+## Ticket 01 — `unit.sh` green
+
+- Date: 2026-12-21
+
+`scripts/ci/unit.sh` already failed on `origin/main` before this merge, for two reasons unrelated to the pin:
+
+- gofmt: `plugins/metaldogs/domain/template.go`, `domain/template_test.go`, and `generation/openai/smoke_test.go`. Whitespace and build-tag lines only.
+- `go vet` `copylocks`: `errAssetRepo` in `application/design_test.go` embedded `designAssetRepo` (holds a `sync.Mutex`) by value. It now embeds a pointer. The map was already shared, so test behaviour is the same.
+
 ## Verification results
 
 | Item | Result |
 | --- | --- |
 | `go build -o app ./cmd/api` | OK |
-| `go vet ./plugins/metaldogs/... ./cmd/api/` | OK except two `copylocks` warnings in `application/design_test.go`, present on `origin/main` before this merge |
+| `bash scripts/ci/unit.sh` | OK after ticket 01 (gofmt, `go vet`, unit tests, product-owned checks) |
 | `go test ./plugins/ -run ImportBoundary -count=1` | OK |
 | `SHOPANDA_TEST_DSN=… go test ./plugins/metaldogs/... ./cmd/api/ -count=1` | OK (local Postgres) |
 | `bash .github/scripts/run-metaldogs-integration-tests.sh` | Exit 1: no failing test, but the script rejects two skips (`TestSmoke_OpenAI_Edits`, `TestOpenIsolatedWithCore_SkipsWithoutDSN`). Same result on `origin/main` before this merge |
-| `bash .github/scripts/check-product-docs-links.sh` | See PR |
+| `bash .github/scripts/check-product-docs-links.sh` | Exit 0 |
+| `bash .github/scripts/check-upstream-deviations.sh` | Exit 0 (16 listed paths) |
+| `SHOPANDA_PLATFORM=1 bash scripts/ci/docs-policy.sh` | Exit 0 (`docs-policy OK`) |
 
 Not done: staging deploy, `./app migrate` against a production-schema copy, Stripe test mode.
 

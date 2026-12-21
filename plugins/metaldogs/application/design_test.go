@@ -546,7 +546,7 @@ func TestDesignService_Get_SweptSourceOmitsUploadID(t *testing.T) {
 }
 
 type errAssetRepo struct {
-	designAssetRepo
+	*designAssetRepo
 	getErr error
 	failID string // when set with getErr, only this id fails; empty → all GetByID fail
 }
@@ -659,7 +659,7 @@ func TestDesignService_Get_AssetLookupError(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc.Assets = &errAssetRepo{designAssetRepo: *inner, getErr: errors.New("db down")}
+	svc.Assets = &errAssetRepo{designAssetRepo: inner, getErr: errors.New("db down")}
 	_, err = svc.Get(context.Background(), created.ID, created.OwnerToken)
 	if err == nil {
 		t.Fatal("want asset lookup error")
@@ -1734,7 +1734,7 @@ func TestDesignService_Get_ArtworkLookupError(t *testing.T) {
 	jobs := &designJobRepo{byID: map[string]domain.GenerationJob{}}
 	svc := &application.DesignService{
 		Designs:   &bindingDesignRepo{designs: designs, assets: inner},
-		Assets:    &errAssetRepo{designAssetRepo: *inner, getErr: boom, failID: artID},
+		Assets:    &errAssetRepo{designAssetRepo: inner, getErr: boom, failID: artID},
 		Jobs:      jobs,
 		Templates: &application.TemplateCatalog{Store: &designTplStore{rows: map[string]domain.Template{tplID: publishedTpl(tplID)}}},
 		Store:     &designBlobStore{objects: map[string][]byte{"src-art-err": {1}, "art-err": {2}}},

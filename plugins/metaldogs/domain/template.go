@@ -147,13 +147,13 @@ func (d FileDefinition) ToTemplate() Template {
 		mono = *d.OutputConfig.Monochrome
 	}
 	t := Template{
-		Slug:                 strings.TrimSpace(d.Slug),
-		Genre:                strings.TrimSpace(d.Genre),
-		StyleCategory:        strings.TrimSpace(d.StyleCategory),
-		PromptInstructions:   d.PromptInstructions,
-		ModelParameters:      d.ModelParameters,
-		PhotoRequirements:    d.PhotoRequirements,
-		TextFields:           d.TextFields,
+		Slug:               strings.TrimSpace(d.Slug),
+		Genre:              strings.TrimSpace(d.Genre),
+		StyleCategory:      strings.TrimSpace(d.StyleCategory),
+		PromptInstructions: d.PromptInstructions,
+		ModelParameters:    d.ModelParameters,
+		PhotoRequirements:  d.PhotoRequirements,
+		TextFields:         d.TextFields,
 		OutputConfig: OutputConfig{
 			CanvasWidth:  d.OutputConfig.CanvasWidth,
 			CanvasHeight: d.OutputConfig.CanvasHeight,

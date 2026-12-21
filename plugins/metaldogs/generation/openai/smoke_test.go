@@ -10,7 +10,8 @@ import (
 )
 
 // Opt-in paid smoke: never runs in default CI.
-//   METALDOGS_SMOKE=1 METALDOGS_OPENAI_API_KEY=sk-... go test ./plugins/metaldogs/generation/openai -run Smoke -count=1
+//
+//	METALDOGS_SMOKE=1 METALDOGS_OPENAI_API_KEY=sk-... go test ./plugins/metaldogs/generation/openai -run Smoke -count=1
 func TestSmoke_OpenAI_Edits(t *testing.T) {
 	if os.Getenv("METALDOGS_SMOKE") != "1" {
 		t.Skip("set METALDOGS_SMOKE=1 to run paid OpenAI smoke")
