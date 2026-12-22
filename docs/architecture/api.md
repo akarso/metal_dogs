@@ -35,6 +35,7 @@ Published catalog only. Drafts and retired versions never appear. Responses omit
 {
   "id": "uuid",
   "slug": "head-front-blackmetal",
+  "title": "Portret z przodu",
   "genre": "black_metal",
   "style_category": "head_portrait",
   "version": 1,
@@ -53,6 +54,8 @@ Published catalog only. Drafts and retired versions never appear. Responses omit
   "thumbnail_url": null
 }
 ```
+
+`title` is the template's Polish display title (`title.pl`). A row with no Polish title (loaded before migration `019`) returns its `slug` instead. Other languages are stored but not served yet (track I).
 
 `thumbnail_url` stays `null` until asset ingest maps `thumbnail_asset_id` to a signed GET (C5 / later). Never derived from authoring `thumbnail_path`.
 
