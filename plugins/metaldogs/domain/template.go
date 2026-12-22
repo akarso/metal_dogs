@@ -63,10 +63,53 @@ type Template struct {
 	PublishedAt          *time.Time
 }
 
-// PromptInstructions are server-only generation instructions.
+// Ink colours (ADR-0010): white artwork for the black tee, black artwork for the white tee.
+const (
+	InkWhite = "white"
+	InkBlack = "black"
+)
+
+// Editable text roles (G2b): the dog's name at the top, a title at the bottom.
+const (
+	RoleTopName     = "top_name"
+	RoleBottomTitle = "bottom_title"
+)
+
+// Bottom title limits (G2b). Options are printed as written, so they obey the same limits.
+const (
+	DefaultBottomTitleMaxLength = 30
+	MaxBottomTitleLength        = 40
+	MaxBottomTitleOptions       = 12
+)
+
+// PromptInstructions are server-only generation instructions, one prompt per ink.
+// Text is the pre-G2b single prompt: still decoded from stored rows (read as the white
+// prompt), refused on load.
 type PromptInstructions struct {
-	Text          string `json:"text" yaml:"text"`
+	Text          string `json:"text,omitempty" yaml:"text,omitempty"`
+	White         string `json:"white" yaml:"white"`
+	Black         string `json:"black" yaml:"black"`
 	PromptVersion string `json:"prompt_version" yaml:"prompt_version"`
+}
+
+// ForInk returns the trimmed prompt for ink. A pre-G2b row's single prompt counts as white.
+func (p PromptInstructions) ForInk(ink string) (string, error) {
+	var prompt string
+	switch ink {
+	case InkWhite:
+		prompt = strings.TrimSpace(p.White)
+		if prompt == "" {
+			prompt = strings.TrimSpace(p.Text)
+		}
+	case InkBlack:
+		prompt = strings.TrimSpace(p.Black)
+	default:
+		return "", fmt.Errorf("template: unknown ink %q", ink)
+	}
+	if prompt == "" {
+		return "", fmt.Errorf("template: no %s prompt", ink)
+	}
+	return prompt, nil
 }
 
 // ModelParameters are server-only model knobs.
@@ -90,11 +133,25 @@ type TextFields struct {
 	Fixed    []FixedText    `json:"fixed" yaml:"fixed"`
 }
 
-// EditableText is a customer-editable field (e.g. dog_name).
+// EditableText is a customer-editable field (e.g. dog_name). Role says where it prints;
+// a bottom_title has predefined Options and may AllowCustom text.
 type EditableText struct {
-	Key            string `json:"key" yaml:"key"`
-	MaxLength      int    `json:"max_length" yaml:"max_length"`
-	AllowedCharset string `json:"allowed_charset" yaml:"allowed_charset"`
+	Key            string   `json:"key" yaml:"key"`
+	Role           string   `json:"role" yaml:"role"`
+	MaxLength      int      `json:"max_length" yaml:"max_length"`
+	AllowedCharset string   `json:"allowed_charset" yaml:"allowed_charset"`
+	Options        []string `json:"options,omitempty" yaml:"options,omitempty"`
+	AllowCustom    bool     `json:"allow_custom,omitempty" yaml:"allow_custom,omitempty"`
+}
+
+// EditableByRole returns the editable field with role, if any.
+func (t Template) EditableByRole(role string) (EditableText, bool) {
+	for _, e := range t.TextFields.Editable {
+		if e.Role == role {
+			return e, true
+		}
+	}
+	return EditableText{}, false
 }
 
 // FixedText is non-editable template copy.
@@ -168,9 +225,33 @@ func (d FileDefinition) ToTemplate() Template {
 		ThumbnailPath:        strings.TrimSpace(d.ThumbnailPath),
 		Status:               TemplateDraft,
 	}
+	t.TextFields.Editable = normalizeEditable(d.TextFields.Editable)
 	t.NormalizeTextKeys()
 	t.NormalizeForHash()
 	return t
+}
+
+// normalizeEditable copies the file's fields, trims options, and defaults bottom_title max_length.
+func normalizeEditable(in []EditableText) []EditableText {
+	if in == nil {
+		return nil
+	}
+	out := make([]EditableText, len(in))
+	for i, e := range in {
+		e.Role = strings.TrimSpace(e.Role)
+		if e.Options != nil {
+			opts := make([]string, len(e.Options))
+			for j, o := range e.Options {
+				opts[j] = strings.TrimSpace(o)
+			}
+			e.Options = opts
+		}
+		if e.Role == RoleBottomTitle && e.MaxLength == 0 {
+			e.MaxLength = DefaultBottomTitleMaxLength
+		}
+		out[i] = e
+	}
+	return out
 }
 
 func trimTitle(in map[string]string) map[string]string {
@@ -188,6 +269,11 @@ func trimTitle(in map[string]string) map[string]string {
 func (t *Template) NormalizeForHash() {
 	if t.TextFields.Editable == nil {
 		t.TextFields.Editable = []EditableText{}
+	}
+	for i := range t.TextFields.Editable {
+		if t.TextFields.Editable[i].Options == nil {
+			t.TextFields.Editable[i].Options = []string{}
+		}
 	}
 	if t.TextFields.Fixed == nil {
 		t.TextFields.Fixed = []FixedText{}
@@ -221,8 +307,14 @@ func (t Template) Validate() error {
 	if strings.TrimSpace(t.StyleCategory) == "" {
 		return fmt.Errorf("template: style_category required")
 	}
-	if strings.TrimSpace(t.PromptInstructions.Text) == "" {
-		return fmt.Errorf("template: prompt_instructions.text required")
+	if strings.TrimSpace(t.PromptInstructions.Text) != "" {
+		return fmt.Errorf("template: prompt_instructions.text is the old format; use white and black")
+	}
+	if strings.TrimSpace(t.PromptInstructions.White) == "" {
+		return fmt.Errorf("template: prompt_instructions.white required")
+	}
+	if strings.TrimSpace(t.PromptInstructions.Black) == "" {
+		return fmt.Errorf("template: prompt_instructions.black required")
 	}
 	if strings.TrimSpace(t.PromptInstructions.PromptVersion) == "" {
 		return fmt.Errorf("template: prompt_instructions.prompt_version required")
@@ -262,7 +354,7 @@ func (t Template) Validate() error {
 		return fmt.Errorf("template: print_area outside canvas")
 	}
 	seenKeys := map[string]struct{}{}
-	hasDogName := false
+	roles := map[string]int{}
 	for _, e := range t.TextFields.Editable {
 		// Keys must already be trimmed (NormalizeTextKeys); reject padded leftovers.
 		if e.Key != strings.TrimSpace(e.Key) {
@@ -282,12 +374,25 @@ func (t Template) Validate() error {
 		if _, ok := AllowedCharsets[e.AllowedCharset]; !ok {
 			return fmt.Errorf("template: editable %q unknown allowed_charset %q", key, e.AllowedCharset)
 		}
-		if key == "dog_name" {
-			hasDogName = true
+		switch e.Role {
+		case RoleTopName, RoleBottomTitle:
+			roles[e.Role]++
+		case "":
+			return fmt.Errorf("template: editable %q role required (top_name or bottom_title)", e.Key)
+		default:
+			return fmt.Errorf("template: editable %q unknown role %q (want top_name or bottom_title)", e.Key, e.Role)
 		}
 	}
-	if !hasDogName {
-		return fmt.Errorf("template: editable text_fields must include dog_name")
+	if roles[RoleTopName] != 1 {
+		return fmt.Errorf("template: editable text_fields need exactly one top_name (dog_name), got %d", roles[RoleTopName])
+	}
+	if roles[RoleBottomTitle] != 1 {
+		return fmt.Errorf("template: editable text_fields need exactly one bottom_title, got %d", roles[RoleBottomTitle])
+	}
+	for _, e := range t.TextFields.Editable {
+		if err := validateEditableRole(e); err != nil {
+			return err
+		}
 	}
 	for _, f := range t.TextFields.Fixed {
 		if f.Key != strings.TrimSpace(f.Key) {
@@ -382,4 +487,59 @@ func (t Template) GenerationWidthHeight() (width, height int, seed int64) {
 		return t.OutputConfig.CanvasWidth, t.OutputConfig.CanvasHeight, t.ModelParameters.Seed
 	}
 	return w, h, t.ModelParameters.Seed
+}
+
+// validateEditableRole checks one editable field against its role (G2b).
+func validateEditableRole(e EditableText) error {
+	switch e.Role {
+	case RoleTopName:
+		if e.Key != "dog_name" {
+			return fmt.Errorf("template: top_name field key must be dog_name (got %q)", e.Key)
+		}
+		if len(e.Options) > 0 {
+			return fmt.Errorf("template: top_name takes no options")
+		}
+		if e.AllowCustom {
+			return fmt.Errorf("template: top_name takes no allow_custom")
+		}
+		return nil
+	default: // RoleBottomTitle; Validate has already refused other roles
+		return validateBottomTitle(e)
+	}
+}
+
+func validateBottomTitle(e EditableText) error {
+	if e.Key != "bottom_title" {
+		return fmt.Errorf("template: bottom_title field key must be bottom_title (got %q)", e.Key)
+	}
+	if e.MaxLength < 1 || e.MaxLength > MaxBottomTitleLength {
+		return fmt.Errorf("template: bottom_title max_length must be 1-%d (got %d)", MaxBottomTitleLength, e.MaxLength)
+	}
+	if len(e.Options) > MaxBottomTitleOptions {
+		return fmt.Errorf("template: bottom_title has at most %d options (got %d)", MaxBottomTitleOptions, len(e.Options))
+	}
+	if !e.AllowCustom && len(e.Options) == 0 {
+		return fmt.Errorf("template: bottom_title needs at least one option when allow_custom is false")
+	}
+	seen := make(map[string]struct{}, len(e.Options))
+	for i, o := range e.Options {
+		n := i + 1
+		if strings.TrimSpace(o) == "" {
+			return fmt.Errorf("template: bottom_title option %d is empty", n)
+		}
+		if o != strings.TrimSpace(o) {
+			return fmt.Errorf("template: bottom_title option %d has surrounding whitespace", n)
+		}
+		if utf8.RuneCountInString(o) > e.MaxLength {
+			return fmt.Errorf("template: bottom_title option %d longer than %d characters", n, e.MaxLength)
+		}
+		if err := ValidateTextCharset(o, e.AllowedCharset); err != nil {
+			return fmt.Errorf("template: bottom_title option %d: %v", n, err)
+		}
+		if _, dup := seen[o]; dup {
+			return fmt.Errorf("template: bottom_title duplicate option %q", o)
+		}
+		seen[o] = struct{}{}
+	}
+	return nil
 }

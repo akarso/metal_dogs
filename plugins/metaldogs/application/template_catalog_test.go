@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -259,7 +260,8 @@ title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:
-  text: ` + prompt + `
+  white: ` + prompt + `
+  black: b
   prompt_version: g2-test
 model_parameters:
   model: gpt-image-2.5-sunburst
@@ -271,8 +273,15 @@ photo_requirements:
 text_fields:
   editable:
     - key: dog_name
+      role: top_name
       max_length: 12
       allowed_charset: latin_polish
+    - key: bottom_title
+      role: bottom_title
+      max_length: 30
+      allowed_charset: latin_polish
+      allow_custom: true
+      options: ["Kult"]
   fixed: []
 output_config:
   canvas_width: 1024
@@ -541,5 +550,72 @@ func TestCatalog_AllowsDotDotPrefixedFilename(t *testing.T) {
 	}
 	if _, err := application.ValidatePath(path); err != nil {
 		t.Fatalf("..assets.png under template dir must be allowed: %v", err)
+	}
+}
+
+// g2bStoredRow is a valid G2b draft row; each publish test changes one thing in it.
+func g2bStoredRow(slug string, change func(*domain.Template)) domain.Template {
+	t := domain.Template{
+		ID: slug + "-1", Slug: slug, Title: map[string]string{"pl": "Szablon"}, Version: 1,
+		Genre: "g", StyleCategory: "s", ContentHash: "h",
+		PromptInstructions: domain.PromptInstructions{White: "w", Black: "b", PromptVersion: "g2b-v1"},
+		ModelParameters:    domain.ModelParameters{Model: "m"},
+		PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
+		TextFields: domain.TextFields{Editable: []domain.EditableText{
+			{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}},
+			{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+				AllowCustom: true, Options: []string{"Kult"}},
+		}, Fixed: []domain.FixedText{}},
+		OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
+			PrintArea: domain.PrintArea{Width: 64, Height: 64}},
+	}
+	if change != nil {
+		change(&t)
+	}
+	return t
+}
+
+// A draft stored before G2b must not be published: each case breaks one G2b rule of an
+// otherwise valid row (the unchanged row publishes, below), so the refusal is that rule's.
+func TestTemplateCatalog_Publish_RevalidatesStoredRow(t *testing.T) {
+	t.Parallel()
+	for name, tc := range map[string]struct {
+		change func(*domain.Template)
+		want   string
+	}{
+		"old single prompt": {func(t *domain.Template) {
+			t.PromptInstructions = domain.PromptInstructions{Text: "x", PromptVersion: "g2-v1"}
+		}, "prompt_instructions.text is the old format"},
+		"no roles": {func(t *domain.Template) {
+			t.TextFields.Editable = []domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}}}
+		}, `editable "dog_name" role required`},
+	} {
+		store := newMemStore()
+		cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
+		ctx := context.Background()
+		if err := store.InsertDraft(ctx, g2bStoredRow("old", tc.change)); err != nil {
+			t.Fatal(err)
+		}
+		_, err := cat.Publish(ctx, "old", 0)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "reload the template file") {
+			t.Fatalf("%s: err = %v, want %q naming reload", name, err, tc.want)
+		}
+		row, ok, err := store.GetBySlugVersion(ctx, "old", 1)
+		if err != nil || !ok || row.Status != domain.TemplateDraft {
+			t.Fatalf("%s: row = %+v ok=%v err=%v, want still draft", name, row, ok, err)
+		}
+	}
+}
+
+func TestTemplateCatalog_Publish_G2bStoredRowPublishes(t *testing.T) {
+	t.Parallel()
+	store := newMemStore()
+	cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
+	ctx := context.Background()
+	if err := store.InsertDraft(ctx, g2bStoredRow("new", nil)); err != nil {
+		t.Fatal(err)
+	}
+	if pub, err := cat.Publish(ctx, "new", 0); err != nil || pub.Status != domain.TemplatePublished {
+		t.Fatalf("pub = %+v err=%v", pub, err)
 	}
 }

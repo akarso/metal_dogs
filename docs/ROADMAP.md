@@ -327,13 +327,13 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Safe delivery:** Templates load as `draft`; nothing published in this CR.
 - **Docs:** `architecture/domain-model.md` Template section; `runbooks/template-publishing.md`; CR-09.
 
-#### G2b · Design texts and per-ink prompts in the template format — size S
+#### G2b · Design texts and per-ink prompts in the template format — size S — **DONE** (CR-47, 2026-12-22)
 
 - **Goal:** The template format gains what the design form needs ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). Each editable text field has a `role`: `top_name` (the dog's name, top of the artwork) or `bottom_title`. A `bottom_title` field has `options` (predefined titles, printed as written) and `allow_custom` with `max_length` (default 30) and the charset. `prompt_instructions` has one entry per ink, `white` and `black`; publishing needs both.
-- **Open in this slice:** whether predefined titles live on each template or are shared per genre.
+- **Decided (owner, 2026-12-22):** predefined titles live on each template; every template has a bottom title.
 - **Out of scope:** the display `title` shown in the gallery (S1). Translating the titles (track I).
 - **Tests:** Validation table: publish without both inks fails; `bottom_title` with no options and `allow_custom` false fails; `max_length` bounds; content hash changes with options and per-ink prompts.
-- **Safe delivery:** Expand-only migration. Existing templates stay `draft` until updated.
+- **Safe delivery:** No migration (jsonb). Stored rows keep serving; their single prompt is read as white. Publish re-validates, so an old draft cannot be published. Until C8, generation uses the white prompt, and the design API and the public DTO take only `dog_name`.
 - **Docs:** `architecture/domain-model.md` Template; `runbooks/template-publishing.md`; `plugins/metaldogs/templates/README.md`.
 
 #### G3 · Output validation — size M — **DONE** (CR-10, 2026-11-09)
@@ -437,7 +437,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 #### C8 · Design colour pair and bottom title — size M
 
-- **Goal:** A design has `tee_colour` (`black` with white ink, or `white` with black ink). It is required before the first generate and can change only while texts can (`draft`, `generation_failed`, `preview_ready`). A change after a preview means generating again, within the C7 budget. Approval freezes it in `DesignVersion`, and E4a copies it into `OrderDesignSnapshot`. Texts follow G2b: `dog_name` at the top, and `bottom_title` as one of the template's options or the customer's own text (`max_length`, charset, and a blocked-words list from config, checked on the server). Generate passes the pair and both texts to the prompt. The template DTO returns the title options; the design DTO returns the pair ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)).
+- **Goal:** A design has `tee_colour` (`black` with white ink, or `white` with black ink). It is required before the first generate and can change only while texts can (`draft`, `generation_failed`, `preview_ready`). A change after a preview means generating again, within the C7 budget. Approval freezes it in `DesignVersion`, and E4a copies it into `OrderDesignSnapshot`. Texts follow G2b: `dog_name` at the top, and `bottom_title` as one of the template's options or the customer's own text (`max_length`, charset, and a blocked-words list from config, checked on the server). Generate passes the pair and both texts to the prompt. The template DTO returns the title options; the design DTO returns the pair ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). The ink is stored on the generation job and is part of its input check (same `Idempotency-Key` with another ink is a conflict); records written before C8 have no ink and read as white; with the pinned template version it identifies the exact prompt (CR-47). Black ink on a template without a black prompt is refused at create and patch. Designs created before C8 have no `bottom_title`: C8 picks a default or exempts them.
 - **Depends on:** G2b, C3.
 - **Tests:** Generate without a pair is `422`. The pair is immutable after approval. A custom title over `max_length`, outside the charset, or with a blocked word is `422` with a field code. An option title is accepted as written. The version and the snapshot carry the pair.
 - **Safe delivery:** Expand-only migration (nullable column; a design without a pair cannot generate). Plugin flag.

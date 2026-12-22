@@ -380,3 +380,38 @@ func TestGetTemplate_TitleFallsBackToSlug(t *testing.T) {
 		t.Fatalf("Title = %q, want slug fallback", dto.Title)
 	}
 }
+
+// Until C8 the public DTO shows only the dog's name field, and neither ink's prompt.
+func TestListTemplates_HidesBottomTitleUntilC8(t *testing.T) {
+	t.Parallel()
+	id := "11111111-1111-4111-8111-11111111b2b0"
+	tpl := samplePublished(id, "head-front-blackmetal", "black_metal")
+	tpl.PromptInstructions = domain.PromptInstructions{White: "SECRET WHITE", Black: "SECRET BLACK", PromptVersion: "g2b-v1"}
+	tpl.TextFields.Editable = []domain.EditableText{
+		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish"},
+		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+			AllowCustom: true, Options: []string{"Kult Ciemnej Budy"}},
+	}
+	cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: tpl}}}
+	rec := httptest.NewRecorder()
+	httpapi.ListTemplates(cat).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/customizer/templates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw := rec.Body.String()
+	for _, leak := range []string{"SECRET WHITE", "SECRET BLACK", "bottom_title", "Kult Ciemnej Budy"} {
+		if strings.Contains(raw, leak) {
+			t.Fatalf("DTO shows %q before C8: %s", leak, raw)
+		}
+	}
+	var body struct {
+		Templates []httpapi.PublicTemplate `json:"templates"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	ed := body.Templates[0].TextFields.Editable
+	if len(ed) != 1 || ed[0].Key != "dog_name" {
+		t.Fatalf("editable = %+v, want dog_name only", ed)
+	}
+}

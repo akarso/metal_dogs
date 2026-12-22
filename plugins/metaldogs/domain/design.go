@@ -310,6 +310,10 @@ func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, inpu
 	return out, nil
 }
 
+// ValidateTextCharset reports whether s uses only the runes charset allows (templates check
+// bottom_title options with it; designs check customer text).
+func ValidateTextCharset(s, charset string) error { return validateCharset(s, charset) }
+
 func validateCharset(s, charset string) error {
 	charset = strings.TrimSpace(charset)
 	for _, r := range s {

@@ -605,9 +605,10 @@ func buildGenerationRequest(d domain.Design, tpl domain.Template, photo []byte, 
 	if err := params.Validate(); err != nil {
 		return generation.GenerationRequest{}, err
 	}
-	prompt := strings.TrimSpace(tpl.PromptInstructions.Text)
-	if prompt == "" {
-		return generation.GenerationRequest{}, fmt.Errorf("empty prompt")
+	// C8 takes the ink from the design; until then every design is white ink.
+	prompt, err := tpl.PromptInstructions.ForInk(domain.InkWhite)
+	if err != nil {
+		return generation.GenerationRequest{}, err
 	}
 	model := strings.TrimSpace(tpl.ModelParameters.Model)
 	return generation.GenerationRequest{

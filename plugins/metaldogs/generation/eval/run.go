@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation/ocr"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation/openai"
@@ -25,6 +26,7 @@ type Options struct {
 	OpenAIModel  string
 	OpenAIBase   string
 	DogName      string           // sample name for GenerationRequest; default Burek via ParseArgs
+	Ink          string           // white (default) or black: which of the template's prompts to use
 	Now          func() time.Time // optional; defaults to time.Now.UTC
 }
 
@@ -51,6 +53,13 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 	if err != nil {
 		return Report{}, err
 	}
+	ink := opts.Ink
+	if ink == "" {
+		ink = domain.InkWhite
+	}
+	if def.Prompt, err = def.PromptForInk(ink); err != nil {
+		return Report{}, err
+	}
 	if opts.DogName != "" {
 		def.DogName = opts.DogName
 	} else if def.DogName == "" {
@@ -75,6 +84,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 		GeneratedAt:   now(),
 		TemplateID:    def.ID,
 		PromptVersion: def.PromptVersion,
+		Ink:           ink,
 		Provider:      provider.Name(),
 		TemplateModel: def.Model,
 		DogName:       def.DogName,

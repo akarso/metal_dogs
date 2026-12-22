@@ -3,11 +3,15 @@ title: { pl: "Portret pod kątem" }
 genre: thrash
 style_category: head_portrait
 prompt_instructions:
-  text: >-
+  white: >-
     Monochrome thrash-metal style dog head at a three-quarter angle, sharp
     linework, high contrast on black. Preserve breed and markings. No color.
     Leave background clean for print isolation.
-  prompt_version: g2-v1
+  black: >-
+    Monochrome thrash-metal style dog head at a three-quarter angle, sharp
+    linework, solid black ink only on a transparent background for a white tee,
+    no panel or backdrop. Preserve breed and markings. No color, no grey fill.
+  prompt_version: g2b-v1
 model_parameters:
   model: gpt-image-2.5-sunburst
   width: 1024
@@ -20,8 +24,19 @@ photo_requirements:
 text_fields:
   editable:
     - key: dog_name
+      role: top_name
       max_length: 12
       allowed_charset: latin_polish
+    - key: bottom_title
+      role: bottom_title
+      max_length: 30
+      allowed_charset: latin_polish
+      allow_custom: true
+      options:
+        - "Thrash do ostatniej kości"
+        - "Szybciej niż listonosz"
+        - "Mosh pod stołem"
+        - "Szczekam w rytmie 200 BPM"
   fixed: []
 output_config:
   canvas_width: 1024

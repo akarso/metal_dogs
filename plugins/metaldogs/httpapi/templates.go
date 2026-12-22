@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/application"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
 )
 
@@ -66,6 +67,9 @@ type PublicTemplate struct {
 func toPublicTemplate(t ports.PublishedTemplate) PublicTemplate {
 	editable := make([]PublicEditableText, 0, len(t.TextFields.Editable))
 	for _, e := range t.TextFields.Editable {
+		if e.Role == domain.RoleBottomTitle {
+			continue // C8 shows it with its options
+		}
 		editable = append(editable, PublicEditableText{
 			Key: e.Key, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
 		})

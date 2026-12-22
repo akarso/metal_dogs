@@ -195,6 +195,10 @@ func (c *TemplateCatalog) Publish(ctx context.Context, slug string, version int)
 	if !ok {
 		return domain.Template{}, fmt.Errorf("template catalog: version not found for slug %q (load a draft first, or pass -version)", slug)
 	}
+	// Rows stored before a format change (e.g. G2b) are not published as they are.
+	if err := t.Validate(); err != nil {
+		return domain.Template{}, fmt.Errorf("template catalog: %s v%d cannot be published: %w (reload the template file)", slug, t.Version, err)
+	}
 	switch t.Status {
 	case domain.TemplatePublished:
 		// Still run exclusive cleanup so leftover drafts from a same-hash LoadDraft are retired.

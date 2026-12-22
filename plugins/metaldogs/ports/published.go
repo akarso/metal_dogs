@@ -18,8 +18,11 @@ type PublishedPhotoRequirements struct {
 
 type PublishedEditableText struct {
 	Key            string
+	Role           string
 	MaxLength      int
 	AllowedCharset string
+	Options        []string
+	AllowCustom    bool
 }
 
 type PublishedFixedText struct {
@@ -64,7 +67,8 @@ func PublishedFromDomain(t domain.Template) PublishedTemplate {
 	editable := make([]PublishedEditableText, 0, len(t.TextFields.Editable))
 	for _, e := range t.TextFields.Editable {
 		editable = append(editable, PublishedEditableText{
-			Key: e.Key, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
+			Key: e.Key, Role: e.Role, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
+			Options: append([]string(nil), e.Options...), AllowCustom: e.AllowCustom,
 		})
 	}
 	fixed := make([]PublishedFixedText, 0, len(t.TextFields.Fixed))

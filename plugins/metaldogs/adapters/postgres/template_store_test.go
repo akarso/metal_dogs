@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -46,7 +47,7 @@ func TestTemplateStore_LoadDraft_RoundTripAndVersionBump(t *testing.T) {
 	}
 
 	got, ok, err := store.GetBySlugVersion(ctx, "head-front-blackmetal", 2)
-	if err != nil || !ok || got.PromptInstructions.Text != "prompt-b" {
+	if err != nil || !ok || got.PromptInstructions.White != "prompt-b" {
 		t.Fatalf("get v2: %+v ok=%v err=%v", got, ok, err)
 	}
 
@@ -214,7 +215,8 @@ title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:
-  text: ` + prompt + `
+  white: ` + prompt + `
+  black: b
   prompt_version: g2-test
 model_parameters:
   model: gpt-image-2.5-sunburst
@@ -226,8 +228,15 @@ photo_requirements:
 text_fields:
   editable:
     - key: dog_name
+      role: top_name
       max_length: 12
       allowed_charset: latin_polish
+    - key: bottom_title
+      role: bottom_title
+      max_length: 30
+      allowed_charset: latin_polish
+      allow_custom: true
+      options: ["Kult"]
   fixed: []
 output_config:
   canvas_width: 1024
@@ -280,5 +289,52 @@ func TestTemplateStore_PublishedTitle(t *testing.T) {
 	one, ok, err := store.GetPublishedByID(ctx, pub.ID)
 	if err != nil || !ok || one.Title["pl"] != "Portret z przodu" {
 		t.Fatalf("get = %+v ok=%v err=%v", one, ok, err)
+	}
+}
+
+func TestTemplateStore_RoundTrip_TextsAndInks(t *testing.T) {
+	db := testutil.OpenIsolated(t, "templates_inks")
+	store := postgres.NewTemplateStore(db)
+	ctx := context.Background()
+	tpl := domain.Template{
+		ID: ports.UUIDGenerator{}.New(), Slug: "inks", Status: domain.TemplateDraft, Version: 1,
+		Genre: "g", StyleCategory: "s", ContentHash: "h",
+		PromptInstructions: domain.PromptInstructions{White: "W", Black: "B", PromptVersion: "g2b-v1"},
+		ModelParameters:    domain.ModelParameters{Model: "gpt-image-2.5-sunburst"},
+		PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
+		TextFields: domain.TextFields{
+			Editable: []domain.EditableText{
+				{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish", Options: []string{}},
+				{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+					AllowCustom: true, Options: []string{"Kult Ciemnej Budy", "Mosh pod stołem"}},
+			},
+			Fixed: []domain.FixedText{},
+		},
+		OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
+			PrintArea: domain.PrintArea{Width: 64, Height: 64}},
+	}
+	if err := store.InsertDraft(ctx, tpl); err != nil {
+		t.Fatal(err)
+	}
+	got, ok, err := store.GetBySlugVersion(ctx, "inks", 1)
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if got.PromptInstructions != tpl.PromptInstructions {
+		t.Fatalf("prompts = %+v", got.PromptInstructions)
+	}
+	if !reflect.DeepEqual(got.TextFields.Editable, tpl.TextFields.Editable) {
+		t.Fatalf("editable = %#v", got.TextFields.Editable)
+	}
+	// A row written before G2b keeps generating: its single prompt reads as white.
+	if _, err := db.ExecContext(ctx, `UPDATE metaldogs_templates SET prompt_instructions = '{"text":"L","prompt_version":"v"}'::jsonb WHERE id = $1`, tpl.ID); err != nil {
+		t.Fatal(err)
+	}
+	legacy, _, err := store.GetBySlugVersion(ctx, "inks", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w, err := legacy.PromptInstructions.ForInk(domain.InkWhite); err != nil || w != "L" {
+		t.Fatalf("legacy white = %q err=%v", w, err)
 	}
 }

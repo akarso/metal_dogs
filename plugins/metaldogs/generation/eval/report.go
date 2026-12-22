@@ -50,6 +50,7 @@ type Report struct {
 	GeneratedAt   time.Time             `json:"generated_at"`
 	TemplateID    string                `json:"template_id"`
 	PromptVersion string                `json:"prompt_version"`
+	Ink           string                `json:"ink"`
 	Provider      string                `json:"provider"`
 	TemplateModel string                `json:"template_model,omitempty"`
 	DogName       string                `json:"dog_name,omitempty"`

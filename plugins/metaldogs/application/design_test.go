@@ -2215,3 +2215,46 @@ func TestDesignService_Clone_OwnerRefMismatch(t *testing.T) {
 		t.Fatalf("want upload_unavailable got %v", err)
 	}
 }
+
+// Until C8 the design API takes the dog's name only; the bottom title is refused as unknown.
+func TestDesignService_Texts_BottomTitleRefusedUntilC8(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	tplID := "11111111-1111-4111-8111-11111111b2b0"
+	uploadID := "22222222-2222-4222-8222-22222222b2b0"
+	key := "private/blobs/metaldogs/source/2026/11/b2b.jpg"
+	tpl := publishedTpl(tplID)
+	tpl.TextFields.Editable = []domain.EditableText{
+		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish"},
+		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+			AllowCustom: true, Options: []string{"Kult Ciemnej Budy"}},
+	}
+	assets := &designAssetRepo{byID: map[string]domain.Asset{
+		uploadID: {
+			ID: uploadID, Type: domain.AssetTypeSource, StorageKey: key,
+			MimeType: "image/jpeg", SizeBytes: 10, Width: 300, Height: 300, Checksum: "sha256:ab",
+			DeleteAfter: now.Add(time.Hour),
+		},
+	}}
+	svc := &application.DesignService{
+		Designs:   &bindingDesignRepo{designs: &designMemRepo{}, assets: assets},
+		Assets:    assets,
+		Templates: &application.TemplateCatalog{Store: &designTplStore{rows: map[string]domain.Template{tplID: tpl}}},
+		Store:     &designBlobStore{objects: map[string][]byte{key: {1}}},
+		IDs:       testutil.NewSeqGenerator("des"),
+		Clock:     testutil.NewFakeClock(now),
+	}
+	created, err := svc.Create(context.Background(), application.CreateInput{
+		TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Burek"},
+	})
+	if err != nil {
+		t.Fatalf("dog_name only: %v", err)
+	}
+	_, err = svc.Patch(context.Background(), created.ID, created.OwnerToken, application.PatchInput{
+		Texts: map[string]string{"dog_name": "Burek", "bottom_title": "Kult Ciemnej Budy"},
+	})
+	var de *application.DesignError
+	if err == nil || !errors.As(err, &de) || de.Code != application.DesignErrInvalidTexts {
+		t.Fatalf("bottom_title: err = %v, want invalid_texts", err)
+	}
+}

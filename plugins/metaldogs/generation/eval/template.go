@@ -16,7 +16,8 @@ import (
 // TemplateDef is the eval-facing view of a template (v1 or legacy stub).
 type TemplateDef struct {
 	ID            string                `json:"id" yaml:"id"`
-	Prompt        string                `json:"prompt" yaml:"prompt"`
+	Prompt        string                `json:"prompt" yaml:"prompt"` // white ink (the only prompt of a legacy stub)
+	BlackPrompt   string                `json:"-" yaml:"-"`           // v1 templates only
 	PromptVersion string                `json:"prompt_version" yaml:"prompt_version"`
 	DogName       string                `json:"dog_name" yaml:"dog_name"`
 	Model         string                `json:"model" yaml:"model"`
@@ -57,11 +58,32 @@ func isV1Template(raw []byte, path string) bool {
 	return probe.Slug != "" && probe.PromptInstructions != nil
 }
 
+func whitePrompt(p domain.PromptInstructions) string {
+	w, _ := p.ForInk(domain.InkWhite) // LoadTemplate validated the file: white is set
+	return w
+}
+
+// PromptForInk returns the prompt for ink (white or black).
+func (d TemplateDef) PromptForInk(ink string) (string, error) {
+	switch ink {
+	case domain.InkWhite:
+		return d.Prompt, nil
+	case domain.InkBlack:
+		if d.BlackPrompt == "" {
+			return "", fmt.Errorf("eval: template %s has no black ink prompt", d.ID)
+		}
+		return d.BlackPrompt, nil
+	default:
+		return "", fmt.Errorf("eval: unknown ink %q (want white or black)", ink)
+	}
+}
+
 func templateDefFromDomain(t domain.Template) TemplateDef {
 	w, h, seed := t.GenerationWidthHeight()
 	return TemplateDef{
 		ID:            t.Slug,
-		Prompt:        t.PromptInstructions.Text,
+		Prompt:        whitePrompt(t.PromptInstructions),
+		BlackPrompt:   strings.TrimSpace(t.PromptInstructions.Black),
 		PromptVersion: t.PromptInstructions.PromptVersion,
 		Model:         t.ModelParameters.Model,
 		Parameters:    generation.Parameters{Width: w, Height: h, Seed: seed},
