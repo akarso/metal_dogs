@@ -190,7 +190,6 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 		templates = &application.TemplateCatalog{Store: postgres.NewTemplateStore(db)}
 		p.uploads = newUploadService(store, db, log)
 		p.designs = newDesignService(store, db, templates, maxAttempts, cooldownSecs, log)
-		p.designs.TextPolicy = domain.NewTextPolicy(settings.BlockedWords)
 	}
 
 	jobs := p.jobAccess(h)
@@ -203,9 +202,9 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 		}
 		if p.generate != nil {
 			p.generate.Templates = templates
-			p.generate.TextPolicy = domain.NewTextPolicy(settings.BlockedWords)
 		}
 	}
+	p.applyTextPolicy(textPolicyFrom(settings))
 
 	if err := mountCustomizerRoute(h, "GET /api/customizer/enabled", httpapi.Enabled()); err != nil {
 		return fmt.Errorf("metaldogs plugin: enabled route: %w", err)
@@ -583,4 +582,20 @@ func (s jobsPortStore) Get(ctx context.Context, id string) (*ports.JobDetail, er
 
 func (s jobsPortStore) Requeue(ctx context.Context, id string, attempt int, opts ...ports.RequeueOption) error {
 	return s.port.Requeue(ctx, id, attempt, opts...)
+}
+
+// textPolicyFrom builds the one blocked-words policy Init shares between services.
+func textPolicyFrom(settings Settings) domain.TextPolicy {
+	return domain.NewTextPolicy(settings.BlockedWords)
+}
+
+// applyTextPolicy gives the design and generate services the same policy, so create,
+// patch and generate refuse the same words.
+func (p *Plugin) applyTextPolicy(policy domain.TextPolicy) {
+	if p.designs != nil {
+		p.designs.TextPolicy = policy
+	}
+	if p.generate != nil {
+		p.generate.TextPolicy = policy
+	}
 }

@@ -50,3 +50,17 @@ func TestBuildGenerationRequest_CarriesBottomTitle(t *testing.T) {
 		t.Fatalf("req = %+v err=%v", req, err)
 	}
 }
+
+// Review fix: texts stored before C8 were not normalised; the prompt gets what validation approved.
+func TestBuildGenerationRequest_NormalizesTexts(t *testing.T) {
+	t.Parallel()
+	tpl := domain.Template{
+		PromptInstructions: domain.PromptInstructions{White: "W", Black: "B", PromptVersion: "g2b-v1"},
+		ModelParameters:    domain.ModelParameters{Model: "fake", Width: 64, Height: 64, Seed: 1},
+	}
+	d := domain.Design{Texts: map[string]string{"dog_name": " Bu  rek ", "bottom_title": "Kult\t Ciemnej  Budy "}}
+	req, err := buildGenerationRequest(d, tpl, []byte{1}, "fake")
+	if err != nil || req.DogName != "Bu rek" || req.BottomTitle != "Kult Ciemnej Budy" {
+		t.Fatalf("req = %+v err=%v", req, err)
+	}
+}

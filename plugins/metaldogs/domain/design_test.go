@@ -83,7 +83,7 @@ func TestValidateDesignTexts(t *testing.T) {
 		field    string
 		reason   string
 	}{
-		"unknown key": {editable, map[string]string{"dog_name": "Burek", "extra": "x"}, "extra", domain.TextReasonUnknownKey},
+		"unknown key": {editable, map[string]string{"dog_name": "Burek", "extra": "x"}, "", domain.TextReasonUnknownKey},
 		"fixed key":   {editable, map[string]string{"dog_name": "Burek", "tagline": "x"}, "tagline", domain.TextReasonFixedKey},
 		"missing key": {editable, map[string]string{}, "dog_name", domain.TextReasonMissing},
 		"empty":       {editable, map[string]string{"dog_name": "  "}, "dog_name", domain.TextReasonMissing},
@@ -294,4 +294,31 @@ func TestProductionStatuses_GoldenADR0006(t *testing.T) {
 			t.Fatalf("[%d]=%q", i, domain.ProductionStatuses[i])
 		}
 	}
+}
+
+// Review fix: the Latin charsets are the letters a print font has (ASCII, Latin-1 and
+// Latin Extended-A), so small capitals, hooked letters and fullwidth forms are refused
+// before the blocked-words check could be fooled by them.
+func TestValidateDesignTexts_CharsetRefusesLookalikes(t *testing.T) {
+	t.Parallel()
+	for _, charset := range []string{"latin", "latin_polish", ""} {
+		spec := []domain.TextFieldSpec{{Key: "dog_name", MaxLength: 20, AllowedCharset: charset}}
+		for _, s := range []string{"ꜰᴜᴄᴋ", "ƒuck", "shɩt", "ｆｕｃｋ", "ĸot", "ſhit"} {
+			_, err := domain.ValidateDesignTexts(spec, nil, map[string]string{"dog_name": s}, domain.TextPolicy{})
+			assertTextErr(t, charset+" "+s, err, "dog_name", domain.TextReasonCharset)
+		}
+		for _, s := range []string{"León", "Zoë", "Müller", "Ångström", "Đorđe", "Işık", "Œuvre"} {
+			if _, err := domain.ValidateDesignTexts(spec, nil, map[string]string{"dog_name": s}, domain.TextPolicy{}); err != nil {
+				t.Fatalf("%s %q: %v", charset, s, err)
+			}
+		}
+	}
+}
+
+// Review fix: a key the client invented is not echoed back as the error's field.
+func TestValidateDesignTexts_UnknownKeyHasNoField(t *testing.T) {
+	t.Parallel()
+	spec := []domain.TextFieldSpec{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin_polish"}}
+	_, err := domain.ValidateDesignTexts(spec, nil, map[string]string{"dog_name": "Burek", "kurwa": "x"}, domain.TextPolicy{})
+	assertTextErr(t, "unknown key", err, "", domain.TextReasonUnknownKey)
 }

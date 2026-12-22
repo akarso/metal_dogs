@@ -1427,3 +1427,21 @@ func TestGenerate_StoredFixedKeyPasses(t *testing.T) {
 		t.Fatalf("stored fixed key: %v", err)
 	}
 }
+
+func TestGenerate_PinnedTemplateMissing(t *testing.T) {
+	t.Parallel()
+	svc, _, designs, jobs, _, _, _, _, designID, token, _ := genFixture(t)
+	store := svc.Templates.Store.(*designTplStore)
+	for id := range store.rows {
+		delete(store.rows, id)
+	}
+	_, err := svc.RequestGenerate(context.Background(), designID, token, "k", "")
+	var ge *application.GenerateError
+	if err == nil || !errors.As(err, &ge) || ge.Code != application.GenerateErrTemplateUnavailable {
+		t.Fatalf("err = %v, want template_unavailable", err)
+	}
+	d, _, _ := designs.GetByID(context.Background(), designID)
+	if len(jobs.byID) != 0 || d.GenerationAttempts != 0 {
+		t.Fatalf("no job, no attempt: jobs=%d design=%+v", len(jobs.byID), d)
+	}
+}

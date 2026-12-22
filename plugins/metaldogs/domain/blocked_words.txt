@@ -1,5 +1,6 @@
 # Starter blocked-words list for printed customer text (C8, ADR-0010).
-# One word per line, already folded: lower case, Polish letters as ASCII (ą→a, ł→l, ż→z …).
+# One word or phrase per line. Entries are folded when loaded (lower case, accents dropped, ł→l),
+# so "kurwą" and "kurwa" are the same entry; writing them in ASCII is only a convention.
 # Whole words only: "kurwa" also catches "Kurwa" and "kurwą", not "kurwy" (listed separately).
 # Extra words: plugins.metaldogs.blocked_words (comma-separated). The owner may edit this file.
 kurwa

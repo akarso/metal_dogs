@@ -294,7 +294,8 @@ func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, inpu
 			if _, isFixed := fixed[key]; isFixed {
 				return nil, invalidText(key, TextReasonFixedKey, "text key %q is fixed", key)
 			}
-			return nil, invalidText(key, TextReasonUnknownKey, "unknown text key %q", key)
+			// Field stays empty: the key is the client's, not the template's, and is not echoed.
+			return nil, invalidText("", TextReasonUnknownKey, "unknown text key")
 		}
 		trimmed[key] = v
 	}
@@ -390,7 +391,22 @@ func isLatinNameRune(r rune) bool {
 	if _, polishOnly := polishOnlyRunes[r]; polishOnly {
 		return false
 	}
-	return unicode.Is(unicode.Latin, r) && unicode.IsLetter(r)
+	return isPrintableLatinLetter(r)
+}
+
+// isPrintableLatinLetter is a letter from Latin-1 Supplement or Latin Extended-A: the
+// accented letters of European names that a print font has. Wider unicode.Latin (small
+// capitals, hooked letters, fullwidth forms) is refused: it looks like plain letters and
+// would get past the blocked-words check (C8 review).
+func isPrintableLatinLetter(r rune) bool {
+	switch {
+	case r >= 0x00C0 && r <= 0x00FF:
+		return r != 0x00D7 && r != 0x00F7 // × ÷
+	case r >= 0x0100 && r <= 0x017F:
+		return r != 0x0138 && r != 0x0149 && r != 0x017F // ĸ ŉ ſ
+	default:
+		return false
+	}
 }
 
 // polishOnlyRunes are Polish diacritics beyond generic Western European Latin (ó).

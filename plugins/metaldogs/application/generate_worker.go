@@ -589,7 +589,7 @@ func (w *GenerateWorker) forceFailPermanent(ctx context.Context, job domain.Gene
 }
 
 func buildGenerationRequest(d domain.Design, tpl domain.Template, photo []byte, providerName string) (generation.GenerationRequest, error) {
-	dogName := strings.TrimSpace(d.Texts["dog_name"])
+	dogName := domain.NormalizeText(d.Texts["dog_name"])
 	params := generation.Parameters{
 		Width:  tpl.ModelParameters.Width,
 		Height: tpl.ModelParameters.Height,
@@ -616,7 +616,7 @@ func buildGenerationRequest(d domain.Design, tpl domain.Template, photo []byte, 
 		Prompt:        prompt,
 		PromptVersion: tpl.PromptInstructions.PromptVersion,
 		DogName:       dogName,
-		BottomTitle:   strings.TrimSpace(d.Texts["bottom_title"]),
+		BottomTitle:   domain.NormalizeText(d.Texts["bottom_title"]),
 		Provider:      providerName,
 		Model:         model,
 		Parameters:    params,

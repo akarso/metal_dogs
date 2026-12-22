@@ -148,7 +148,7 @@ All three fields required; `template_id` / `upload_id` must be UUID-shaped (`400
 
 `owner_token` is returned whenever `CreateBound` commits, including when post-commit preview lookup fails (empty preview). `GET` still returns `500` on asset metadata I/O errors and signs again on success.
 
-Texts (C8): every editable key is required, as before, so a template with a bottom title needs `{"dog_name": "…", "bottom_title": "…"}`. Values are stored after Unicode NFC, trimming and collapsing inner spaces. A `bottom_title` that matches one of the template's `options` ignoring case and spacing is stored as the option is written. Anything else is the customer's own title: allowed only with `allow_custom`, within `max_length` and the charset, and without a blocked word. The blocked-words check (whole words or phrases, ignoring case, accents and fullwidth forms) also covers `dog_name`; options are exempt.
+Texts (C8): every editable key is required, as before, so a template with a bottom title needs `{"dog_name": "…", "bottom_title": "…"}`. Values are stored after Unicode NFC, trimming and collapsing inner spaces. A `bottom_title` that matches one of the template's `options` ignoring case and spacing is stored as the option is written. Anything else is the customer's own title: allowed only with `allow_custom`, within `max_length` and the charset, and without a blocked word. The blocked-words check (whole words or phrases, ignoring case and accents; no stems) also covers `dog_name`; options are exempt. Lookalike letters (small capitals, fullwidth) fail the charset instead. Generate re-checks stored texts, so a word added to the list later blocks new generation requests; approve and order do not re-check.
 
 ### PATCH body
 
@@ -193,7 +193,7 @@ Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `gener
 | `422` | `template_unavailable` | Create: template not published; PATCH texts: pinned row missing |
 | `422` | `upload_unavailable` | Missing/deleted/non-source upload |
 | `422` | `upload_already_attached` | Upload `owner_ref` already set |
-| `422` | `invalid_texts` + `field` + `reason` | One text failed: `{"error":"invalid_texts","field":"bottom_title","reason":"blocked_word"}`. Reasons: `missing` (absent or empty), `too_long`, `charset`, `blocked_word`, `not_an_option` (custom title on a template without `allow_custom`), `unknown_key`, `fixed_key`. The body never repeats the text or the word |
+| `422` | `invalid_texts` + `field` + `reason` | One text failed: `{"error":"invalid_texts","field":"bottom_title","reason":"blocked_word"}`. Reasons: `missing` (absent or empty), `too_long`, `charset`, `blocked_word`, `not_an_option` (custom title on a template without `allow_custom`), `unknown_key` (no `field`: the client's key is not echoed), `fixed_key`. The body never repeats the text or the word |
 | `503` | `unavailable` | No DB / AssetStore / catalog; cooldown lookup fail-closed; generation preview job/artwork/mockup I/O; approve view after commit (`version_id` set); rare `PATCH` post-commit view failure (body includes committed `design`) |
 | `500` | `internal_error` | Persistence failure / source asset I/O on `GET` or approve view |
 
