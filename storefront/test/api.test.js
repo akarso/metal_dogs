@@ -101,3 +101,50 @@ test("rows without a string id or genre are dropped", async () => {
   );
   assert.deepEqual(got.map((t) => t.id), ["e"]);
 });
+
+test("without AbortSignal.timeout (Safari 15.4-15.x) the request still times out", async (t) => {
+  const original = AbortSignal.timeout;
+  t.after(() => {
+    AbortSignal.timeout = original;
+  });
+  delete AbortSignal.timeout;
+  assert.equal(typeof AbortSignal.timeout, "undefined");
+  const stalled = (url, init) =>
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  await assert.rejects(
+    listTemplates(stalled, { timeoutMs: 20 }),
+    (err) => err instanceof ApiError && err.kind === "network" && err.cause?.name === "TimeoutError",
+  );
+  // A normal answer still works.
+  const got = await listTemplates(respond(200, { templates: [{ id: "e", slug: "e", genre: "punk" }] }));
+  assert.equal(got.length, 1);
+});
+
+test("a timeout while the body downloads is a network error, other bad bodies are server", async () => {
+  for (const name of ["TimeoutError", "AbortError"]) {
+    const fetchFn = async () => ({
+      ok: true,
+      status: 200,
+      json: async () => {
+        throw new DOMException("stalled body", name);
+      },
+    });
+    await assert.rejects(listTemplates(fetchFn), (err) => err instanceof ApiError && err.kind === "network");
+  }
+  await assert.rejects(
+    listTemplates(respond(200, "<html>")),
+    (err) => err instanceof ApiError && err.kind === "server" && err.cause instanceof SyntaxError,
+  );
+});
+
+test("dropped rows are counted in a warning without their contents", async (t) => {
+  const warnings = [];
+  t.mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
+  await listTemplates(respond(200, { templates: [{ id: "", slug: "secret-slug", genre: "punk" }, { id: "e", genre: "punk" }] }));
+  assert.equal(warnings.length, 1);
+  assert.match(warnings[0], /1/);
+  assert.doesNotMatch(warnings[0], /secret-slug/);
+  warnings.length = 0;
+  await listTemplates(respond(200, { templates: [{ id: "e", genre: "punk" }] }));
+  assert.equal(warnings.length, 0);
+});

@@ -28,7 +28,9 @@ const sinks = [
   "new Function",
 ];
 
-test("no module under js/ builds HTML or code from strings", () => {
+// A tripwire by name only (it misses e.g. window["eval"]); the CSP, with no unsafe-inline or
+// unsafe-eval, is the real control.
+test("no module under js/ names an HTML or code sink", () => {
   const files = walk(join(root, "js"));
   assert.ok(files.length >= 5, "js/ modules missing");
   for (const f of files) {

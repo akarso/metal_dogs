@@ -120,8 +120,9 @@ Behaviour:
   - hints are free text in the domain; the values in use get labels: `background_hint` `plain` "Gładkie tło"; `lighting_hint` `even` "Równe światło", `directional` "Światło z boku", `harsh` "Mocne światło";
   - an unknown hint adds no badge. A template author who adds a new hint value adds one label line. *(Builder call.)*
 - Choosing a card marks it selected and shows "Wybrano: <title>" with "Zmień". There is no next step yet; the copy says the next step is coming.
+- Browsing another genre keeps the choice: "Wybrano: <title>" stays and only "Zmień" clears it. On reload the open genre is restored; if it is no longer published, the chosen design's genre opens. *(Builder call after review, PR #74; [CR-46](../../cr-rounds/CR-46-s1-shell-gallery.md).)*
 - States: loading; error with "Spróbuj ponownie" (retries the request); empty list ("Brak dostępnych projektów"); a genre with no templates cannot occur (genres come from templates).
-- Reload: restores genre and selection when the template is still published; a stored id no longer in the list clears the selection and keeps the genre if it still exists.
+- Reload: restores genre and selection when the template is still published (the selection may belong to another genre than the open one); a stored id no longer in the list clears the selection and keeps the genre if it still exists.
 - Accessibility baseline (hardening is S6): genre buttons with `aria-pressed`; gallery is a list; visible focus; status area is `aria-live="polite"`; buttons are real `<button>` elements.
 
 ### 4. Tests

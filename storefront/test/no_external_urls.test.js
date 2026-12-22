@@ -6,7 +6,8 @@ import { join, relative } from "node:path";
 
 // ADR-0002: the page never loads anything from another origin.
 const root = fileURLToPath(new URL("..", import.meta.url));
-// http://, https:// and protocol-relative //host.tld
+// http://, https:// and protocol-relative //host.tld. A tripwire: it misses dotless hosts
+// (//localhost) and the CSP is the real control.
 const external = /(?:https?:)?\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i;
 
 function walk(dir) {

@@ -2,6 +2,10 @@
 
 Metal Dogs customizer UI: plain HTML, CSS and ES modules. No framework, bundler, `package.json` or npm dependency ([ADR-0002](../docs/adr/0002-storefront-customizer-and-shopanda-checkout.md)).
 
+## Browser support
+
+Safari 15.4+ (iOS 15.4+), Chrome 93+, Firefox 92+: the floor set by `Object.hasOwn` and `Error` `cause`. `AbortSignal.timeout` (Safari 16, Chrome 103) is used when present, with an `AbortController` fallback, so older supported browsers still get the 10 s timeout. Device testing is S6.
+
 ## How it is served
 
 `embed.go` embeds `index.html`, `css/` and `js/` (not `test/`, not this README). `cmd/api/register_products.go` passes them to the plugin with `metaldogs.WithCustomizerFiles(storefront.Files)`, and the plugin serves them at `/customize` on the shop origin. The page is hidden unless `plugins.metaldogs.customizer_public` is true, or the request carries `?preview=<customizer_preview_token>` (once; it sets a cookie and redirects without the token). Details: [`plugins/metaldogs/README.md`](../plugins/metaldogs/README.md#customizer-page-s1).

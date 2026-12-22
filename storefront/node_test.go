@@ -18,12 +18,19 @@ func TestStorefront_Node(t *testing.T) {
 	if err != nil {
 		t.Fatalf("node is required for the storefront tests (Node 22.7+): %v", err)
 	}
-	out, err := exec.Command(node, "--version").Output()
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, node, "--version").Output()
 	if err != nil {
 		t.Fatalf("node --version: %v", err)
 	}
-	if ok, err := nodeAtLeast(strings.TrimSpace(string(out)), 22, 7); err != nil || !ok {
-		t.Fatalf("node %s found; the storefront tests need Node 22.7+ (ES module syntax detection, no package.json): %v", strings.TrimSpace(string(out)), err)
+	version := strings.TrimSpace(string(out))
+	ok, err := nodeAtLeast(version, 22, 7)
+	if err != nil {
+		t.Fatalf("cannot check the node version: %v", err)
+	}
+	if !ok {
+		t.Fatalf("node %s found; the storefront tests need Node 22.7+ (ES module syntax detection, no package.json)", version)
 	}
 	// go test caches results by the files this process opens; node's reads are invisible to it.
 	// Read every file node uses so an edit under test/ (not embedded) re-runs this test.
@@ -42,8 +49,6 @@ func TestStorefront_Node(t *testing.T) {
 	if _, err := os.ReadFile("index.html"); err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer cancel()
 	cmd := exec.CommandContext(ctx, node, "--test")
 	out, err = cmd.CombinedOutput()
 	if err != nil {
