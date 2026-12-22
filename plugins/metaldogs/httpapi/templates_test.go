@@ -399,13 +399,7 @@ func TestListTemplates_ShowsBottomTitleOptions(t *testing.T) {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	raw := rec.Body.String()
-	for _, leak := range []string{"SECRET WHITE", "SECRET BLACK"} {
-		if strings.Contains(raw, leak) {
-			t.Fatalf("DTO leaked %q: %s", leak, raw)
-		}
-	}
 	for _, want := range []string{
-		`"tee_colours":["black","white"]`,
 		`{"key":"dog_name","role":"top_name","max_length":12,"allowed_charset":"latin_polish","options":[],"allow_custom":false}`,
 		`{"key":"bottom_title","role":"bottom_title","max_length":30,"allowed_charset":"latin_polish","options":["Kult Ciemnej Budy"],"allow_custom":true}`,
 	} {
@@ -415,11 +409,46 @@ func TestListTemplates_ShowsBottomTitleOptions(t *testing.T) {
 	}
 }
 
+// white_tee_enabled defaults to off until E7: production lists only the black tee.
+func TestListTemplates_TeeColoursFollowWhiteTeeSetting(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		whiteTee bool
+		want     string
+	}{
+		{"default off", false, `"tee_colours":["black"]`},
+		{"on", true, `"tee_colours":["black","white"]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			id := "11111111-1111-4111-8111-11111111c8c9"
+			tpl := samplePublished(id, "head-front-blackmetal", "black_metal")
+			tpl.PromptInstructions = domain.PromptInstructions{White: "SECRET WHITE", Black: "SECRET BLACK", PromptVersion: "c8-v1"}
+			cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: tpl}}, WhiteTee: tc.whiteTee}
+			rec := httptest.NewRecorder()
+			httpapi.ListTemplates(cat).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/customizer/templates", nil))
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+			}
+			raw := rec.Body.String()
+			if !strings.Contains(raw, tc.want) {
+				t.Fatalf("body lacks %s: %s", tc.want, raw)
+			}
+			for _, leak := range []string{"SECRET WHITE", "SECRET BLACK"} {
+				if strings.Contains(raw, leak) {
+					t.Fatalf("DTO leaked %q: %s", leak, raw)
+				}
+			}
+		})
+	}
+}
+
 // A template published before G2b has no black prompt: only the black tee.
 func TestListTemplates_LegacyOffersBlackTeeOnly(t *testing.T) {
 	t.Parallel()
 	id := "11111111-1111-4111-8111-11111111c8c8"
-	cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: samplePublished(id, "legacy", "black_metal")}}}
+	cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: samplePublished(id, "legacy", "black_metal")}}, WhiteTee: true}
 	rec := httptest.NewRecorder()
 	httpapi.ListTemplates(cat).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/customizer/templates", nil))
 	if !strings.Contains(rec.Body.String(), `"tee_colours":["black"]`) {

@@ -28,7 +28,10 @@ func assertGenerateTeeErr(t *testing.T, err error, reason string) {
 }
 
 // withBlackPrompt gives every template row in the design fixture a black-ink prompt.
+// withBlackPrompt gives the template a black-ink prompt and turns the white tee on
+// (plugins.metaldogs.white_tee_enabled), as for a local G6 check.
 func withBlackPrompt(svc *application.DesignService) {
+	svc.Templates.WhiteTee = true
 	store := svc.Templates.Store.(*designTplStore)
 	for id, row := range store.rows {
 		row.PromptInstructions = domain.PromptInstructions{White: "W", Black: "B", PromptVersion: "c8-v1"}
@@ -106,6 +109,7 @@ func teeGenFixture(t *testing.T, teeColour string) (*application.GenerateService
 	t.Helper()
 	svc, worker, designs, jobs, _, _, _, _, designID, token, _ := genFixture(t)
 	useG2bTexts(t, svc, designs, designID, validTexts)
+	svc.Templates.WhiteTee = true
 	store := svc.Templates.Store.(*designTplStore)
 	for id, row := range store.rows {
 		row.PromptInstructions = domain.PromptInstructions{White: "W", Black: "B", PromptVersion: "c8-v1"}
