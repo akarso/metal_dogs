@@ -14,6 +14,7 @@ New ADRs are written when a slice closes with a decision (see "Docs" lines in [`
 | [0006](0006-design-and-job-status-model.md) | Separate status machines for `Design`, `GenerationJob`, and fulfilment | Accepted. G5a stores `production_failure_reason` on a failed version ([CR-36](../cr-rounds/CR-36-g5a-production-artwork.md)) | C3 / G5a |
 | [0007](0007-guest-design-ownership-tokens.md) | Guest designs are protected by per-design capability tokens | Accepted | C3 |
 | [0008](0008-image-generation-provider.md) | Single image-generation provider behind a port | Proposed (OpenAI candidate; exit gate open) | G1 |
-| [0009](0009-pod-provider-and-catalog-modelling.md) | POD provider, production file specification, and catalog modelling | Accepted (catalog, E1 / CR-18); Proposed (provider until P0). G5a reads `production_spec` from config until those values land ([CR-36](../cr-rounds/CR-36-g5a-production-artwork.md)) | P0 / E1 / G5a |
+| [0009](0009-pod-provider-and-catalog-modelling.md) | POD provider, production file specification, and catalog modelling | Accepted (catalog, E1 / CR-18); Proposed (provider until P0). G5a reads `production_spec` from config until those values land ([CR-36](../cr-rounds/CR-36-g5a-production-artwork.md)). Black-only tee: replaced by [ADR-0010](0010-tee-colour-pairs-and-design-texts.md) when E7 closes | P0 / E1 / G5a |
+| [0010](0010-tee-colour-pairs-and-design-texts.md) | Two tee colour pairs, artwork generated per ink colour, and two design texts | Proposed | G2b / G6 / C8 / E7 |
 
 Template: [`0000-template.md`](0000-template.md).

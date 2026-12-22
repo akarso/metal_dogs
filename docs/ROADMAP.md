@@ -108,8 +108,8 @@ timeline
 | --- | --- | --- |
 | **M0** | F0 F1 F2 F3 F4 D0 | Nothing visible; deployable fork with inert plugin (F0–F4 closed; D0 open) |
 | **M1** | G0 G1 G2 | Internal: evaluation report, accepted provider ADR, template format v1 |
-| **M2** | C1 C2 C3 C4 C5 S1 S2 S3 S4 G3 G4 O1 | Hidden `/customize` flow works end to end with previews |
-| **M3** | C6 C7 E1 E2 E3 E4a E4b E5 E6a S5 S6 G5 P0 P1 O2 O4 | Customers can buy; orders carry immutable artwork; fulfilment manual |
+| **M2** | C1 C2 C3 C4 C5 C8 S1 S2 S3 S4 G2b G3 G4 G6 O1 | Hidden `/customize` flow works end to end with previews |
+| **M3** | C6 C7 E1 E2 E3 E4a E4b E5 E6a E7 S5 S6 G5 P0 P1 O2 O4 | Customers can buy; orders carry immutable artwork; fulfilment manual |
 | **M4** | P2 P3 P4 O3 O5 O6. E6b is done ([CR-42](cr-rounds/CR-42-e6b-order-thumbnail-display.md)); M4 stays open for the rest | Hands-off fulfilment, cost and privacy controls, monitoring. The confirmation email and both order pages can show the design thumbnail when the snapshot flag, the signing key, and an https `public_base_url` are set |
 | **M5** | X1 X2 X3 (X4 X5 only if justified) | Catalog growth, second product, channel decision |
 
@@ -133,6 +133,8 @@ flowchart TD
         G3[G3 Output validation]
         G4[G4 Mockup compositing]
         G5[G5 Production artwork prep]
+        G2b[G2b Design texts + per-ink prompts]
+        G6[G6 Per-ink generation + mockups]
     end
     subgraph C[Customizer API]
         C1[C1 Templates read API]
@@ -142,6 +144,7 @@ flowchart TD
         C5[C5 Preview assets]
         C6[C6 Approve]
         C7[C7 Regeneration limits]
+        C8[C8 Colour pair + bottom title]
     end
     subgraph S[Storefront]
         S1[S1 Shell + gallery]
@@ -160,6 +163,7 @@ flowchart TD
         E5[E5 Admin snapshot & artwork access]
         E6a[E6a Order thumbnail link]
         E6b[E6b Confirmation display]
+        E7[E7 Tee colour variants]
     end
     subgraph P[Fulfillment]
         P0[P0 POD selection + spec + sample]
@@ -207,6 +211,21 @@ flowchart TD
     C6 --> E2
     E2 --> E3 --> E4a --> E4b --> E5
     E4b --> E6a --> E6b
+    G2 --> G2b
+    G2b --> G6
+    G3 --> G6
+    G4 --> G6
+    C8 --> G6
+    G6 --> C5
+    G6 --> G5
+    G2b --> C8
+    C3 --> C8
+    C8 --> S2
+    G6 --> S4
+    E1 --> E7
+    E2 --> E7
+    C8 --> E7
+    E7 --> S5
     P0 --> G5
     G4 --> G5
     C6 --> G5
@@ -295,7 +314,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Tests:** Contract httptest fixtures (MIME / no `response_format` / 400); smoke behind `METALDOGS_SMOKE=1` (not default CI).
 - **Safe delivery:** Never runs in CI; no production route; keys via `METALDOGS_OPENAI_API_KEY`.
 - **Docs:** ADR-0008 Proposed with OpenAI candidate; [`architecture/generation-quality.md`](architecture/generation-quality.md); CR-08.
-- **Exit gate:** Quality bar met for ≥4 of 5 templates; cost per accepted artwork acceptable including failed attempts. If not met, iterate within G1 before continuing M2.
+- **Exit gate:** Quality bar met for ≥4 of 5 templates; cost per accepted artwork acceptable including failed attempts. Both inks are evaluated per template: white artwork for the black tee and black artwork for the white tee, each generated from its own prompt ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). If not met, iterate within G1 before continuing M2.
 
 #### G2 · Template definition format v1 and prompt versioning — size M — **DONE** (CR-09, 2026-11-09)
 
@@ -304,6 +323,15 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Tests:** Table-driven validation; hash sensitivity; postgres load/version bump/publish/retire; eval v1 fake run.
 - **Safe delivery:** Templates load as `draft`; nothing published in this CR.
 - **Docs:** `architecture/domain-model.md` Template section; `runbooks/template-publishing.md`; CR-09.
+
+#### G2b · Design texts and per-ink prompts in the template format — size S
+
+- **Goal:** The template format gains what the design form needs ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). Each editable text field has a `role`: `top_name` (the dog's name, top of the artwork) or `bottom_title`. A `bottom_title` field has `options` (predefined titles, printed as written) and `allow_custom` with `max_length` (default 30) and the charset. `prompt_instructions` has one entry per ink, `white` and `black`; publishing needs both.
+- **Open in this slice:** whether predefined titles live on each template or are shared per genre.
+- **Out of scope:** the display `title` shown in the gallery (S1). Translating the titles (track I).
+- **Tests:** Validation table: publish without both inks fails; `bottom_title` with no options and `allow_custom` false fails; `max_length` bounds; content hash changes with options and per-ink prompts.
+- **Safe delivery:** Expand-only migration. Existing templates stay `draft` until updated.
+- **Docs:** `architecture/domain-model.md` Template; `runbooks/template-publishing.md`; `plugins/metaldogs/templates/README.md`.
 
 #### G3 · Output validation — size M — **DONE** (CR-10, 2026-11-09)
 
@@ -317,7 +345,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 #### G4 · Mockup compositing — size S — **partial** (CR-15; web-sized base still open)
 
-- **Goal:** Compose validated artwork onto a prepared black-tee mockup image within a defined print area, producing a web-sized preview PNG/WebP. No customer interaction with placement.
+- **Goal:** Compose validated artwork onto a prepared black-tee mockup image (G6 adds the white-tee base) within a defined print area, producing a web-sized preview PNG/WebP. No customer interaction with placement.
 - **Scope (partial):** `generation/mockup.Compose` (contain-scale + center; dimension cap; longest-edge ≤1024 when base exceeds it). Embedded fixture is still an **80×100 placeholder** — not a real web-sized garment base; template `output_config.print_area` not yet driving placement. Close when a real web-sized base lands (or docs stop calling the preview web-sized).
 - **Tests:** Unit: placement/bounds/letterbox+alpha; worker asserts mockup asset on fake preview_ready.
 - **Safe delivery:** Pure function; wired from generate worker in C5.
@@ -331,6 +359,14 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Tests:** `production.Prepare` rules, DPI/sRGB, checksum; settings absent, complete, each missing field, bad profile/policy; Postgres seam `TestPrepareProductionJob` (ready and filled snapshots, `too_small`, upscale, aspect, transparency, unreadable, spec absent, rerun no-op, storage retry, fill error). [CR-36](cr-rounds/CR-36-g5a-production-artwork.md).
 - **Safe delivery:** No new flag. Without the spec section the path is the previous `pending_spec` stub. A failed prepare job stays on that job ([`runbooks/generation-job-stuck-or-failed.md`](runbooks/generation-job-stuck-or-failed.md)) and does not block checkout until P2 requires it. E5 ([CR-35](cr-rounds/CR-35-e5-artwork-access.md)) returns `production: null` when the snapshot has no production asset.
 - **Docs:** [`architecture/flows/checkout-snapshot-and-fulfillment.md`](architecture/flows/checkout-snapshot-and-fulfillment.md); [`runbooks/generation-job-stuck-or-failed.md`](runbooks/generation-job-stuck-or-failed.md); [ADR-0006](adr/0006-design-and-job-status-model.md); [ADR-0009](adr/0009-pod-provider-and-catalog-modelling.md); `configs/config.example.product.yaml`; [CR-36](cr-rounds/CR-36-g5a-production-artwork.md).
+
+#### G6 · Per-ink generation, validation, and mockups — size M
+
+- **Goal:** The generate job uses the design's colour pair (C8): the template prompt for that ink. The artwork is never recoloured to make the other pair ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). Validation hard-fails `no_transparency` (warning-only since G3) and a new `ink_mismatch` when opaque pixels are not the pair's ink. The mockup uses the base for the pair's tee colour: white artwork on the black tee, black artwork on the white tee.
+- **Depends on:** G2b, G3, G4, C8.
+- **Tests:** White-ink and black-ink transparent fixtures pass. An opaque background fails `no_transparency`. The wrong ink fails `ink_mismatch`. The mockup for each pair uses its base. The fake provider returns a per-ink fixture.
+- **Safe delivery:** Plugin flag; fake provider by default.
+- **Docs:** `architecture/flows/generation-pipeline.md` validation codes; [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md).
 
 ### Track C — Customizer domain & API
 
@@ -389,6 +425,14 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Safe delivery:** Lower risk once enabled; purely restrictive. Config-only (no migration).
 - **Docs:** `architecture/api.md`; [`CR-17`](cr-rounds/CR-17-c7-regen-limits.md).
 
+#### C8 · Design colour pair and bottom title — size M
+
+- **Goal:** A design has `tee_colour` (`black` with white ink, or `white` with black ink). It is required before the first generate and can change only while texts can (`draft`, `generation_failed`, `preview_ready`). A change after a preview means generating again, within the C7 budget. Approval freezes it in `DesignVersion`, and E4a copies it into `OrderDesignSnapshot`. Texts follow G2b: `dog_name` at the top, and `bottom_title` as one of the template's options or the customer's own text (`max_length`, charset, and a blocked-words list from config, checked on the server). Generate passes the pair and both texts to the prompt. The template DTO returns the title options; the design DTO returns the pair ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)).
+- **Depends on:** G2b, C3.
+- **Tests:** Generate without a pair is `422`. The pair is immutable after approval. A custom title over `max_length`, outside the charset, or with a blocked word is `422` with a field code. An option title is accepted as written. The version and the snapshot carry the pair.
+- **Safe delivery:** Expand-only migration (nullable column; a design without a pair cannot generate). Plugin flag.
+- **Docs:** `architecture/api.md`; `architecture/domain-model.md`; [ADR-0005](adr/0005-immutable-order-design-snapshot.md) snapshot fields.
+
 ### Track S — Storefront
 
 The customizer is a vanilla HTML/CSS/JS application served under the shop origin at `/customize` (ADR-0002). Each slice adds one screen and is hidden until `plugins.metaldogs.customizer_public = true`; before that, the route is reachable only with a preview query token for internal testing.
@@ -402,7 +446,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### S2 · Design form and upload — size M
 
-- **Goal:** Dog name and other editable texts with live validation mirroring template rules; template-specific photo instructions; `<input type="file" accept="image/*" capture="environment">` with gallery fallback; client-side preview before upload with change option; upload progress; server error mapping to friendly messages.
+- **Goal:** Colour pair choice (black tee with white artwork, or white tee with black artwork, C8); dog's name (top of the artwork); bottom title as a select of the template's titles plus "Inne" with a counter up to `max_length` (default 30); live validation mirroring template rules; template-specific photo instructions; `<input type="file" accept="image/*" capture="environment">` with gallery fallback; client-side preview before upload with change option; upload progress; server error mapping to friendly messages.
 - **Tests:** Unit tests for validation mirror and error mapping; E2E happy path with fake provider.
 - **Safe delivery:** Hidden route.
 
@@ -413,12 +457,12 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### S4 · Preview and approve — size M
 
-- **Goal:** Side-by-side or tabbed views clearly labelled *Artwork* and *On the tee*; regenerate (remaining count); approve with explicit confirmation copy that the artwork is final; approved view locked.
+- **Goal:** Side-by-side or tabbed views clearly labelled *Artwork* and *On the tee* (the tee in the design's colour, G6); regenerate (remaining count); approve with explicit confirmation copy that the artwork is final; approved view locked.
 - **Tests:** E2E approve; unit tests for view state.
 
 #### S5 · Size selection and add to cart — size M
 
-- **Goal:** Size picker from Shopanda variants (E1); add to cart through E2; redirect to Shopanda cart page; design thumbnail visible in cart line via UI slot `cart.items` if feasible (**verify**), otherwise text label.
+- **Goal:** Size picker from Shopanda variants in the design's tee colour (E1, E7); add to cart through E2; redirect to Shopanda cart page; design thumbnail visible in cart line via UI slot `cart.items` if feasible (**verify**), otherwise text label.
 - **Tests:** E2E through to the Shopanda cart page with design attached (fake provider, test DB).
 - **Safe delivery:** Hidden route until E2 and E3 are also enabled.
 
@@ -439,7 +483,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### E2 · Cart line design attach — size M — **DONE** (CR-19, 2026-11-16)
 
-- **Goal:** `POST /api/customizer/designs/{id}/add-to-cart` puts an approved design the caller owns onto the session cart as one line for a custom-tee size. The line carries `metaldogs.design_id` (private, plugin-only write, snapshot storage). The route does not accept or return a cart id. The same design on the same variant again changes nothing. A different design on that variant, or a custom-tee line that already exists with no design id, is `409`. `cart.validate` blocks a custom-tee line whose design is missing, unknown, expired, or neither `approved` nor `ordered`. It does not check ownership. The add route still accepts only `approved`. A design that does not match the custom tee is reserved (`metaldogs.design_mismatch`) and is not emitted until X2.
+- **Goal:** `POST /api/customizer/designs/{id}/add-to-cart` puts an approved design the caller owns onto the session cart as one line for a custom-tee size. The line carries `metaldogs.design_id` (private, plugin-only write, snapshot storage). The route does not accept or return a cart id. The same design on the same variant again changes nothing. A different design on that variant, or a custom-tee line that already exists with no design id, is `409`. `cart.validate` blocks a custom-tee line whose design is missing, unknown, expired, or neither `approved` nor `ordered`. It does not check ownership. The add route still accepts only `approved`. A design that does not match the custom tee is reserved (`metaldogs.design_mismatch`) and is not emitted until E7 (tee colour) or X2 (another garment).
 - **Tests:** Feature tests call the route and the public cart API on an isolated database ([CR-19](cr-rounds/CR-19-e2-cart-design-attach.md)).
 - **Safe delivery:** The plugin master switch. The field, the route, and the hook exist only when the plugin is enabled. The hook skips a loaded product with a different slug. A parent outside the catalog read scope is a blocking issue, not a skip. A custom-tee line with no `design_id` blocks that line. "Inert without design id" applies to other loaded products only.
 - **Docs:** [`architecture/api.md`](architecture/api.md); [`architecture/flows/design-to-order.md`](architecture/flows/design-to-order.md); [CR-19](cr-rounds/CR-19-e2-cart-design-attach.md). Cart and catalog reads go through `pkg/pluginsdk` ([CR-20](cr-rounds/CR-20-mig1-cart-pluginsdk.md)). `pending_line`, `ClassifyProductSlug`, and `DiscardEmptyGuestCart` ([CR-21](cr-rounds/CR-21-upg4-pin-7c982b00.md) ticket 04).
@@ -502,6 +546,14 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 - **Known limits:** The platform drops an image URL whose host is not public, so `localhost` does not show the picture. The hook also requires https, so a local http origin never registers. A missing snapshot when the confirmation email is rendered leaves that email without the picture; the message is not rewritten later. A snapshot written before a mockup existed stays without a thumbnail. The lookup does not require the order to be paid. `metaldogs.design_id` stays private ([CR-40](cr-rounds/CR-40-did1-hide-design-id.md)). Other plugin copy is proposed track I.
 - **Docs:** [ADR-0004](adr/0004-private-object-storage-signed-urls.md); [`architecture/api.md`](architecture/api.md); [`architecture/flows/checkout-snapshot-and-fulfillment.md`](architecture/flows/checkout-snapshot-and-fulfillment.md); `plugins/metaldogs/README.md`; `configs/config.example.product.yaml`; [`runbooks/local-development.md`](runbooks/local-development.md); [`runbooks/order-without-design-snapshot.md`](runbooks/order-without-design-snapshot.md); [CR-42](cr-rounds/CR-42-e6b-order-thumbnail-display.md).
 
+#### E7 · Tee colour variants — size S
+
+- **Goal:** The tee product gets a second variant attribute, tee colour (`black`, `white`), so colour × size ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). The E1 seed's black-only size variants are replaced; the product is still `draft` with stock 0, so nothing live changes. The SKU scheme is decided here. Add-to-cart accepts only a variant whose tee colour matches the design's `tee_colour`. `cart.validate` and the E3 checkout step block a mismatch with `metaldogs.design_mismatch`.
+- **Depends on:** E1, E2, C8.
+- **Tests:** Seed idempotent with ten variants. Add-to-cart with the other colour is `409` `metaldogs.design_mismatch`. A mismatched line in the cart blocks `cart.validate` and checkout.
+- **Safe delivery:** Draft product; plugin flag.
+- **Docs:** [ADR-0009](adr/0009-pod-provider-and-catalog-modelling.md) catalog note; `plugins/metaldogs/README.md` catalog section; [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md).
+
 ### Track I — Plugin copy (proposed)
 
 Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
@@ -515,7 +567,7 @@ Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
 
 #### P0 · POD selection, file specification, physical sample — size M (external, paid sample)
 
-- **Goal:** Choose provider; record print technology, file format, DPI, dimensions per size, transparency, colour profile, API capabilities (order creation, status webhooks, cancellation window), data-processing terms; order a physical sample from a G1 artwork.
+- **Goal:** Choose provider; record print technology, file format, DPI, dimensions per size, transparency, colour profile, for both pairs (white ink on a black tee usually needs an underbase; record the price of each pair), API capabilities (order creation, status webhooks, cancellation window), data-processing terms; order a physical sample from a G1 artwork.
 - **Status:** in progress: [production-spec.md](architecture/production-spec.md) ([CR-43](cr-rounds/CR-43-p0a-production-spec.md)), sample not ordered
 - **Docs:** ADR-0009 → Accepted (provider); spec stored in `architecture/production-spec.md`.
 - **Safe delivery:** No code.
@@ -567,7 +619,7 @@ Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
 
 #### O4 · Rate limiting and abuse protection — size S
 
-- **Goal:** Per-IP and per-design limits for uploads and generation; upload throttling; optional challenge on repeated failures; bot-friendly `429` with `Retry-After`.
+- **Goal:** Per-IP and per-design limits for uploads and generation; limits on repeated rejected custom bottom titles (C8 blocks listed words; O4 adds the rate limit and an operator review list); upload throttling; optional challenge on repeated failures; bot-friendly `429` with `Retry-After`.
 - **Tests:** Feature tests with injected clock.
 
 #### O5 · Monitoring and game day — size M
@@ -630,3 +682,5 @@ Frontend test tooling choice (runner, E2E driver) is made in S1 and documented i
 | Order references artwork that later changes | C6 frozen `DesignVersion` with checksum; E4a snapshot plus E4b `Host.Orders()` when `plugins.metaldogs.order_snapshot.enabled` is true ([CR-34](cr-rounds/CR-34-e4b-order-source.md)); the flag defaults off; retention helper keeps assets a snapshot names |
 | Print quality differs from preview | P0 physical sample before M3; G5 validates against the spec; explicit preview vs production wording in S4 |
 | Mobile camera capture inconsistent | S2 always offers gallery; S6 device matrix |
+| Recolouring one image for the other tee colour inverts the shading | [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md): generate per ink, never recolour; G1 evaluates both inks; G6 `ink_mismatch` |
+| A customer's own bottom title is offensive and gets printed | C8 charset, length, and blocked words on the server; O4 limits and review |
