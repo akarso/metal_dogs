@@ -1315,6 +1315,9 @@ func seedApprovedDesign(t *testing.T, db *sql.DB, cat *application.TemplateCatal
 	if err := d.Approve(verID, now); err != nil {
 		t.Fatal(err)
 	}
+	// Expiry follows the real clock: add-to-cart refuses an expired design, and
+	// the fixed date above stopped the checkout tests 30 days later.
+	d.ExpiresAt = time.Now().UTC().Add(domain.DesignRetentionUnordered)
 	v, err := domain.NewDesignVersion(
 		verID, designID, pub.ID, pub.Version, d.Texts,
 		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), now,
