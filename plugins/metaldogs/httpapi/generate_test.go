@@ -119,8 +119,8 @@ func TestGenerateDesign_HTTP(t *testing.T) {
 			},
 		}},
 		IDs: ids, Clock: testutil.NewFakeClock(now),
-		Enqueue:  func(context.Context, string, string) error { return nil },
-		Provider: "fake", MaxAttempts: 3,
+		Enqueue:   func(context.Context, string, string) error { return nil },
+		Templates: genTemplates(), Provider: "fake", MaxAttempts: 3,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/customizer/designs/{id}/generate", httpapi.GenerateDesign(svc))
@@ -216,8 +216,8 @@ func TestGenerateDesign_LimitReached(t *testing.T) {
 			},
 		}},
 		IDs: &testutil.FixedGenerator{ID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}, Clock: testutil.NewFakeClock(now),
-		Enqueue:  func(context.Context, string, string) error { return nil },
-		Provider: "fake", MaxAttempts: 3, Cooldown: domain.DefaultGenerationCooldown,
+		Enqueue:   func(context.Context, string, string) error { return nil },
+		Templates: genTemplates(), Provider: "fake", MaxAttempts: 3, Cooldown: domain.DefaultGenerationCooldown,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/customizer/designs/{id}/generate", httpapi.GenerateDesign(svc))
@@ -283,8 +283,8 @@ func TestGenerateDesign_Cooldown(t *testing.T) {
 			},
 		}},
 		IDs: &testutil.FixedGenerator{ID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"}, Clock: testutil.NewFakeClock(now),
-		Enqueue:  func(context.Context, string, string) error { return nil },
-		Provider: "fake", MaxAttempts: 3, Cooldown: 30 * time.Second,
+		Enqueue:   func(context.Context, string, string) error { return nil },
+		Templates: genTemplates(), Provider: "fake", MaxAttempts: 3, Cooldown: 30 * time.Second,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/customizer/designs/{id}/generate", httpapi.GenerateDesign(svc))
@@ -352,8 +352,8 @@ func TestGenerateDesign_InFlightCooldownIncludesJobID(t *testing.T) {
 			},
 		}},
 		IDs: &testutil.FixedGenerator{ID: "eeeeeeee-eeee-4eee-8eee-eeeeeeeeee01"}, Clock: testutil.NewFakeClock(now),
-		Enqueue:  func(context.Context, string, string) error { return nil },
-		Provider: "fake", MaxAttempts: 3, Cooldown: 30 * time.Second,
+		Enqueue:   func(context.Context, string, string) error { return nil },
+		Templates: genTemplates(), Provider: "fake", MaxAttempts: 3, Cooldown: 30 * time.Second,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/customizer/designs/{id}/generate", httpapi.GenerateDesign(svc))
@@ -409,8 +409,8 @@ func TestGenerateDesign_EnqueueUnavailableIncludesJobID(t *testing.T) {
 			},
 		}},
 		IDs: &testutil.FixedGenerator{ID: jobID}, Clock: testutil.NewFakeClock(now),
-		Enqueue:  func(context.Context, string, string) error { return context.DeadlineExceeded },
-		Provider: "fake", MaxAttempts: 3,
+		Enqueue:   func(context.Context, string, string) error { return context.DeadlineExceeded },
+		Templates: genTemplates(), Provider: "fake", MaxAttempts: 3,
 	}
 	mux := http.NewServeMux()
 	mux.Handle("POST /api/customizer/designs/{id}/generate", httpapi.GenerateDesign(svc))
@@ -428,5 +428,64 @@ func TestGenerateDesign_EnqueueUnavailableIncludesJobID(t *testing.T) {
 	}
 	if body["error"] != application.GenerateErrUnavailable || body["job_id"] != jobID {
 		t.Fatalf("%+v", body)
+	}
+}
+
+// genTemplates is the pinned template "t1" the generate fixtures' designs point at.
+func genTemplates() *application.TemplateCatalog {
+	return &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{
+		"t1": samplePublished("t1", "t1", "black_metal"),
+	}}}
+}
+
+func TestGenerateDesign_InvalidTextsBody(t *testing.T) {
+	t.Parallel()
+	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
+	designID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
+	uploadID := "dddddddd-dddd-4ddd-8ddd-ddddddddddd2"
+	token, hash, err := application.MintOwnerToken()
+	if err != nil {
+		t.Fatal(err)
+	}
+	tpl := samplePublished("t1", "t1", "black_metal")
+	tpl.TextFields.Editable = []domain.EditableText{
+		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish"},
+		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish", AllowCustom: true},
+	}
+	svc := &application.GenerateService{
+		Designs: &dDesignRepo{byID: map[string]domain.Design{
+			designID: {
+				ID: designID, Status: domain.DesignDraft, SourceAssetID: uploadID,
+				OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
+				ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
+				TemplateID: "t1", TemplateVersion: 1,
+			},
+		}},
+		Jobs: &gJobRepo{},
+		Assets: &dAssetRepo{byID: map[string]domain.Asset{
+			uploadID: {
+				ID: uploadID, Type: domain.AssetTypeSource,
+				StorageKey: "private/blobs/metaldogs/source/2026/11/" + uploadID + ".jpg",
+				MimeType:   "image/jpeg", SizeBytes: 10, Width: 64, Height: 64, Checksum: "sha256:x",
+				DeleteAfter: now.Add(time.Hour), OwnerRef: designID,
+			},
+		}},
+		IDs: &testutil.FixedGenerator{ID: "cccccccc-cccc-4ccc-8ccc-ccccccccccc2"}, Clock: testutil.NewFakeClock(now),
+		Enqueue:   func(context.Context, string, string) error { return nil },
+		Templates: &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{"t1": tpl}}},
+		Provider:  "fake", MaxAttempts: 3,
+	}
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/customizer/designs/{id}/generate", httpapi.GenerateDesign(svc))
+	req := httptest.NewRequest(http.MethodPost, "/api/customizer/designs/"+designID+"/generate", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Idempotency-Key", "idem-texts")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"invalid_texts","field":"bottom_title","reason":"missing"}` {
+		t.Fatalf("body = %s", got)
 	}
 }

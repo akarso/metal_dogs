@@ -32,6 +32,8 @@ type GenerationJobResponse struct {
 
 type generateErrorBody struct {
 	Error      string `json:"error"`
+	Field      string `json:"field,omitempty"`
+	Reason     string `json:"reason,omitempty"`
 	JobID      string `json:"job_id,omitempty"`
 	DesignID   string `json:"design_id,omitempty"`
 	RetryAfter int    `json:"retry_after,omitempty"`
@@ -155,6 +157,11 @@ func writeGenerateError(w http.ResponseWriter, err error) {
 			_ = json.NewEncoder(w).Encode(generateErrorBody{Error: ge.Code, JobID: ge.JobID, DesignID: ge.DesignID})
 			return
 		}
+		if ge.Code == application.GenerateErrInvalidTexts {
+			w.WriteHeader(status)
+			_ = json.NewEncoder(w).Encode(generateErrorBody{Error: ge.Code, Field: ge.Field, Reason: ge.Reason})
+			return
+		}
 		writeJSONError(w, status, ge.Code)
 		return
 	}
@@ -170,7 +177,8 @@ func generateStatus(code string) int {
 		return http.StatusNotFound
 	case application.GenerateErrInvalidTransition, application.GenerateErrConflict:
 		return http.StatusConflict
-	case application.GenerateErrUploadUnavailable:
+	case application.GenerateErrUploadUnavailable, application.GenerateErrInvalidTexts,
+		application.GenerateErrTemplateUnavailable:
 		return http.StatusUnprocessableEntity
 	case application.GenerateErrLimitReached, application.GenerateErrCooldown:
 		return http.StatusTooManyRequests

@@ -1320,7 +1320,10 @@ func genFixture(t *testing.T) (
 		tplID: {
 			ID: tplID, Slug: "t", Status: domain.TemplatePublished, Version: 1,
 			PromptInstructions: domain.PromptInstructions{Text: "metal dog", PromptVersion: "v1"},
-			ModelParameters:    domain.ModelParameters{Model: "fake", Width: 64, Height: 64, Seed: 1},
+			TextFields: domain.TextFields{
+				Editable: []domain.EditableText{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin_polish"}},
+			},
+			ModelParameters: domain.ModelParameters{Model: "fake", Width: 64, Height: 64, Seed: 1},
 			OutputConfig: domain.OutputConfig{
 				CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
 				PrintArea: domain.PrintArea{X: 0, Y: 0, Width: 64, Height: 64},
@@ -1331,10 +1334,96 @@ func genFixture(t *testing.T) (
 	svc := &application.GenerateService{
 		Designs: designs, Jobs: jobs, Assets: assets, IDs: ids, Clock: clock,
 		Enqueue: enqueue, Provider: "fake", MaxAttempts: 3,
+		Templates: &application.TemplateCatalog{Store: tplStore},
 	}
 	worker := &application.GenerateWorker{
 		Designs: designs, Jobs: jobs, Assets: assets, Templates: tplStore, Store: store,
 		Provider: prov, IDs: ids, Clock: clock, MaxQueueAttempts: 3,
 	}
 	return svc, worker, designs, jobs, assets, store, prov, clock, designID, token, key
+}
+
+// useG2bTexts gives the fixture's pinned template both G2b texts and sets the design's texts.
+func useG2bTexts(t *testing.T, svc *application.GenerateService, designs *designMemRepo, designID string, texts map[string]string) {
+	t.Helper()
+	store := svc.Templates.Store.(*designTplStore)
+	for id, row := range store.rows {
+		row.TextFields.Editable = []domain.EditableText{
+			{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish"},
+			{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+				AllowCustom: true, Options: []string{"Kult Ciemnej Budy"}},
+		}
+		store.rows[id] = row
+	}
+	designs.mu.Lock()
+	d := designs.byID[designID]
+	d.Texts = texts
+	designs.byID[designID] = d
+	designs.mu.Unlock()
+}
+
+func assertGenerateTextErr(t *testing.T, err error, field, reason string) {
+	t.Helper()
+	var ge *application.GenerateError
+	if err == nil || !errors.As(err, &ge) || ge.Code != application.GenerateErrInvalidTexts || ge.Field != field || ge.Reason != reason {
+		t.Fatalf("err = %#v, want invalid_texts %s/%s", err, field, reason)
+	}
+}
+
+func TestGenerate_RefusesMissingBottomTitle(t *testing.T) {
+	t.Parallel()
+	svc, _, designs, jobs, _, _, _, _, designID, token, _ := genFixture(t)
+	useG2bTexts(t, svc, designs, designID, map[string]string{"dog_name": "Burek"})
+	_, err := svc.RequestGenerate(context.Background(), designID, token, "k", "")
+	assertGenerateTextErr(t, err, "bottom_title", domain.TextReasonMissing)
+	d, _, _ := designs.GetByID(context.Background(), designID)
+	if len(jobs.byID) != 0 || d.GenerationAttempts != 0 || d.Status != domain.DesignDraft {
+		t.Fatalf("no job, no attempt: jobs=%d design=%+v", len(jobs.byID), d)
+	}
+}
+
+func TestGenerate_TextErrorBeforeLimit(t *testing.T) {
+	t.Parallel()
+	svc, _, designs, _, _, _, _, _, designID, token, _ := genFixture(t)
+	useG2bTexts(t, svc, designs, designID, map[string]string{"dog_name": "Burek"})
+	designs.mu.Lock()
+	d := designs.byID[designID]
+	d.GenerationAttempts = 3
+	designs.byID[designID] = d
+	designs.mu.Unlock()
+	_, err := svc.RequestGenerate(context.Background(), designID, token, "k", "")
+	assertGenerateTextErr(t, err, "bottom_title", domain.TextReasonMissing)
+}
+
+func TestGenerate_ReplayIgnoresNewRules(t *testing.T) {
+	t.Parallel()
+	svc, _, designs, _, _, _, _, _, designID, token, _ := genFixture(t)
+	useG2bTexts(t, svc, designs, designID, map[string]string{"dog_name": "Burek", "bottom_title": "Kult Ciemnej Budy"})
+	first, err := svc.RequestGenerate(context.Background(), designID, token, "k", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc.TextPolicy = domain.NewTextPolicy([]string{"burek"})
+	again, err := svc.RequestGenerate(context.Background(), designID, token, "k", "")
+	if err != nil || again.ID != first.ID {
+		t.Fatalf("replay: %+v err=%v, want job %s", again, err, first.ID)
+	}
+}
+
+func TestGenerate_StoredFixedKeyPasses(t *testing.T) {
+	t.Parallel()
+	svc, _, designs, _, _, _, _, _, designID, token, _ := genFixture(t)
+	store := svc.Templates.Store.(*designTplStore)
+	for id, row := range store.rows {
+		row.TextFields.Fixed = []domain.FixedText{{Key: "tagline", Value: "METAL"}}
+		store.rows[id] = row
+	}
+	designs.mu.Lock()
+	d := designs.byID[designID]
+	d.Texts = map[string]string{"dog_name": "Burek", "tagline": "METAL"}
+	designs.byID[designID] = d
+	designs.mu.Unlock()
+	if _, err := svc.RequestGenerate(context.Background(), designID, token, "k", ""); err != nil {
+		t.Fatalf("stored fixed key: %v", err)
+	}
 }

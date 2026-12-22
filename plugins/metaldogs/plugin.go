@@ -201,6 +201,10 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 		if genErr != nil {
 			return fmt.Errorf("metaldogs plugin: generate services: %w", genErr)
 		}
+		if p.generate != nil {
+			p.generate.Templates = templates
+			p.generate.TextPolicy = domain.NewTextPolicy(settings.BlockedWords)
+		}
 	}
 
 	if err := mountCustomizerRoute(h, "GET /api/customizer/enabled", httpapi.Enabled()); err != nil {

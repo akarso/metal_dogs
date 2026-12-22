@@ -37,3 +37,16 @@ func TestBuildGenerationRequest_UsesWhitePrompt(t *testing.T) {
 		t.Fatal("black-only template: want error, generation has no white prompt")
 	}
 }
+
+func TestBuildGenerationRequest_CarriesBottomTitle(t *testing.T) {
+	t.Parallel()
+	tpl := domain.Template{
+		PromptInstructions: domain.PromptInstructions{White: "W", Black: "B", PromptVersion: "g2b-v1"},
+		ModelParameters:    domain.ModelParameters{Model: "fake", Width: 64, Height: 64, Seed: 1},
+	}
+	d := domain.Design{Texts: map[string]string{"dog_name": "Burek", "bottom_title": "Kult Ciemnej Budy"}}
+	req, err := buildGenerationRequest(d, tpl, []byte{1}, "fake")
+	if err != nil || req.DogName != "Burek" || req.BottomTitle != "Kult Ciemnej Budy" {
+		t.Fatalf("req = %+v err=%v", req, err)
+	}
+}

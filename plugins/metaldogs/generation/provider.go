@@ -82,6 +82,7 @@ type GenerationRequest struct {
 	Prompt        string
 	PromptVersion string
 	DogName       string
+	BottomTitle   string // printed at the bottom of the artwork (C8)
 	Provider      string
 	Model         string
 	Parameters    Parameters
