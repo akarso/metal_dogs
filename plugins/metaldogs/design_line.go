@@ -35,5 +35,9 @@ func validateDesignLine(in designLineInput) (designLineIssue, bool) {
 	if in.Design.Status != domain.DesignApproved && in.Design.Status != domain.DesignOrdered {
 		return designLineIssue{Code: ports.DesignNotApprovedCode, Message: "design is not approved"}, true
 	}
+	// Every tee variant on sale is black until E7 maps tee colours to variants.
+	if !domain.TeeColourOnSale(in.Design.TeeColour) {
+		return designLineIssue{Code: ports.DesignMismatchCode, Message: "tee colour is not on sale yet"}, true
+	}
 	return designLineIssue{}, false
 }

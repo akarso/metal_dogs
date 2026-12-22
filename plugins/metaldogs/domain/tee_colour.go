@@ -70,6 +70,13 @@ func InkForStoredTee(stored string) string {
 	return ink
 }
 
+// TeeColourOnSale reports whether a design with this stored tee colour can be
+// sold. Until E7 every tee variant on sale is black, so only a black tee (or a
+// design from before C8, which reads as black) can go on a cart.
+func TeeColourOnSale(stored string) bool {
+	return EffectiveTeeColour(stored) == TeeBlack
+}
+
 // checkStoredTeeColour accepts a known tee colour or "" (a row written before C8).
 func checkStoredTeeColour(owner, tee string) error {
 	if tee == "" {

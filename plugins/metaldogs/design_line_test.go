@@ -32,6 +32,10 @@ func TestValidateDesignLine(t *testing.T) {
 		{name: "expired status", id: "design-a", present: true, design: domain.Design{Status: domain.DesignExpired, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignExpiredCode, message: "design has expired"},
 		{name: "expired clock", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, ExpiresAt: now.Add(-time.Minute)}, found: true, code: ports.DesignExpiredCode, message: "design has expired"},
 		{name: "unknown", id: "design-a", present: true, found: false, code: ports.DesignNotFoundCode, message: "design not found"},
+		// Every tee variant on sale is black until E7: a white-tee design must not reach a black tee.
+		{name: "black tee", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeBlack, ExpiresAt: now.Add(time.Hour)}, found: true},
+		{name: "white tee", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: "tee colour is not on sale yet"},
+		{name: "ordered white tee", id: "design-a", present: true, design: domain.Design{Status: domain.DesignOrdered, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: "tee colour is not on sale yet"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
