@@ -17,7 +17,7 @@ Three PRs, all dark by default:
    - Every response carries the page CSP (`default-src 'self'` … `form-action 'self'`) and `nosniff`.
    - A bad preview setting closes the page only and logs `metaldogs.customizer_page.disabled`; the plugin keeps its API, cart hooks and jobs.
    - The deviation checker ignores `storefront/` and fails if the pin ever gains one.
-3. **The page** (this round's last PR). Mobile-first dark page: genres sorted by Polish label, gallery of placeholder cards with title and photo badges, one selection with "Zmień", loading / error with retry / empty states, `sessionStorage` state reconciled with the list. All strings in `js/copy.pl.js`. ADR-0002 Accepted.
+3. **The page** (PR #74). Mobile-first dark page: genres sorted by Polish label, gallery of placeholder cards with title and photo badges, one selection with "Zmień", loading / error with retry / empty states, `sessionStorage` state reconciled with the list. All strings in `js/copy.pl.js`. ADR-0002 Accepted.
 
 ## Verification results (verify-items resolved)
 

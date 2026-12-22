@@ -447,7 +447,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 The customizer is a vanilla HTML/CSS/JS application served under the shop origin at `/customize` (ADR-0002). Each slice adds one screen and is hidden until `plugins.metaldogs.customizer_public = true`; before that, the route is reachable only with a preview query token for internal testing.
 
-#### S1 · Shell and gallery — size M — **DONE** ([CR-46](cr-rounds/CR-46-s1-shell-gallery.md) / PR #72, #73, PR 3)
+#### S1 · Shell and gallery — size M — **DONE** ([CR-46](cr-rounds/CR-46-s1-shell-gallery.md) / PR #72, #73, #74)
 
 - **Goal (as shipped):** Mobile-first page at `/customize`, genre selector, template gallery with each template's Polish display `title` and a placeholder block (thumbnails are C1b), photo-requirement badges, one selection; state in `sessionStorage`. Templates gain a `title` language map (migration `019`). The plugin serves the files embedded from `storefront/` behind `customizer_public` or a preview token.
 - **Tests:** Node built-in runner on the pure modules (API mapping and errors, catalog, state with throwing storage), no-external-URL and render-safety checks, run by `go test ./storefront/`. Go: gate, routes, settings, title validation, store round trip. The page smoke E2E moved to S2.
