@@ -9,20 +9,22 @@ This will be shop with t-shirt merch, integrated with print on demand service. S
 
 ## 1. Cel projektu
 
-Zbudować sklep z personalizowaną odzieżą dla właścicieli psów, którzy lubią metalową estetykę. Klient wybiera predefiniowany projekt graficzny, podaje imię psa, przesyła zdjęcie lub robi je bezpośrednio telefonem, a system generuje ilustrację i pokazuje podgląd na czarnej koszulce.
+Zbudować sklep z personalizowaną odzieżą dla właścicieli psów, którzy lubią metalową estetykę. Klient wybiera predefiniowany projekt graficzny, podaje imię psa, przesyła zdjęcie lub robi je bezpośrednio telefonem, a system generuje ilustrację i pokazuje podgląd na koszulce w wybranym kolorze.
 
 Produkt ma być prosty w obsłudze i ograniczać liczbę decyzji użytkownika. To nie ma być uniwersalny edytor graficzny ani „prompt playground”.
 
 ### Założenia produktowe na początek
 
-- Odzież w kolorze czarnym.
-- Grafiki monochromatyczne, czarno-białe.
+- Dwa warianty kolorystyczne: czarna koszulka z białą grafiką albo biała koszulka z czarną grafiką. Klient wybiera wariant, np. zależnie od umaszczenia psa i własnych upodobań ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)).
+- Grafiki jednokolorowe (biały albo czarny tusz) na przezroczystym tle (PNG z przezroczystością). Żadne tło ani panel nie jest drukowane.
+- Grafika jest generowana osobno dla każdego koloru tuszu, nie przez odwrócenie kolorów (cieniowanie zamieniłoby się w negatyw).
 - Nadruk z przodu produktu.
 - Początkowo koszulki; bluzy mogą zostać dodane po zweryfikowaniu procesu.
 - Predefiniowane projekty graficzne, bez dowolnego tworzenia stylu przez klienta.
 - Początkowy katalog: około 30 szablonów; architektura powinna umożliwiać rozbudowę do 100–300 bez zmian w kodzie dla każdego szablonu.
 - Klient wybiera gatunek muzyczny, następnie styl/konkretny projekt, podaje teksty, dodaje zdjęcie i generuje podgląd.
-- Podstawowym edytowalnym tekstem jest imię psa. Dolny tekst lub inne elementy mogą być stałą częścią projektu; edycja dodatkowych tekstów może być opcjonalną funkcją.
+- Imię psa jest umieszczane u góry grafiki.
+- Dolny tytuł klient wybiera z listy predefiniowanych, dowcipnych tytułów albo wpisuje własny (opcja „Inne”, domyślnie do 30 znaków, z kontrolą niedozwolonych słów po stronie serwera). Inne elementy mogą być stałą częścią projektu.
 - Klient ogląda osobno grafikę i mockup grafiki na koszulce, a następnie wybiera rozmiar i przechodzi do koszyka.
 - Etsy może działać jako dodatkowy kanał sprzedaży, ale konfigurator i docelowy proces zamówienia są rozwijane niezależnie, z własnym storefrontem i Shopandą.
 
@@ -42,16 +44,17 @@ Produkt ma być prosty w obsłudze i ograniczać liczbę decyzji użytkownika. T
 
 1. Wybór gatunku muzycznego.
 2. Wybór stylu lub projektu z galerii.
-3. Podanie imienia psa i ewentualnie innych dostępnych tekstów.
-4. Zapoznanie się z instrukcją dotyczącą odpowiedniego zdjęcia dla danego szablonu.
-5. Dodanie zdjęcia z urządzenia albo wykonanie zdjęcia aparatem telefonu.
-6. Walidacja pliku i wysłanie zdjęcia.
-7. Wygenerowanie grafiki.
-8. Prezentacja podglądu samej grafiki.
-9. Prezentacja mockupu grafiki na czarnej koszulce.
-10. Opcjonalne ponowne wygenerowanie w ramach limitu prób.
-11. Wybór rozmiaru i dodanie do koszyka.
-12. Checkout i zamówienie.
+3. Wybór wariantu: czarna koszulka z białą grafiką albo biała koszulka z czarną grafiką.
+4. Podanie imienia psa (góra grafiki) oraz wybór dolnego tytułu z listy albo wpisanie własnego.
+5. Zapoznanie się z instrukcją dotyczącą odpowiedniego zdjęcia dla danego szablonu.
+6. Dodanie zdjęcia z urządzenia albo wykonanie zdjęcia aparatem telefonu.
+7. Walidacja pliku i wysłanie zdjęcia.
+8. Wygenerowanie grafiki w kolorze tuszu wybranego wariantu.
+9. Prezentacja podglądu samej grafiki.
+10. Prezentacja mockupu grafiki na koszulce w wybranym kolorze.
+11. Opcjonalne ponowne wygenerowanie w ramach limitu prób.
+12. Wybór rozmiaru (w kolorze koszulki z wybranego wariantu) i dodanie do koszyka.
+13. Checkout i zamówienie.
 
 ### 3.2 Zdjęcie bezpośrednio z telefonu
 
@@ -183,7 +186,7 @@ Nazwy są propozycją i powinny zostać dopracowane w roadmapie.
 ### Renderowanie grafiki
 
 - Mockup produktu jest niezależny od pliku produkcyjnego.
-- Preferować przygotowane mockupy czarnych koszulek z grafiką nakładaną w wyznaczonym obszarze.
+- Preferować przygotowane mockupy koszulek w obu kolorach (czarna i biała) z grafiką nakładaną w wyznaczonym obszarze.
 - Finalny plik produkcyjny musi spełniać wymagania konkretnego dostawcy i technologii druku.
 - Nie zakładać, że screenshot podglądu przeglądarkowego jest plikiem do druku.
 - Wymagania dotyczące rozdzielczości, wymiarów, przezroczystości i profilu koloru należy ustalić z dostawcą POD.
