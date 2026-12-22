@@ -553,39 +553,47 @@ func TestCatalog_AllowsDotDotPrefixedFilename(t *testing.T) {
 	}
 }
 
-// A draft stored before G2b must not be published: each case is otherwise valid, so the
-// refusal comes from the G2b rule it breaks.
+// g2bStoredRow is a valid G2b draft row; each publish test changes one thing in it.
+func g2bStoredRow(slug string, change func(*domain.Template)) domain.Template {
+	t := domain.Template{
+		ID: slug + "-1", Slug: slug, Title: map[string]string{"pl": "Szablon"}, Version: 1,
+		Genre: "g", StyleCategory: "s", ContentHash: "h",
+		PromptInstructions: domain.PromptInstructions{White: "w", Black: "b", PromptVersion: "g2b-v1"},
+		ModelParameters:    domain.ModelParameters{Model: "m"},
+		PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
+		TextFields: domain.TextFields{Editable: []domain.EditableText{
+			{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}},
+			{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+				AllowCustom: true, Options: []string{"Kult"}},
+		}, Fixed: []domain.FixedText{}},
+		OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
+			PrintArea: domain.PrintArea{Width: 64, Height: 64}},
+	}
+	if change != nil {
+		change(&t)
+	}
+	return t
+}
+
+// A draft stored before G2b must not be published: each case breaks one G2b rule of an
+// otherwise valid row (the unchanged row publishes, below), so the refusal is that rule's.
 func TestTemplateCatalog_Publish_RevalidatesStoredRow(t *testing.T) {
 	t.Parallel()
-	roles := []domain.EditableText{
-		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}},
-		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
-			AllowCustom: true, Options: []string{"Kult"}},
-	}
 	for name, tc := range map[string]struct {
-		prompts  domain.PromptInstructions
-		editable []domain.EditableText
-		want     string
+		change func(*domain.Template)
+		want   string
 	}{
-		"old single prompt": {domain.PromptInstructions{Text: "x", PromptVersion: "g2-v1"}, roles, "prompt_instructions.text is the old format"},
-		"no roles": {domain.PromptInstructions{White: "w", Black: "b", PromptVersion: "g2b-v1"},
-			[]domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}}},
-			`editable "dog_name" role required`},
+		"old single prompt": {func(t *domain.Template) {
+			t.PromptInstructions = domain.PromptInstructions{Text: "x", PromptVersion: "g2-v1"}
+		}, "prompt_instructions.text is the old format"},
+		"no roles": {func(t *domain.Template) {
+			t.TextFields.Editable = []domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}}}
+		}, `editable "dog_name" role required`},
 	} {
 		store := newMemStore()
 		cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
 		ctx := context.Background()
-		old := domain.Template{
-			ID: "old-1", Slug: "old", Title: map[string]string{"pl": "Stary"}, Version: 1,
-			Genre: "g", StyleCategory: "s", ContentHash: "h",
-			PromptInstructions: tc.prompts,
-			ModelParameters:    domain.ModelParameters{Model: "m"},
-			PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
-			TextFields:         domain.TextFields{Editable: tc.editable, Fixed: []domain.FixedText{}},
-			OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
-				PrintArea: domain.PrintArea{Width: 64, Height: 64}},
-		}
-		if err := store.InsertDraft(ctx, old); err != nil {
+		if err := store.InsertDraft(ctx, g2bStoredRow("old", tc.change)); err != nil {
 			t.Fatal(err)
 		}
 		_, err := cat.Publish(ctx, "old", 0)
@@ -599,27 +607,12 @@ func TestTemplateCatalog_Publish_RevalidatesStoredRow(t *testing.T) {
 	}
 }
 
-// The same row with G2b prompts and roles publishes: the cases above fail only on their rule.
 func TestTemplateCatalog_Publish_G2bStoredRowPublishes(t *testing.T) {
 	t.Parallel()
 	store := newMemStore()
 	cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
 	ctx := context.Background()
-	row := domain.Template{
-		ID: "new-1", Slug: "new", Title: map[string]string{"pl": "Nowy"}, Version: 1,
-		Genre: "g", StyleCategory: "s", ContentHash: "h",
-		PromptInstructions: domain.PromptInstructions{White: "w", Black: "b", PromptVersion: "g2b-v1"},
-		ModelParameters:    domain.ModelParameters{Model: "m"},
-		PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
-		TextFields: domain.TextFields{Editable: []domain.EditableText{
-			{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}},
-			{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
-				AllowCustom: true, Options: []string{"Kult"}},
-		}, Fixed: []domain.FixedText{}},
-		OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
-			PrintArea: domain.PrintArea{Width: 64, Height: 64}},
-	}
-	if err := store.InsertDraft(ctx, row); err != nil {
+	if err := store.InsertDraft(ctx, g2bStoredRow("new", nil)); err != nil {
 		t.Fatal(err)
 	}
 	if pub, err := cat.Publish(ctx, "new", 0); err != nil || pub.Status != domain.TemplatePublished {

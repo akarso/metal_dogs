@@ -17,7 +17,7 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 
 **Decided by the owner (2026-12-22):** predefined titles live on each template; every template has a bottom title.
 
-**Ruling: which prompt made an artwork (builder call, from the PR review).** Generation jobs and design versions already pin `template_id` + `template_version`, and a template row is immutable and holds both prompts, so the exact prompt is the pinned row plus the ink. C8 stores the ink on the generation job (and in its reuse key), on the design version and in the order snapshot (ADR-0010's `tee_colour`). `prompt_version` stays one label per template, and authors bump it when **either** prompt changes. The five spike files moved to `g2b-v1` because the black prompt is new; their white prompt text is the same as `g2-v1`, so white-ink quality before and after compares directly.
+**Ruling: which prompt made an artwork (builder call, from the PR review).** Generation jobs and design versions already pin `template_id` + `template_version`, and a template row is immutable and holds both prompts, so the exact prompt is the pinned row plus the ink. C8 stores the ink on the generation job (and in its input check), on the design version and in the order snapshot (ADR-0010's `tee_colour`). `prompt_version` stays one label per template, and authors bump it when **either** prompt changes. The five spike files moved to `g2b-v1` because the black prompt is new; their white prompt text is the same as `g2-v1`, so white-ink quality before and after compares directly.
 
 ## Verification results
 
@@ -63,6 +63,7 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 - G6: check the black prompts on the real provider; they were never run on one.
 - Deferred review minors: the white fallback to the old `text` prompt logs nothing (add a log line when it is used, to know when it can be deleted); eval cannot load an old-format file from git history; `EditableByRole` and `ValidateTextCharset` are exported ahead of C8 use; re-running `publish` on a still-live old-format row now errors before the leftover-draft cleanup.
 - C8: designs created before C8 have no `bottom_title`; decide a default (for example the first option) or exempt them, so a later text change or render does not fail.
-- C8: store the ink on the generation job and add it to the job reuse key (today the key is template version + texts), or a black request reuses the white artwork.
+- C8: store the ink on the generation job and add it to the job's input check (`InputMatches`, in both places `Generate` runs it: the idempotent replay and the insert race), so a retry with the same `Idempotency-Key` after the ink changed is a conflict, not the earlier artwork.
+- C8: jobs, design versions and order snapshots written before C8 have no ink; everything that reads them (production, artwork access, reprints) reads a missing ink as white.
 - C8: the published template view says which inks it has; design create and patch refuse black ink on a template without a black prompt (only rows published before G2b), instead of letting the job fail later.
 - C8: match customer text against the options in one way for both checks: collapse inner spaces, compare case-insensitively after Unicode NFC. Today an option may contain double spaces, and "Kult" and "kult" are both allowed.
