@@ -1,6 +1,7 @@
 // Every visible string of the customizer page (Polish). Other languages get their own file (track I).
 
 export const copy = Object.freeze({
+  brand: "Metal Dogs",
   pageTitle: "Metal Dogs — zaprojektuj koszulkę",
   heading: "Zaprojektuj koszulkę z psem",
   lead: "Wybierz gatunek, a potem projekt, który pasuje do Twojego psa.",

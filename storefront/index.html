@@ -1,1 +1,40 @@
-<!doctype html><html lang="pl"><head><meta charset="utf-8"><title>Metal Dogs</title></head><body><p>Metal Dogs</p></body></html>
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Metal Dogs</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="/customize/css/customizer.css">
+  <script type="module" src="/customize/js/main.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <p class="brand" data-copy="brand"></p>
+    <h1 data-copy="heading"></h1>
+    <p class="lead" data-copy="lead"></p>
+  </header>
+  <main>
+    <div class="status" id="status" role="status" aria-live="polite"></div>
+    <button type="button" class="button" id="retry" hidden data-copy="retry"></button>
+
+    <section aria-labelledby="genre-heading" id="genre-section" hidden>
+      <h2 id="genre-heading" data-copy="genreHeading"></h2>
+      <div class="genres" id="genres" role="group" aria-labelledby="genre-heading"></div>
+    </section>
+
+    <section aria-labelledby="gallery-heading" id="gallery-section" hidden>
+      <h2 id="gallery-heading" data-copy="galleryHeading"></h2>
+      <p class="hint" id="pick-genre" data-copy="pickGenre"></p>
+      <ul class="gallery" id="gallery"></ul>
+    </section>
+
+    <section class="selection" id="selection" hidden aria-labelledby="selection-title" tabindex="-1">
+      <p id="selection-title" class="selection-title"></p>
+      <button type="button" class="button button-secondary" id="change" data-copy="change"></button>
+      <p class="hint" data-copy="nextSoon"></p>
+    </section>
+  </main>
+</body>
+</html>

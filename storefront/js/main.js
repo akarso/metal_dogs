@@ -1,0 +1,153 @@
+// Wires the DOM to the pure modules. Every API string is set with textContent, never as HTML.
+import { copy } from "./copy.pl.js";
+import { listTemplates, ApiError } from "./api.js";
+import { listGenres, templatesForGenre, badgesFor } from "./catalog.js";
+import { loadState, saveState, reconcile } from "./state.js";
+
+// Reading window.sessionStorage itself can throw (storage disabled); then state is not kept.
+function sessionStore() {
+  try {
+    return window.sessionStorage;
+  } catch {
+    return null;
+  }
+}
+
+const storage = sessionStore();
+const $ = (id) => document.getElementById(id);
+const ui = {
+  status: $("status"),
+  retry: $("retry"),
+  genreSection: $("genre-section"),
+  genres: $("genres"),
+  gallerySection: $("gallery-section"),
+  pickGenre: $("pick-genre"),
+  gallery: $("gallery"),
+  selection: $("selection"),
+  selectionTitle: $("selection-title"),
+  change: $("change"),
+};
+
+let templates = [];
+let state = loadState(storage);
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function setState(next) {
+  state = next;
+  saveState(storage, state);
+  render();
+}
+
+function showStatus(text, { retry = false } = {}) {
+  ui.status.textContent = text;
+  ui.retry.hidden = !retry;
+}
+
+function focusWhere(container, key, value) {
+  for (const node of container.querySelectorAll("button")) {
+    if (node.dataset[key] === value) {
+      node.focus();
+      return;
+    }
+  }
+}
+
+function renderGenres() {
+  ui.genres.replaceChildren(
+    ...listGenres(templates).map(({ code, label }) => {
+      const b = el("button", "button genre", label);
+      b.type = "button";
+      b.dataset.genre = code;
+      b.setAttribute("aria-pressed", String(code === state.genre));
+      b.addEventListener("click", () => {
+        const keep = templates.some((t) => t.id === state.templateId && t.genre === code);
+        setState({ genre: code, templateId: keep ? state.templateId : null });
+        focusWhere(ui.genres, "genre", code);
+      });
+      return b;
+    }),
+  );
+}
+
+function renderCard(t) {
+  const selected = t.id === state.templateId;
+  const li = el("li", selected ? "card is-selected" : "card");
+  const ph = el("div", "placeholder");
+  ph.setAttribute("role", "img");
+  ph.setAttribute("aria-label", copy.placeholder);
+  const badges = el("ul", "badges");
+  badges.replaceChildren(...badgesFor(t.photoRequirements).map((b) => el("li", "badge", b)));
+  const choose = el("button", "button", selected ? copy.chosen : copy.choose);
+  choose.type = "button";
+  choose.dataset.template = t.id;
+  choose.setAttribute("aria-pressed", String(selected));
+  choose.addEventListener("click", () => {
+    setState({ genre: t.genre, templateId: t.id });
+    focusWhere(ui.gallery, "template", t.id);
+  });
+  li.append(ph, el("h3", "card-title", t.title), badges, choose);
+  return li;
+}
+
+function renderGallery() {
+  ui.pickGenre.hidden = state.genre !== null;
+  ui.gallery.replaceChildren(...(state.genre === null ? [] : templatesForGenre(templates, state.genre).map(renderCard)));
+}
+
+function renderSelection() {
+  const t = templates.find((x) => x.id === state.templateId);
+  ui.selection.hidden = !t;
+  ui.selectionTitle.textContent = t ? `${copy.selectedPrefix} ${t.title}` : "";
+}
+
+function render() {
+  ui.genreSection.hidden = templates.length === 0;
+  ui.gallerySection.hidden = templates.length === 0;
+  renderGenres();
+  renderGallery();
+  renderSelection();
+}
+
+async function load() {
+  showStatus(copy.loading);
+  ui.genreSection.hidden = true;
+  ui.gallerySection.hidden = true;
+  ui.selection.hidden = true;
+  try {
+    templates = await listTemplates();
+  } catch (err) {
+    templates = [];
+    const network = err instanceof ApiError && err.kind === "network";
+    showStatus(network ? copy.errorNetwork : copy.errorServer, { retry: true });
+    return;
+  }
+  if (templates.length === 0) {
+    showStatus(copy.empty);
+    return;
+  }
+  showStatus("");
+  setState(reconcile(state, templates));
+}
+
+function init() {
+  document.title = copy.pageTitle;
+  for (const node of document.querySelectorAll("[data-copy]")) {
+    const text = copy[node.dataset.copy];
+    if (typeof text === "string") node.textContent = text;
+  }
+  ui.retry.addEventListener("click", () => load());
+  ui.change.addEventListener("click", () => {
+    setState({ genre: state.genre, templateId: null });
+    const first = ui.gallery.querySelector("button");
+    if (first) first.focus();
+  });
+  load();
+}
+
+init();
