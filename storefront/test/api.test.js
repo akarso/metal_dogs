@@ -115,9 +115,11 @@ test("without AbortSignal.timeout (Safari 15.4-15.x) the request still times out
     listTemplates(stalled, { timeoutMs: 20 }),
     (err) => err instanceof ApiError && err.kind === "network" && err.cause?.name === "TimeoutError",
   );
-  // A normal answer still works.
+  // A normal answer still works and clears the fallback timer.
+  const clear = t.mock.method(globalThis, "clearTimeout");
   const got = await listTemplates(respond(200, { templates: [{ id: "e", slug: "e", genre: "punk" }] }));
   assert.equal(got.length, 1);
+  assert.equal(clear.mock.callCount(), 1, "fallback timer must be cleared");
 });
 
 test("a timeout while the body downloads is a network error, other bad bodies are server", async () => {
@@ -140,9 +142,13 @@ test("a timeout while the body downloads is a network error, other bad bodies ar
 test("dropped rows are counted in a warning without their contents", async (t) => {
   const warnings = [];
   t.mock.method(console, "warn", (...args) => warnings.push(args.join(" ")));
-  await listTemplates(respond(200, { templates: [{ id: "", slug: "secret-slug", genre: "punk" }, { id: "e", genre: "punk" }] }));
+  await listTemplates(
+    respond(200, {
+      templates: [{ id: "", slug: "secret-slug", genre: "punk" }, { slug: "x", genre: "punk" }, { id: "e", genre: "punk" }],
+    }),
+  );
   assert.equal(warnings.length, 1);
-  assert.match(warnings[0], /1/);
+  assert.match(warnings[0], /dropped 2 template row/);
   assert.doesNotMatch(warnings[0], /secret-slug/);
   warnings.length = 0;
   await listTemplates(respond(200, { templates: [{ id: "e", genre: "punk" }] }));
