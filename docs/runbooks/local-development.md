@@ -73,6 +73,12 @@ set_env SHOPANDA_PLUGINS_METALDOGS_ENABLED true
 ./app dev
 # GET /api/customizer/enabled → 200 when enabled; 404 when disabled
 # GET /api/customizer/health → coarse ok|degraded (F3; 503 when degraded; no depths)
+# Customizer page (S1): set a preview token of at least 32 random characters, e.g.
+#   set_env SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PREVIEW_TOKEN "$(openssl rand -hex 32)"
+# then open http://localhost:<port>/customize?preview=<token> (sets the preview cookie and
+# redirects to /customize). A bad token value keeps the page 404 and logs
+# metaldogs.customizer_page.disabled; the rest of the plugin still runs.
+# /customize without the token or cookie is 404 until customizer_public is true.
 # GET /api/v1/admin/customizer/health → depths (jobs.read)
 # F4 assets use platform media (local SignedURL or S3). Recommended local:
 #   SHOPANDA_MEDIA_LOCAL_BASE_PATH=./var/media   # not under a static web root

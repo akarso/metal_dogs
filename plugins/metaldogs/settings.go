@@ -116,6 +116,48 @@ func SettingsFrom(get func(string) string) (Settings, error) {
 	}, nil
 }
 
+// CustomizerSettings gate the /customize page. They are parsed apart from Settings so a bad
+// value closes only the page (Init logs metaldogs.customizer_page.disabled) and never the
+// plugin's API, cart hooks or jobs.
+type CustomizerSettings struct {
+	// Public serves /customize to everyone (plugins.metaldogs.customizer_public).
+	Public bool
+	// PreviewToken unlocks /customize while it is not public; empty means no preview access.
+	PreviewToken string
+}
+
+// CustomizerSettingsFrom reads the customizer page settings. Errors never include a token value.
+func CustomizerSettingsFrom(get func(string) string) (CustomizerSettings, error) {
+	public, err := parseSettingBool(get(metalDogsKey("customizer_public")), "customizer_public")
+	if err != nil {
+		return CustomizerSettings{}, err
+	}
+	token, err := parseCustomizerPreviewToken(get)
+	if err != nil {
+		return CustomizerSettings{}, err
+	}
+	return CustomizerSettings{Public: public, PreviewToken: token}, nil
+}
+
+const customizerPreviewTokenMinLen = 32
+
+func parseCustomizerPreviewToken(get func(string) string) (string, error) {
+	raw := strings.TrimSpace(get(metalDogsKey("customizer_preview_token")))
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) < customizerPreviewTokenMinLen {
+		return "", fmt.Errorf("metaldogs plugin: plugins.metaldogs.customizer_preview_token must be at least 32 characters")
+	}
+	// The token travels in ?preview=; "+" would decode to a space and silently never match.
+	for _, c := range raw {
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-') {
+			return "", fmt.Errorf("metaldogs plugin: plugins.metaldogs.customizer_preview_token may only contain A-Z, a-z, 0-9, _ and - (use e.g. openssl rand -hex 32)")
+		}
+	}
+	return raw, nil
+}
+
 const thumbnailSigningKeyMinLen = 32
 
 func parseThumbnailSigningKey(get func(string) string) (string, error) {

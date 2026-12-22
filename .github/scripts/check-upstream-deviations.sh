@@ -4,8 +4,8 @@
 # rows whose expect holds and whose file still matches the pin. For
 # .gitignore only the lines outside the marker block are compared to the pin.
 # Unlisted diffs fail. Keep the list in sync with docs/architecture/overview.md.
-# Ignored trees (product content, not this list): plugins/metaldogs, docs,
-# .github/workflows, .scratch. Other markdown is not ignored.
+# Ignored trees (product content, not this list): plugins/metaldogs, storefront,
+# docs, .github/workflows, .scratch. Other markdown is not ignored.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -14,6 +14,13 @@ cd "${ROOT}"
 PIN="$(grep -E '^\| Pinned commit \|' docs/UPSTREAM_PIN.md | grep -oE '[0-9a-f]{40}' | head -n1 || true)"
 if [[ ! "${PIN}" =~ ^[0-9a-f]{40}$ ]]; then
   echo "ERROR: could not parse 40-char pin from docs/UPSTREAM_PIN.md" >&2
+  exit 1
+fi
+
+# storefront/ is ignored as a product tree (ADR-0001 decision 5, ADR-0002). That is only
+# safe while the pin has no storefront/ of its own: fail loudly if upstream adds one.
+if [[ -n "$(git ls-tree --name-only "${PIN}" -- storefront)" ]]; then
+  echo "ERROR: pin ${PIN:0:12} has storefront/; it is no longer product-only, so stop ignoring it" >&2
   exit 1
 fi
 
@@ -34,13 +41,12 @@ ALLOWLIST=(
   plugins/slotsdemo/README.md # relative guide link rewritten to the pin blob
   plugins/warehousedemo/README.md # relative guide link rewritten to the pin blob
   scripts/product-init/seed/ci-samples/README.md # seed copy of ci-samples/README.md
-  storefront/.gitkeep # empty storefront dir; storefront is outside the manifest
-  storefront/README.md # product storefront narrative; storefront is outside the manifest
 )
 
 mapfile -t dirty < <(
   git diff --name-only "${PIN}" HEAD -- . \
     ':!plugins/metaldogs' \
+    ':!storefront' \
     ':!docs' \
     ':!.github/workflows' \
     ':!.scratch' \

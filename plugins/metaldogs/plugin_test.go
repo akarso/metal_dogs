@@ -109,8 +109,13 @@ func testApp(t *testing.T, enabled bool) *plugin.App {
 // (RegisterCommand panics on a bare App used in older unit tests).
 func initMetalDogs(t *testing.T, app *plugin.App) *metaldogs.Plugin {
 	t.Helper()
+	return initMetalDogsWith(t, app)
+}
+
+func initMetalDogsWith(t *testing.T, app *plugin.App, opts ...metaldogs.Option) *metaldogs.Plugin {
+	t.Helper()
 	reg := plugin.NewRegistry(app.Logger)
-	p := metaldogs.New()
+	p := metaldogs.New(opts...)
 	reg.Register(pluginsdk.Adapt(p))
 	summary := reg.InitAll(app)
 	if summary.Failed > 0 || summary.Initialized != 1 {

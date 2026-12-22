@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"time"
 
@@ -28,6 +29,12 @@ const permJobsRead = "jobs.read"
 // PermissionSnapshotsRead is the admin-only artwork access permission.
 const PermissionSnapshotsRead = "metaldogs.snapshots.read"
 
+// CustomizerPageRoute serves the customizer page; NoCache covers the /customize subtree.
+const CustomizerPageRoute = "GET /customize"
+
+// CustomizerAssetsRoute serves the page's files. Registered only with WithCustomizerFiles.
+const CustomizerAssetsRoute = "GET /customize/{path...}"
+
 // OrderArtworkAdminRoute is GET artwork for one order.
 const OrderArtworkAdminRoute = "GET /api/v1/admin/orders/{order_id}/artwork"
 
@@ -39,6 +46,7 @@ const roleAdmin = "admin"
 
 // Plugin is the Metal Dogs Shopanda external plugin.
 type Plugin struct {
+	customizerFiles      fs.FS
 	assets               ports.AssetStore
 	uploads              *application.UploadService
 	designs              *application.DesignService
@@ -82,8 +90,23 @@ func (p *Plugin) Needs() []pluginsdk.Capability {
 	}
 }
 
+// Option configures the plugin at construction.
+type Option func(*Plugin)
+
+// WithCustomizerFiles gives the plugin the customizer page files to serve at /customize.
+// Without it the page routes are not registered (tests, CLIs).
+func WithCustomizerFiles(files fs.FS) Option {
+	return func(p *Plugin) { p.customizerFiles = files }
+}
+
 // New returns the Metal Dogs plugin.
-func New() *Plugin { return &Plugin{snapshotClock: ports.SystemClock{}} }
+func New(opts ...Option) *Plugin {
+	p := &Plugin{snapshotClock: ports.SystemClock{}}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
+}
 
 // Name returns the stable plugin identity.
 func (p *Plugin) Name() string { return PluginName }
@@ -221,6 +244,9 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 	if err := mountCustomizerRoute(h, "GET /api/customizer/generation-jobs/{id}", httpapi.GetGenerationJob(p.generate)); err != nil {
 		return fmt.Errorf("metaldogs plugin: generation-jobs route: %w", err)
 	}
+	if err := mountCustomizerPage(h, p.customizerFiles); err != nil {
+		return fmt.Errorf("metaldogs plugin: customizer page: %w", err)
+	}
 	if err := h.RegisterAdminRoute("GET /api/v1/admin/customizer/health", permJobsRead, httpapi.AdminHealth(jobs)); err != nil {
 		return fmt.Errorf("metaldogs plugin: admin health route: %w", err)
 	}
@@ -290,6 +316,30 @@ func (p *Plugin) jobAccess(h pluginsdk.Host) ports.JobAccess {
 		sync:  pluginsdk.NewHost(h, PluginName).Integration(PluginName),
 		names: &p.syncJobNames,
 	}
+}
+
+// mountCustomizerPage registers /customize when the composition root passed page files.
+// A bad customizer setting closes the page only (fail closed) and is logged without its value;
+// the rest of the plugin keeps running so checkout is not taken down by a preview typo.
+func mountCustomizerPage(h pluginsdk.Host, files fs.FS) error {
+	if files == nil {
+		return nil
+	}
+	cs, err := CustomizerSettingsFrom(h.ConfigValue)
+	if err != nil {
+		h.Logger().Warn("metaldogs.customizer_page.disabled", map[string]interface{}{
+			"reason": err.Error(),
+		})
+		return nil
+	}
+	page := httpapi.CustomizerPage(files, httpapi.CustomizerGate{
+		Public:       cs.Public,
+		PreviewToken: cs.PreviewToken,
+	})
+	if err := h.RegisterPublicRoute(CustomizerPageRoute, page, pluginsdk.NoCache()); err != nil {
+		return err
+	}
+	return h.RegisterPublicRoute(CustomizerAssetsRoute, page)
 }
 
 func mountCustomizerRoute(h pluginsdk.Host, pattern string, handler http.Handler) error {
