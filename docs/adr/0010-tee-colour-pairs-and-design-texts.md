@@ -47,5 +47,5 @@ The design also gets a second text. Today a template has one editable field, `do
 
 - `G3`/`G6` validation tests: a non-transparent background, or ink that does not match the design's pair, fails.
 - `E7` tests: adding to the cart a variant whose tee colour differs from the design's pair is refused (`metaldogs.design_mismatch`), and checkout re-checks it.
-- `C8` tests: a design without a pair cannot be generated. The pair cannot change after approval. A custom title over `max_length`, outside the charset, or with a blocked word is refused.
+- `C8` tests (done, [CR-48](../cr-rounds/CR-48-c8-colour-pair-bottom-title.md)): a design without a pair cannot be generated (`invalid_tee_colour`/`missing`). A white tee on a template without a black prompt is refused at create, patch and generate (`unavailable`). The pair cannot change after approval, and the version and snapshot columns are frozen by trigger. The job records the ink and its idempotency check compares it. A custom title over `max_length`, outside the charset, or with a blocked word is refused. Placement words come from the adapter, not the template (decision 6 holds in substance: the model draws both texts).
 - Review: no code recolours a generated image to produce the other pair.

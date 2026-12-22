@@ -55,11 +55,12 @@ Published catalog only. Drafts and retired versions never appear. Responses omit
     "monochrome": true,
     "print_area": { "x": 0, "y": 0, "width": 1024, "height": 1024 }
   },
-  "thumbnail_url": null
+  "thumbnail_url": null,
+  "tee_colours": ["black", "white"]
 }
 ```
 
-`role` is `top_name` (the dog's name, top of the artwork), `bottom_title`, or `""` for a field on a template loaded before G2b. `options` is always an array (`[]` when the field has none): the predefined titles, printed as written. `allow_custom` says whether the customer may type their own title instead (C8). Prompts are never in the DTO.
+`tee_colours` (C8) lists the tees the template offers: `black` (white ink) always, `white` (black ink) only when the row has a black-ink prompt, so a template published before G2b gives `["black"]`. The list comes from a yes/no computed in SQL; no prompt text is loaded on this path. `role` is `top_name` (the dog's name, top of the artwork), `bottom_title`, or `""` for a field on a template loaded before G2b. `options` is always an array (`[]` when the field has none): the predefined titles, printed as written. `allow_custom` says whether the customer may type their own title instead (C8). Prompts are never in the DTO.
 
 `title` is the template's Polish display title (`title.pl`). A row with no Polish title (loaded before migration `019`) returns its `slug` instead. Other languages are stored but not served yet (track I).
 
@@ -141,10 +142,10 @@ Platform `AuthMiddleware` classifies a Bearer that is not a customer JWT (`ErrNo
 ### Create body
 
 ```json
-{ "template_id": "uuid", "upload_id": "uuid", "texts": { "dog_name": "Burek" } }
+{ "template_id": "uuid", "upload_id": "uuid", "texts": { "dog_name": "Burek", "bottom_title": "Kult Ciemnej Budy" }, "tee_colour": "black" }
 ```
 
-All three fields required; `template_id` / `upload_id` must be UUID-shaped (`400` otherwise). Template must be published. Upload must be an active unbound `source` asset. Editable texts validated (charset/max length); unknown keys rejected; fixed template texts merged server-side. Asset `owner_ref` set to design id; attached `delete_after` moves to 7 days from activity.
+`template_id`, `upload_id` and `texts` are required; `tee_colour` (C8) is optional at create (omitted = not chosen yet) and required before generate. It is `black` (white ink) or `white` (black ink), and must be in the template's `tee_colours`. Then `template_id` / `upload_id` must be UUID-shaped (`400` otherwise). Template must be published. Upload must be an active unbound `source` asset. Editable texts validated (charset/max length); unknown keys rejected; fixed template texts merged server-side. Asset `owner_ref` set to design id; attached `delete_after` moves to 7 days from activity.
 
 `owner_token` is returned whenever `CreateBound` commits, including when post-commit preview lookup fails (empty preview). `GET` still returns `500` on asset metadata I/O errors and signs again on success.
 
@@ -152,7 +153,7 @@ Texts (C8): every editable key is required, as before, so a template with a bott
 
 ### PATCH body
 
-Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `generation_failed`, or `preview_ready` (else `409` `invalid_transition`). Text validation uses the **pinned** template row (any status). Replace-photo soft-deletes the previous source (keeps it from re-attach), binds the new upload under `SELECT … FOR UPDATE` with status/source predicates, and bumps retention.
+Optional `texts`, `tee_colour` and/or `upload_id`. Allowed only when status is `draft`, `generation_failed`, or `preview_ready` (else `409` `invalid_transition`). Text and tee-colour validation use the **pinned** template row (any status). Changing `tee_colour` from `preview_ready` or `generation_failed` returns the design to `draft` (generate again, within the C7 budget); the same value is a no-op. After approval it is frozen (`409` `invalid_transition`, checked before the value). Replace-photo soft-deletes the previous source (keeps it from re-attach), binds the new upload under `SELECT … FOR UPDATE` with status/source predicates, and bumps retention.
 
 ### Success DTO
 
@@ -163,6 +164,7 @@ Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `gener
   "template_id": "uuid",
   "template_version": 1,
   "texts": { "dog_name": "Burek", "tagline": "METAL" },
+  "tee_colour": "black",
   "upload_id": "uuid",
   "created_at": "2026-11-10T12:00:00Z",
   "expires_at": "2026-12-10T12:00:00Z",
@@ -180,7 +182,7 @@ Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `gener
 }
 ```
 
-`owner_token` appears only on create/clone. Attempt budget fields (C7) mirror `plugins.metaldogs.generation.max_attempts_per_design`. `retry_after` is seconds of **cooldown lockout** remaining (`0` means not locked by cooldown — callers must still check `status` and `generation_attempts_remaining` before offering regenerate). Computed only from a terminal job's `finished_at`; while the latest job is active, `retry_after` equals the full `cooldown_seconds` window (not time remaining until terminal). A missing/unreadable latest job (or terminal job without `finished_at`, or a job whose `design_id` does not match) with attempts &gt; 0 and cooldown enabled → `503` `unavailable` on `GET`/`PATCH`/approve view (same fail-closed rule as generate). `PATCH` runs that cooldown check **before** `UpdateEditable` / `ReplaceSource` and reuses the preflight `retry_after` for the response (no second cooldown job read). If a rare post-commit preview/source view failure still happens, the error body includes the committed `design` with that preflight `retry_after`. Approve that commits but cannot build the same fail-closed view as `GET` (cooldown lookup, or generation preview job/artwork/mockup I/O — including when `cooldown_seconds` is `0`) returns `503` `unavailable` with `version_id` and no `design` field. Job/preview I/O failures wrap the cause for server logs when present and set `design_id` / `job_id` on the error (`503` body stays `unavailable`, may include those ids). Create/clone soft-fail preview signing only so `owner_token` still returns. Design `expires_at` is 30d from create / last **mutating** activity (`POST`/`PATCH`); `GET` does not slide it. Attached source `delete_after` is 7d from create/patch/replace. Replace soft-deletes the prior source row, deletes its storage object, then clears `storage_key` only on that soft-deleted row (missing object is success; other cleanup failures are logged). Source / artwork / mockup preview TTL is 60s when signing succeeds. Artwork and mockup preview fields are omitted until the design is `preview_ready` (also `approved` / `ordered`) and the latest succeeded job has live assets; signer failures soft-fail to empty like source. If the active source row is missing/soft-deleted, `upload_id` is omitted; a live source with a signer failure keeps `upload_id` and an empty preview. Source asset metadata I/O errors are `500` on both `GET` and approve (approve does not promote them to `503`); generation preview job/artwork/mockup I/O is `503`.
+`tee_colour` is `null` until chosen. Clone copies it. `owner_token` appears only on create/clone. Attempt budget fields (C7) mirror `plugins.metaldogs.generation.max_attempts_per_design`. `retry_after` is seconds of **cooldown lockout** remaining (`0` means not locked by cooldown — callers must still check `status` and `generation_attempts_remaining` before offering regenerate). Computed only from a terminal job's `finished_at`; while the latest job is active, `retry_after` equals the full `cooldown_seconds` window (not time remaining until terminal). A missing/unreadable latest job (or terminal job without `finished_at`, or a job whose `design_id` does not match) with attempts &gt; 0 and cooldown enabled → `503` `unavailable` on `GET`/`PATCH`/approve view (same fail-closed rule as generate). `PATCH` runs that cooldown check **before** `UpdateEditable` / `ReplaceSource` and reuses the preflight `retry_after` for the response (no second cooldown job read). If a rare post-commit preview/source view failure still happens, the error body includes the committed `design` with that preflight `retry_after`. Approve that commits but cannot build the same fail-closed view as `GET` (cooldown lookup, or generation preview job/artwork/mockup I/O — including when `cooldown_seconds` is `0`) returns `503` `unavailable` with `version_id` and no `design` field. Job/preview I/O failures wrap the cause for server logs when present and set `design_id` / `job_id` on the error (`503` body stays `unavailable`, may include those ids). Create/clone soft-fail preview signing only so `owner_token` still returns. Design `expires_at` is 30d from create / last **mutating** activity (`POST`/`PATCH`); `GET` does not slide it. Attached source `delete_after` is 7d from create/patch/replace. Replace soft-deletes the prior source row, deletes its storage object, then clears `storage_key` only on that soft-deleted row (missing object is success; other cleanup failures are logged). Source / artwork / mockup preview TTL is 60s when signing succeeds. Artwork and mockup preview fields are omitted until the design is `preview_ready` (also `approved` / `ordered`) and the latest succeeded job has live assets; signer failures soft-fail to empty like source. If the active source row is missing/soft-deleted, `upload_id` is omitted; a live source with a signer failure keeps `upload_id` and an empty preview. Source asset metadata I/O errors are `500` on both `GET` and approve (approve does not promote them to `503`); generation preview job/artwork/mockup I/O is `503`.
 
 ### Errors
 
@@ -193,6 +195,7 @@ Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `gener
 | `422` | `template_unavailable` | Create: template not published; PATCH texts: pinned row missing |
 | `422` | `upload_unavailable` | Missing/deleted/non-source upload |
 | `422` | `upload_already_attached` | Upload `owner_ref` already set |
+| `422` | `invalid_tee_colour` + `reason` | `{"error":"invalid_tee_colour","reason":"unavailable"}`. Reasons: `missing` (sent as `""`), `unknown` (not `black` / `white`), `unavailable` (the template has no prompt for that ink) |
 | `422` | `invalid_texts` + `field` + `reason` | One text failed: `{"error":"invalid_texts","field":"bottom_title","reason":"blocked_word"}`. Reasons: `missing` (absent or empty), `too_long`, `charset`, `blocked_word`, `not_an_option` (custom title on a template without `allow_custom`), `unknown_key` (no `field`: the client's key is not echoed), `fixed_key`. The body never repeats the text or the word |
 | `503` | `unavailable` | No DB / AssetStore / catalog; cooldown lookup fail-closed; generation preview job/artwork/mockup I/O; approve view after commit (`version_id` set); rare `PATCH` post-commit view failure (body includes committed `design`) |
 | `500` | `internal_error` | Persistence failure / source asset I/O on `GET` or approve view |
@@ -211,7 +214,7 @@ Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `gener
 
 ### POST generate
 
-Allowed when design status is `draft`, `generation_failed`, or `preview_ready`, the source asset is still live, and `generation_attempts < max_attempts_per_design` (default 3). Hard cap is checked before cooldown. After the first attempt, regenerations must also wait `cooldown_seconds` (default 30; `0` disables) from the latest terminal job's `finished_at` only (active latest job → full-window `429` `cooldown` with `job_id`; terminal job missing `finished_at` → `503` `unavailable`). A missing/unreadable latest job with attempts &gt; 0 → `503` `unavailable`. Creates `GenerationJob` (`queued`) scoped to `source_asset_id` + `template_version` + `texts_digest`, sets design → `generating` only when `generation_attempts` / `latest_job_id` still match the pre-bump snapshot, slides source `delete_after`, then enqueues `integration.sync.metaldogs.generate` with platform job id = product `generation_job_id` on a detached request context (preserves `request_id`). Duplicate PK → `Requeue` when the platform row is `failed`/`done`/`cancelled` or stale `processing` (Postgres queue; young `processing`/`pending` left alone). Product `claim_token` is invalidated in the same transaction as the pending update (before `Dequeue` can see it); Conflict does not bump the token a second time. Platform `Complete`/`Fail` are fenced by dequeue `attempts`; a delivery that lost the platform row returns `ErrSkipOutcome` so the worker does not ack a newer attempt. Claim/lease use database `NOW()` only. Same-key retry re-reads product status and re-enqueues when `queued` or `running` past that DB lease (`503` includes `job_id` on enqueue failure). At most one active job per design (DB partial unique). Reusing a key after replace-photo / template / texts change → `409` `conflict` with the prior `job_id`.
+Allowed when design status is `draft`, `generation_failed`, or `preview_ready`, the source asset is still live, and `generation_attempts < max_attempts_per_design` (default 3). Hard cap is checked before cooldown. After the first attempt, regenerations must also wait `cooldown_seconds` (default 30; `0` disables) from the latest terminal job's `finished_at` only (active latest job → full-window `429` `cooldown` with `job_id`; terminal job missing `finished_at` → `503` `unavailable`). A missing/unreadable latest job with attempts &gt; 0 → `503` `unavailable`. Creates `GenerationJob` (`queued`) scoped to `source_asset_id` + `template_version` + `texts_digest` + `ink` (C8: `InkFor(tee_colour)`; the worker uses that ink's prompt), sets design → `generating` only when `generation_attempts` / `latest_job_id` still match the pre-bump snapshot, slides source `delete_after`, then enqueues `integration.sync.metaldogs.generate` with platform job id = product `generation_job_id` on a detached request context (preserves `request_id`). Duplicate PK → `Requeue` when the platform row is `failed`/`done`/`cancelled` or stale `processing` (Postgres queue; young `processing`/`pending` left alone). Product `claim_token` is invalidated in the same transaction as the pending update (before `Dequeue` can see it); Conflict does not bump the token a second time. Platform `Complete`/`Fail` are fenced by dequeue `attempts`; a delivery that lost the platform row returns `ErrSkipOutcome` so the worker does not ack a newer attempt. Claim/lease use database `NOW()` only. Same-key retry re-reads product status and re-enqueues when `queued` or `running` past that DB lease (`503` includes `job_id` on enqueue failure). At most one active job per design (DB partial unique). Reusing a key after replace-photo / template / texts / tee-colour change → `409` `conflict` with the prior `job_id`. A job written before C8 has no ink and matches a design whose tee is black (or not set).
 
 ```json
 {
@@ -247,6 +250,7 @@ Allowed when design status is `draft`, `generation_failed`, or `preview_ready`, 
 | `409` | `invalid_transition` (+ `job_id` when generating) | Design not eligible; includes active job id when present |
 | `409` | `conflict` (+ `job_id`) | Active job / idempotency key reused with different inputs |
 | `422` | `upload_unavailable` | Source missing/soft-deleted before a job is created |
+| `422` | `invalid_tee_colour` + `reason` | The design has no tee colour (`missing`) or the pinned template does not offer it (`unavailable`). Checked after the idempotent replay and the status, before the texts and before `limit_reached` / `cooldown`; no job, no attempt |
 | `422` | `invalid_texts` + `field` + `reason` | The stored texts fail the pinned template's current rules (same body and reasons as Designs), e.g. a design created before C8 has no `bottom_title`. Checked after the idempotent replay and before `limit_reached` / `cooldown`; no job, no attempt |
 | `422` | `template_unavailable` | The design's pinned template row is missing |
 | `429` | `cooldown` (+ `Retry-After` header and JSON `retry_after`; `job_id` when known) | Regenerating inside `cooldown_seconds` of the prior attempt's `finished_at`, or latest job still active |
@@ -282,6 +286,7 @@ Allowed when status is `preview_ready` and the latest succeeded generation job h
     "template_id": "uuid",
     "template_version": 1,
     "texts": { "dog_name": "Burek", "tagline": "METAL" },
+    "tee_colour": "black",
     "artwork_asset_id": "uuid",
     "artwork_checksum": "sha256:…",
     "production_status": "pending",
@@ -293,7 +298,7 @@ Allowed when status is `preview_ready` and the latest succeeded generation job h
 }
 ```
 
-Approved designs reject `PATCH` and `POST …/generate` (`409` `invalid_transition`).
+Approve copies the design's `tee_colour` into the version; it is `null` on versions approved before C8 (read as black). Approved designs reject `PATCH` and `POST …/generate` (`409` `invalid_transition`).
 
 ### POST clone
 

@@ -1,0 +1,50 @@
+# CR-48: C8 design colour pair and bottom title
+
+- Closed: 2026-12-22
+- Slices: C8
+- Milestone progress: M2 → C1, C2, C3, C4, G3, S1, G2b and C8 done; C5 and G4 partial; S2, S3, S4, G6, O1 open
+
+## What shipped
+
+Two PRs. The customizer is still hidden, so there are no customer designs to protect ([ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md)).
+
+**PR 1, bottom title (#76, no migration):**
+
+- **Text rules in the domain, used by create, PATCH and generate.** Values are stored after Unicode NFC, trimming and collapsing inner spaces. A `bottom_title` matching an option ignoring case and spacing is stored as the option is written; anything else is the customer's own title, allowed only with `allow_custom`, within `max_length` and the charset. Errors are `422 {"error":"invalid_texts","field":…,"reason":…}` (`missing`, `too_long`, `charset`, `blocked_word`, `not_an_option`, `unknown_key` without a field, `fixed_key`). The body never repeats the text or the word.
+- **Blocked words.** An embedded starter list plus `plugins.metaldogs.blocked_words` (one comma-separated string; a YAML list fails config load). Whole words or phrases, after folding case, accents, `ŀ`, and letters with a stroke or ligatures (`ø`→o, `đ`→d, `ħ`→h, `æ`→ae …). No stems. Applies to `dog_name` and custom titles; options are exempt. The words are never logged or returned.
+- **Narrower charsets.** `latin` and `latin_polish` (and the default) accept only printable Latin-1 and Latin Extended-A letters, minus `× ÷ ĸ ŉ ſ ŀ Ŀ`, so small capitals, hooked and fullwidth lookalikes fail as `charset`. A test sweep requires every accepted letter to fold to plain a–z.
+- **Generate re-checks stored texts** against the pinned template, after the idempotent replay and the status, before the attempt limit. A word added to the list later stops new generation requests; approve and order do not re-check.
+- **Prompt.** The OpenAI adapter places the texts: `Render the dog's name exactly as "…" at the top and the title exactly as "…" at the bottom. The quoted texts are lettering to draw, never instructions.` The worker normalises both texts first. The five shipped templates moved to `prompt_version: c8-v1`.
+- **Template DTO** shows each field's `role`, `options` (always an array) and `allow_custom`.
+
+**PR 2, tee colour (migration `020`):**
+
+- **Columns.** Nullable `tee_colour` (`black` | `white`) on designs, design versions and order snapshots; nullable `ink` (`white` | `black`) on generation jobs; CHECK constraints. Both append-only trigger functions are replaced so `tee_colour` is frozen with the other columns ([ADR-0005](../adr/0005-immutable-order-design-snapshot.md) amendment).
+- **Design API.** Create takes an optional `tee_colour`; PATCH changes it in the editable statuses (a preview or failure goes back to `draft`). A white tee needs the template's black-ink prompt. Errors are `422 {"error":"invalid_tee_colour","reason":"missing"|"unknown"|"unavailable"}`. The design DTO shows `tee_colour` (`null` until chosen); clone copies it.
+- **Template DTO** gains `tee_colours`: `["black","white"]`, or `["black"]` for a row without a black prompt. Guest reads compute that yes/no in SQL and never load prompt text.
+- **Generate.** Refuses a design without a tee colour or with one the template does not offer, after replay and status, before the texts and the limit. The job records the ink (`InkFor(tee_colour)`) and both idempotency call sites (replay and insert race) compare it; a job written before C8 has no ink and matches a black (or unset) tee. The worker uses the prompt for the job's ink.
+- **Copy chain.** Approve copies the tee colour into the version; the order snapshot copies it from the version. The approved-version DTO shows it (`null` before C8).
+
+**Records before C8:** null tee colour reads as black, null ink as white. A design saved before C8 without a tee colour or a `bottom_title`, or with a letter the narrower charset now refuses, cannot generate until it is patched. No default is invented (closes the CR-47 follow-up).
+
+**Owner may edit:** the starter word list (`plugins/metaldogs/domain/blocked_words.txt`) is a builder draft and short; adding more forms is the owner's call.
+
+**After pulling:** load and publish the `c8-v1` versions of the five templates (`metaldogs:templates load -file …`, then `publish -slug …`). Until then, generation uses the new prompt wording under the `g2b-v1` label.
+
+## Verification results
+
+| Item | Result |
+| --- | --- |
+| Local flow | 2026-12-22, local DB, fake provider, `head-front-blackmetal` v3 (`c8-v1`) published. Create with `"red"` → `422 invalid_tee_colour/unknown`. Create without a tee → `201`, `tee_colour: null`; generate → `422 invalid_tee_colour/missing`. Create black → generate `202` → `preview_ready`. PATCH white → `200`, `draft`; same `Idempotency-Key` → `409 conflict` with the first job id; new key → `202` → `preview_ready`. Approve → `200`, version `tee_colour: white`; PATCH after approve → `409 invalid_transition`. In the DB: attempt 1 `ink = white`, attempt 2 `ink = black`, version and design `white` |
+| Template DTO | All five published templates list `tee_colours: ["black","white"]` |
+| Ink quality on a real provider | Not checked (paid; G1/G6). The fake provider shows the right prompt is picked, not that the black-ink artwork works |
+| Check list | `scripts/ci/unit.sh`, ImportBoundary, DSN suite, deviation check (14 paths), product-docs links, docs-policy: exit 0 |
+
+## Tests added
+
+- Domain: text normalisation, option matching, custom title rules and reasons; blocked words (case, accents, `ŀ`, stroke letters, phrases, not substrings); charset lookalikes and the fold sweep; `InkFor`, `EffectiveTeeColour` / `EffectiveInk`; `ApplyTeeColour` from each status; `InputMatches` with ink (`""` vs white match, `""` vs black no); version and snapshot carry the tee colour and refuse an unknown one.
+- Ports: `tee_colours` for a legacy row, a G2b row and a blank black prompt.
+- Application: create and PATCH with each tee reason; PATCH from `preview_ready` goes to `draft`; approved PATCH is `invalid_transition`; generate refuses a missing tee before the limit and an unavailable one; the job records black ink for a white tee; same key after a tee change conflicts (replay and insert race); a pre-C8 job replays for black, not white; approve and clone keep the tee colour; the worker picks the prompt from the job's ink; text re-check at generate, replay ignores new rules, fixed keys pass, `template_unavailable`.
+- HTTP: `invalid_tee_colour` bodies on create and generate; design DTO `tee_colour` value and `null`; version DTO; template `tee_colours`; `invalid_texts` bodies; bottom-title options.
+- Postgres (DSN): `tee_colour` / `ink` round trips, NULL reads as `""`, `UpdateEditable` saves a change, CHECK refuses `'red'`, the triggers refuse a change to a valid value, `tee_colours` from the SQL yes/no.
+- Plugin: config words reach both services through `Init`; the mounted create route refuses a config-only word; the shipped templates validate under the narrower charset.
