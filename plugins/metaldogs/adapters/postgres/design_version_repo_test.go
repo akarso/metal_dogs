@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -377,4 +379,69 @@ func countProductionAssets(t *testing.T, db *sql.DB, designID string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Every column but production_* is frozen by the append-only trigger, and a column
+// added later must be added there too: this test lists them from the catalogue
+// (C8 review: tee_colour was missed once).
+func TestDesignVersions_TriggerFreezesEveryNonProductionColumn(t *testing.T) {
+	db := testutil.OpenIsolated(t, "design_version_frozen_columns")
+	ctx := context.Background()
+	v := seedApprovedVersionWithTee(t, db, "f", domain.TeeBlack)
+	frozen := []struct {
+		column string
+		value  any
+		cast   string
+	}{
+		{"id", "99999999-9999-4999-8999-999999999991", "::uuid"},
+		{"design_id", "99999999-9999-4999-8999-999999999992", "::uuid"},
+		{"template_id", "99999999-9999-4999-8999-999999999993", "::uuid"},
+		{"template_version", 99, ""},
+		{"texts", `{"dog_name":"Azor"}`, "::jsonb"},
+		{"artwork_asset_id", "99999999-9999-4999-8999-999999999994", "::uuid"},
+		{"artwork_checksum", "sha256:tampered", ""},
+		{"provider", "tampered", ""},
+		{"model", "tampered-model", ""},
+		{"prompt_version", "tampered-prompt", ""},
+		{"parameters", `{"x":1}`, "::jsonb"},
+		{"approved_at", time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), ""},
+		{"tee_colour", domain.TeeWhite, ""},
+	}
+	for _, u := range frozen {
+		q := fmt.Sprintf(`UPDATE metaldogs_design_versions SET %s = $2%s WHERE id = $1`, u.column, u.cast)
+		if _, err := db.ExecContext(ctx, q, v.versionID, u.value); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Fatalf("%s update: %v", u.column, err)
+		}
+	}
+	covered := map[string]struct{}{}
+	for _, u := range frozen {
+		covered[u.column] = struct{}{}
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT column_name FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'metaldogs_design_versions'
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if strings.HasPrefix(name, "production_") {
+			continue
+		}
+		if _, ok := covered[name]; !ok {
+			t.Fatalf("column %s is neither production_* nor checked as frozen", name)
+		}
+		delete(covered, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(covered) != 0 {
+		t.Fatalf("frozen list names columns the table lacks: %v", covered)
+	}
 }

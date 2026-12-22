@@ -375,10 +375,9 @@ func toJobView(j domain.GenerationJob) JobView {
 	}
 }
 
-// checkStoredTexts re-runs the create/patch text rules against the design's pinned template,
-// so designs from before a rule change (C8 bottom title, new blocked words) cannot generate.
 // checkStoredInputs re-checks a design against its pinned template before a new job: the
-// tee colour is set and offered, then the texts are valid.
+// tee colour is set and offered, then the texts pass the create/patch rules again, so
+// designs from before a rule change (C8 bottom title, new blocked words) cannot generate.
 func (s *GenerateService) checkStoredInputs(ctx context.Context, d domain.Design) error {
 	tpl, ok, err := s.Templates.GetPinnedByID(ctx, d.TemplateID)
 	if err != nil {
@@ -392,7 +391,7 @@ func (s *GenerateService) checkStoredInputs(ctx context.Context, d domain.Design
 		if errors.As(err, &de) && de.Code == DesignErrInvalidTeeColour {
 			return &GenerateError{Code: GenerateErrInvalidTeeColour, Message: de.Message, Reason: de.Reason, DesignID: d.ID}
 		}
-		return err
+		return fmt.Errorf("generate: tee colour: %w", err)
 	}
 	if err := validateStoredTexts(tpl, d.Texts, s.TextPolicy); err != nil {
 		var de *DesignError

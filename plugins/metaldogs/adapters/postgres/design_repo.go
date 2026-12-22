@@ -38,6 +38,10 @@ const designColumns = `
 	created_at, updated_at, expires_at, tee_colour
 `
 
+// editableStatusesSQL leaves out 'generating' on purpose. That is the PATCH half of
+// the tee-colour race guard (C8): once BeginGenerating has moved the design to
+// generating, a PATCH of the tee colour matches no row. The other half is
+// BeginGenerating's own "tee_colour IS NOT DISTINCT FROM" check.
 const editableStatusesSQL = `('draft', 'generation_failed', 'preview_ready')`
 
 // Insert persists a design row (no asset bind).
