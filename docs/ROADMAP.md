@@ -327,13 +327,13 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Safe delivery:** Templates load as `draft`; nothing published in this CR.
 - **Docs:** `architecture/domain-model.md` Template section; `runbooks/template-publishing.md`; CR-09.
 
-#### G2b · Design texts and per-ink prompts in the template format — size S
+#### G2b · Design texts and per-ink prompts in the template format — size S — **DONE** (CR-47, 2026-12-22)
 
 - **Goal:** The template format gains what the design form needs ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). Each editable text field has a `role`: `top_name` (the dog's name, top of the artwork) or `bottom_title`. A `bottom_title` field has `options` (predefined titles, printed as written) and `allow_custom` with `max_length` (default 30) and the charset. `prompt_instructions` has one entry per ink, `white` and `black`; publishing needs both.
-- **Open in this slice:** whether predefined titles live on each template or are shared per genre.
+- **Decided (owner, 2026-12-22):** predefined titles live on each template; every template has a bottom title.
 - **Out of scope:** the display `title` shown in the gallery (S1). Translating the titles (track I).
 - **Tests:** Validation table: publish without both inks fails; `bottom_title` with no options and `allow_custom` false fails; `max_length` bounds; content hash changes with options and per-ink prompts.
-- **Safe delivery:** Expand-only migration. Existing templates stay `draft` until updated.
+- **Safe delivery:** No migration (jsonb). Stored rows keep serving; their single prompt is read as white. Publish re-validates, so an old draft cannot be published. Until C8, generation uses the white prompt, and the design API and the public DTO take only `dog_name`.
 - **Docs:** `architecture/domain-model.md` Template; `runbooks/template-publishing.md`; `plugins/metaldogs/templates/README.md`.
 
 #### G3 · Output validation — size M — **DONE** (CR-10, 2026-11-09)

@@ -30,6 +30,8 @@ Templates are declarative definitions (see `docs/architecture/domain-model.md`) 
   -dog-name Burek
 ```
 
+Add `-ink black` to render with the black-ink prompt (for the white tee); the default is `-ink white`. `report.json` records the ink.
+
 5. Optional, paid: run the real provider on the standard photo set and score against ADR-0008 criteria (`-provider openai`).
 6. Load as `draft` (invisible to the API):
 
@@ -54,6 +56,15 @@ Editing only the `title` is a change too: the hash covers it, so the fix loads a
 2. Validate and test as above.
 3. `metaldogs:templates load` → creates version N+1 as `draft` when no draft already has that `content_hash` (matching published/retired hashes do **not** count as a no-op).
 4. Publish N+1 → prior published and other drafts become `retired`; existing designs pinned to older versions continue to work.
+
+## Rollout note: per-ink prompts and bottom titles (G2b)
+
+Template files now give `prompt_instructions.white` and `prompt_instructions.black` (the old single `text` no longer loads) and two editable fields with roles: `dog_name` (`role: top_name`) and `bottom_title` (`role: bottom_title`, with `options` and `allow_custom`). No migration: both live in jsonb columns.
+
+- Rows stored before G2b keep serving and generating; their single prompt is used as the white prompt.
+- `publish` re-validates the stored row, so a pre-G2b draft or retired version is refused with `cannot be published: … (reload the template file)`. After this change you can roll back only to a G2b version.
+- After deploying, run `load` then `publish` for each slug, so every published row has both inks and the titles before C8 starts using them.
+- The titles in the five spike files were drafted for review; the owner may edit them (any edit is a new version).
 
 ## Rollout note: title field (S1, migration `019`)
 
