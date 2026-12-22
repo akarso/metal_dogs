@@ -223,3 +223,43 @@ func TestGenerate_InsertRaceComparesInk(t *testing.T) {
 		t.Fatalf("insert race with other ink: %v", err)
 	}
 }
+
+// The worker draws with the ink the job recorded, not the design's tee as it reads
+// later: a tee changed behind the guard cannot switch the prompt (C8 review).
+func TestGenerateWorker_UsesJobInkNotDesignTee(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, worker, designs, _, designID, token := teeGenFixture(t, domain.TeeBlack)
+	prov := worker.Provider.(*countingProvider)
+	view, err := svc.RequestGenerate(ctx, designID, token, "k", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	setTee(designs, designID, domain.TeeWhite) // would mean black ink, prompt "B"
+	if err := worker.Process(ctx, view.ID, designID, 1); err != nil {
+		t.Fatal(err)
+	}
+	prov.mu.Lock()
+	defer prov.mu.Unlock()
+	if prov.calls != 1 || prov.lastPrompt != "W" {
+		t.Fatalf("calls=%d prompt=%q, want the job's white-ink prompt W", prov.calls, prov.lastPrompt)
+	}
+}
+
+// A PATCH of the tee colour that lands between generate's read and BeginGenerating
+// is refused as a conflict (409), so no job pairs one tee with the other ink.
+func TestGenerate_TeeChangedDuringBeginIsConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, designs, jobs, designID, token := teeGenFixture(t, domain.TeeBlack)
+	jobs.raceInsert = func() { setTee(designs, designID, domain.TeeWhite) }
+	_, err := svc.RequestGenerate(ctx, designID, token, "k", "")
+	var ge *application.GenerateError
+	if err == nil || !errors.As(err, &ge) || ge.Code != application.GenerateErrConflict {
+		t.Fatalf("err = %#v, want conflict", err)
+	}
+	d, _, _ := designs.GetByID(ctx, designID)
+	if d.Status != domain.DesignDraft || d.GenerationAttempts != 0 || d.TeeColour != domain.TeeWhite {
+		t.Fatalf("design after refused begin: %+v", d)
+	}
+}

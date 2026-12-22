@@ -359,15 +359,17 @@ func (m *genJobRepo) FailActive(_ context.Context, id, designID, terminalReason,
 var _ ports.GenerationJobRepository = (*genJobRepo)(nil)
 
 type countingProvider struct {
-	inner generation.ImageProvider
-	mu    sync.Mutex
-	calls int
+	inner      generation.ImageProvider
+	mu         sync.Mutex
+	calls      int
+	lastPrompt string
 }
 
 func (c *countingProvider) Name() string { return c.inner.Name() }
 func (c *countingProvider) Generate(ctx context.Context, req generation.GenerationRequest) (generation.GenerationResult, error) {
 	c.mu.Lock()
 	c.calls++
+	c.lastPrompt = req.Prompt
 	c.mu.Unlock()
 	return c.inner.Generate(ctx, req)
 }
