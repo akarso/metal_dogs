@@ -77,9 +77,27 @@ type createDesignBody struct {
 }
 
 type patchDesignBody struct {
-	Texts     *map[string]string `json:"texts"`
-	UploadID  *string            `json:"upload_id"`
-	TeeColour *string            `json:"tee_colour"`
+	Texts    *map[string]string `json:"texts"`
+	UploadID *string            `json:"upload_id"`
+	// Raw so an explicit null is told apart from an absent key: PATCH cannot
+	// unset the tee colour, so null is refused like "" (invalid_tee_colour missing).
+	TeeColour json.RawMessage `json:"tee_colour"`
+}
+
+// patchTeeColour reads the raw tee_colour: absent → nil, null → "", else a JSON string.
+func patchTeeColour(raw json.RawMessage) (*string, bool) {
+	if len(raw) == 0 {
+		return nil, true
+	}
+	var s *string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return nil, false
+	}
+	if s == nil {
+		empty := ""
+		return &empty, true
+	}
+	return s, true
 }
 
 // CreateDesign handles POST /api/customizer/designs.
@@ -185,7 +203,12 @@ func PatchDesign(svc *application.DesignService) http.Handler {
 			writeJSONError(w, http.StatusBadRequest, application.DesignErrBadRequest)
 			return
 		}
-		in := application.PatchInput{UploadID: body.UploadID, TeeColour: body.TeeColour}
+		tee, ok := patchTeeColour(body.TeeColour)
+		if !ok {
+			writeJSONError(w, http.StatusBadRequest, application.DesignErrBadRequest)
+			return
+		}
+		in := application.PatchInput{UploadID: body.UploadID, TeeColour: tee}
 		if body.Texts != nil {
 			in.Texts = *body.Texts
 			if in.Texts == nil {

@@ -56,6 +56,15 @@ func TestDesign_ApplyTeeColour(t *testing.T) {
 			t.Fatalf("from %s: %+v err=%v", tc.from, d, err)
 		}
 	}
+	// Colour back: black → white → black still discards the preview. The old
+	// artwork is not restored; the shopper generates again (C8 review ruling).
+	back := domain.Design{Status: domain.DesignPreviewReady, TeeColour: domain.TeeBlack}
+	if err := back.ApplyTeeColour(domain.TeeWhite, at); err != nil {
+		t.Fatal(err)
+	}
+	if err := back.ApplyTeeColour(domain.TeeBlack, at); err != nil || back.Status != domain.DesignDraft || back.TeeColour != domain.TeeBlack {
+		t.Fatalf("colour back: %+v err=%v", back, err)
+	}
 	// Same value: no status change, no touch.
 	d := domain.Design{Status: domain.DesignPreviewReady, TeeColour: domain.TeeWhite}
 	if err := d.ApplyTeeColour(domain.TeeWhite, at); err != nil || d.Status != domain.DesignPreviewReady || !d.UpdatedAt.IsZero() {

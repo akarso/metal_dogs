@@ -188,7 +188,7 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 	}
 	var teeColour string
 	if in.TeeColour != nil {
-		teeColour = strings.TrimSpace(*in.TeeColour)
+		teeColour = *in.TeeColour // exact: " black " is unknown
 		if err := checkTeeColour(tpl, teeColour); err != nil {
 			return DesignView{}, err
 		}
@@ -277,7 +277,7 @@ func (s *DesignService) Patch(ctx context.Context, id, bearerToken string, in Pa
 		if err := d.AssertEditable("SetTeeColour"); err != nil {
 			return DesignView{}, mapTransition(err)
 		}
-		teeColour := strings.TrimSpace(*in.TeeColour)
+		teeColour := *in.TeeColour // exact: " black " is unknown
 		if err := checkTeeColour(tpl, teeColour); err != nil {
 			return DesignView{}, err
 		}
