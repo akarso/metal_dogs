@@ -2,7 +2,7 @@
 
 - Closed: 2026-12-22
 - Slices: S1
-- Milestone progress: M2 → C1, C2, C3, C4 and S1 done; C5, C8, S2, S3, S4, G2b, G3, G4, G6, O1 open
+- Milestone progress: M2 → C1, C2, C3, C4, G3 and S1 done; C5 and G4 partial; C8, S2, S3, S4, G2b, G6, O1 open
 
 ## What shipped
 
@@ -24,7 +24,7 @@ Three PRs, all dark by default:
 | Item | Result |
 | --- | --- |
 | How `/customize` is served (ADR-0002 decision 1) | Plugin public route, files embedded from `storefront/` |
-| Frontend test tooling (ROADMAP §testing) | Node built-in runner, no npm; `go test ./storefront/` runs it; CI `unit` job has Node 22 |
+| Frontend test tooling (ROADMAP §testing) | Node built-in runner, no npm; `go test ./storefront/` runs it (reads the node test files so the Go result cache cannot skip an edit under `test/`); needs Node 22.7+; CI `unit` job has latest Node 22 |
 | Manual page check | 2026-12-22, headless Chrome over CDP at 390×844, five templates loaded and published locally, `?preview=<token>`: token stripped by `303`; genres Black metal, Death metal, Punk, Thrash metal; gallery empty until a genre; badges as specified; choosing marks the card and shows "Wybrano: …"; reload restores; "Zmień" clears; only same-origin requests; no console errors. The error and retry state was checked by node tests only, not in a browser |
 | Manual gate check | 2026-12-22, `./app serve`: no token `404`; token `303` + cookie; cookie `200`; wrong token `404`; `no-store`, CSP, `nosniff` present; bad token: page `404`, API `200`, warning logged, token not in the log |
 | Behind a real https proxy | Not checked |
@@ -66,3 +66,6 @@ Three PRs, all dark by default:
 - S2 page smoke E2E (headless browser, fake provider).
 - PR 3 kept `img-src https:` in the CSP; narrow it to the storage host when C1b serves real images.
 - Deferred review minors: duplicate title keys after trimming hash at random (malformed file only); no test pins an HTML title through store and API; one redundant trim in the API; `Validate` does not require trimmed titles on directly built templates; the plugin-disabled route test depends on the registry counting a disabled plugin as failed; a bad preview setting is only a startup warning, not shown in admin health.
+- For S6 (from the PR 3 review): retry moves focus to `<body>`; the status live region is `display:none` while empty, so the first "loading" message may not be announced; `#selection` has an unused `tabindex="-1"`; the card button changes both its label and `aria-pressed`.
+- The external-URL test misses protocol-relative `//host` URLs (the CSP still blocks them); the render-safety scan does not list `innerText` or `setHTMLUnsafe`.
+- Upstream Shopanda: `TestCacheAdminUI_Node` and the other admin node tests have the same `go test` result-cache gap that this round fixed in `storefront/node_test.go`.

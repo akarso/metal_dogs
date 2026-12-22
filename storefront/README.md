@@ -38,11 +38,11 @@ Later screens (S2–S5) add rows here.
 ## Tests
 
 ```bash
-cd storefront && node --test      # Node 22+; runs test/*.test.js
+cd storefront && node --test      # Node 22.7+; runs test/*.test.js
 go test ./storefront/ -count=1    # runs the same node tests and checks the embedded files
 ```
 
-`go test ./storefront/` fails when `node` is missing, so `scripts/ci/unit.sh` runs the page tests in CI without a separate step. There is no browser E2E yet: S1 was checked by hand in headless Chrome at a phone width (see [CR-46](../docs/cr-rounds/CR-46-s1-shell-gallery.md)). An opt-in page smoke E2E comes with S2, which has a flow to drive.
+The `.js` files are ES modules without a `package.json`; Node finds that by syntax detection, on by default from 22.7 (earlier 22.x fails with "Cannot use import statement outside a module"). The Go test reads every file under `test/`, `js/` and `css/` before it starts node, so `go test`'s result cache re-runs it when any of them changes. `go test ./storefront/` fails when `node` is missing, so `scripts/ci/unit.sh` runs the page tests in CI without a separate step. There is no browser E2E yet: S1 was checked by hand in headless Chrome at a phone width (see [CR-46](../docs/cr-rounds/CR-46-s1-shell-gallery.md)). An opt-in page smoke E2E comes with S2, which has a flow to drive.
 
 ## Local preview
 
