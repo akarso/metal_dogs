@@ -146,7 +146,7 @@ Rules (from `AGENTS.md`):
 ```mermaid
 flowchart LR
     subgraph origin[shop origin · same host]
-        customize["/customize · static customizer app (plugin public route or reverse proxy)"]
+        customize["/customize · static customizer app (plugin public route, embedded files)"]
         api["/api/customizer/* · plugin HTTP"]
         ssr["/cart, /checkout, /order/... · Shopanda SSR"]
     end
@@ -154,7 +154,7 @@ flowchart LR
     customize -- "POST add-to-cart, then redirect" --> ssr
 ```
 
-Serving the customizer from the shop origin avoids CORS and third-party-cookie issues with the guest cart session. Whether it is served by a plugin public route or by the reverse proxy is decided in `S1`.
+Serving the customizer from the shop origin avoids CORS and third-party-cookie issues with the guest cart session. `S1` chose a plugin public route serving files embedded from `storefront/` ([ADR-0002](../adr/0002-storefront-customizer-and-shopanda-checkout.md)).
 
 ## Where things live (target)
 

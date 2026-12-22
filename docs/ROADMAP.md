@@ -109,7 +109,7 @@ timeline
 | **M0** | F0 F1 F2 F3 F4 D0 | Nothing visible; deployable fork with inert plugin (F0–F4 closed; D0 open) |
 | **M1** | G0 G1 G2 | Internal: evaluation report, accepted provider ADR, template format v1 |
 | **M2** | C1 C2 C3 C4 C5 C8 S1 S2 S3 S4 G2b G3 G4 G6 O1 | Hidden `/customize` flow works end to end with previews |
-| **M3** | C6 C7 E1 E2 E3 E4a E4b E5 E6a E7 S5 S6 G5 P0 P1 O2 O4 | Customers can buy; orders carry immutable artwork; fulfilment manual |
+| **M3** | C1b C6 C7 E1 E2 E3 E4a E4b E5 E6a E7 S5 S6 G5 P0 P1 O2 O4 | Customers can buy; orders carry immutable artwork; fulfilment manual |
 | **M4** | P2 P3 P4 O3 O5 O6. E6b is done ([CR-42](cr-rounds/CR-42-e6b-order-thumbnail-display.md)); M4 stays open for the rest | Hands-off fulfilment, cost and privacy controls, monitoring. The confirmation email and both order pages can show the design thumbnail when the snapshot flag, the signing key, and an https `public_base_url` are set |
 | **M5** | X1 X2 X3 (X4 X5 only if justified) | Catalog growth, second product, channel decision |
 
@@ -138,6 +138,7 @@ flowchart TD
     end
     subgraph C[Customizer API]
         C1[C1 Templates read API]
+        C1b[C1b Template thumbnails]
         C2[C2 Uploads]
         C3[C3 Designs + ownership token]
         C4[C4 Generate job + polling]
@@ -199,6 +200,8 @@ flowchart TD
     C5 --> C6
     C4 --> C7
     C1 --> S1 --> S2 --> S3 --> S4 --> S5
+    C1 --> C1b
+    C1b --> S6
     C2 --> S2
     C3 --> S2
     C4 --> S3
@@ -378,6 +381,13 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Safe delivery:** Flagged; no published templates exist yet.
 - **Docs:** API contract in `architecture/api.md` (created here); CR-11.
 
+#### C1b · Template thumbnails — size S — proposed
+
+- **Goal:** Ingest one preview image per template version (operator CLI, private storage); `thumbnail_url` in the templates API becomes a short-TTL signed URL instead of `null`; the S1 gallery shows it in place of the placeholder block.
+- **Tests:** Ingest validation (type, size, dimensions), signed URL TTL, `null` when absent, DTO contract.
+- **Safe delivery:** Gallery keeps the placeholder while `thumbnail_url` is null. Required before `customizer_public` is turned on in production.
+- **Docs:** `architecture/api.md`, template publishing runbook.
+
 #### C2 · Uploads — size M — **DONE** (CR-12 / PR #24)
 
 - **Goal:** `POST /api/customizer/uploads` (multipart) → `SourceAsset` in private storage; server-side checks: size limit, real MIME by sniffing, decode to verify format and dimensions, min/max dimensions, EXIF stripped, re-encoded; returns `upload_id` and a short-lived signed preview URL; uploads expire if not attached to a design (O2).
@@ -437,17 +447,17 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 The customizer is a vanilla HTML/CSS/JS application served under the shop origin at `/customize` (ADR-0002). Each slice adds one screen and is hidden until `plugins.metaldogs.customizer_public = true`; before that, the route is reachable only with a preview query token for internal testing.
 
-#### S1 · Shell and gallery — size M
+#### S1 · Shell and gallery — size M — **DONE** ([CR-46](cr-rounds/CR-46-s1-shell-gallery.md) / PR #72, #73, PR 3)
 
-- **Goal:** Mobile-first page shell, genre selector, template gallery from C1 with thumbnails, photo-requirement badges; state persisted in `sessionStorage`.
-- **Tests:** Pure-module unit tests (state, API client, DTO mapping) runnable without a browser; a smoke E2E at the page level (opt-in locally, required in CI once harness exists in F2 follow-up).
-- **Safe delivery:** Hidden route.
-- **Docs:** `storefront/README.md` created (structure, conventions, how screens map to API).
+- **Goal (as shipped):** Mobile-first page at `/customize`, genre selector, template gallery with each template's Polish display `title` and a placeholder block (thumbnails are C1b), photo-requirement badges, one selection; state in `sessionStorage`. Templates gain a `title` language map (migration `019`). The plugin serves the files embedded from `storefront/` behind `customizer_public` or a preview token.
+- **Tests:** Node built-in runner on the pure modules (API mapping and errors, catalog, state with throwing storage), no-external-URL and render-safety checks, run by `go test ./storefront/`. Go: gate, routes, settings, title validation, store round trip. The page smoke E2E moved to S2.
+- **Safe delivery:** `customizer_public` false and no token by default: `/customize` is 404. A bad preview setting closes only the page.
+- **Docs:** `storefront/README.md` (structure, conventions, test tooling, screen-to-API map); ADR-0002 Accepted.
 
 #### S2 · Design form and upload — size M
 
 - **Goal:** Colour pair choice (black tee with white artwork, or white tee with black artwork, C8); dog's name (top of the artwork); bottom title as a select of the template's titles plus "Inne" with a counter up to `max_length` (default 30); live validation mirroring template rules; template-specific photo instructions; `<input type="file" accept="image/*" capture="environment">` with gallery fallback; client-side preview before upload with change option; upload progress; server error mapping to friendly messages.
-- **Tests:** Unit tests for validation mirror and error mapping; E2E happy path with fake provider.
+- **Tests:** Unit tests for validation mirror and error mapping; E2E happy path with fake provider. Adds the opt-in page smoke E2E moved from S1 (headless browser against `./app dev`, fake provider).
 - **Safe delivery:** Hidden route.
 
 #### S3 · Generation progress and resume — size S
@@ -666,7 +676,7 @@ Executed at the close of **every** CR round, as a checklist in [`cr-rounds/READM
 | Smoke (opt-in) | Real AI provider, real POD sandbox, real S3 | Never in default CI; env-gated; costs recorded |
 | Regression | Every bug fix | Test fails before the fix |
 
-Frontend test tooling choice (runner, E2E driver) is made in S1 and documented in `storefront/README.md`; nothing is assumed before that.
+Frontend test tooling (S1, [CR-46](cr-rounds/CR-46-s1-shell-gallery.md)): Node's built-in test runner, no npm, run by `go test ./storefront/`; documented in `storefront/README.md`. The E2E driver is chosen in S2.
 
 ---
 

@@ -130,7 +130,7 @@ Behaviour:
 - A node test scans `storefront/js` and `index.html` for absolute `http://` or `https://` URLs and fails on any (ADR-0002 compliance).
 - Go: gate table (public on; off with no token 404; right token 200 and cookie set; cookie 200; wrong token 404; wrong cookie 404; token setting absent and `?preview=` given 404); short token fails Init; route absent without files and when the plugin is disabled; CSP and nosniff on 200 and 404; embedded files include `index.html`.
 - Go: title validation table, hash changes with title, migration, store round trip, DTO `title` and slug fallback.
-- CI: a step in `ci.yml` runs `node --test storefront/test/` on the job's Node 22. `AGENTS.md` lists the command.
+- CI: `go test ./storefront/` runs `node --test` inside `storefront/` (fatal when node is missing), so `scripts/ci/unit.sh` covers it on the job's Node 22 with no `ci.yml` step. `AGENTS.md` lists the command.
 
 ### 5. Delivery
 

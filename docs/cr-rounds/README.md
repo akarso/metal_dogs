@@ -97,3 +97,4 @@ Run at the close of every round; paste the completed checklist into the round re
 | CR-43 | P0 production-spec document and sample plan. Sample not ordered. Provider not chosen | P0 in progress | [`CR-43-p0a-production-spec.md`](CR-43-p0a-production-spec.md) |
 | CR-44 | UPG15 pin `8072c0db` (shopanda#672–#1022). Checkout test harness gains `check_payment_method` and `quote_shipping` | M3 pin | [`CR-44-upg15-pin-8072c0db.md`](CR-44-upg15-pin-8072c0db.md) |
 | CR-45 | Colour pairs and design texts: ADR-0010, slices G2b, G6, C8, E7 (document only) | M2 / M3 planning | [`CR-45-colour-pairs-and-texts.md`](CR-45-colour-pairs-and-texts.md) |
+| CR-46 | S1 shell and gallery: template title, `/customize` gate, page; ADR-0002 Accepted; C1b proposed | M2 → S1 done | [`CR-46-s1-shell-gallery.md`](CR-46-s1-shell-gallery.md) |

@@ -1,0 +1,68 @@
+# CR-46: S1 shell and gallery
+
+- Closed: 2026-12-22
+- Slices: S1
+- Milestone progress: M2 → C1, C2, C3, C4 and S1 done; C5, C8, S2, S3, S4, G2b, G3, G4, G6, O1 open
+
+## What shipped
+
+Three PRs, all dark by default:
+
+1. **Template title** (PR #72). Templates carry `title` as a language map (`pl` required, at most 60 characters). Migration `019` adds `metaldogs_templates.title jsonb NOT NULL DEFAULT '{}'`. The title is part of the content hash, so a title edit is a new version. The public templates API returns the Polish title, or the slug for rows loaded before `019`.
+2. **Serving and gate** (PR #73). Package `storefront` embeds the page; `cmd/api` passes it with `metaldogs.WithCustomizerFiles`. The plugin serves `GET /customize` (NoCache, which covers the subtree) and `GET /customize/{path...}`. Gate:
+   - `customizer_public` true: everyone.
+   - Otherwise `?preview=<customizer_preview_token>` (at least 32 URL-safe characters): sets `md_customizer_preview` (SHA-256 hex, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` from the platform's proxy-aware check) and answers `303` without the token. In public mode the parameter is stripped the same way, without a cookie.
+   - A valid cookie also passes; a stale link with a valid cookie still loads.
+   - Everything else, including directories, traversal and missing files, is `404` `{"error":"not_found"}`.
+   - Every response carries the page CSP (`default-src 'self'` … `form-action 'self'`) and `nosniff`.
+   - A bad preview setting closes the page only and logs `metaldogs.customizer_page.disabled`; the plugin keeps its API, cart hooks and jobs.
+   - The deviation checker ignores `storefront/` and fails if the pin ever gains one.
+3. **The page** (this round's last PR). Mobile-first dark page: genres sorted by Polish label, gallery of placeholder cards with title and photo badges, one selection with "Zmień", loading / error with retry / empty states, `sessionStorage` state reconciled with the list. All strings in `js/copy.pl.js`. ADR-0002 Accepted.
+
+## Verification results (verify-items resolved)
+
+| Item | Result |
+| --- | --- |
+| How `/customize` is served (ADR-0002 decision 1) | Plugin public route, files embedded from `storefront/` |
+| Frontend test tooling (ROADMAP §testing) | Node built-in runner, no npm; `go test ./storefront/` runs it; CI `unit` job has Node 22 |
+| Manual page check | 2026-12-22, headless Chrome over CDP at 390×844, five templates loaded and published locally, `?preview=<token>`: token stripped by `303`; genres Black metal, Death metal, Punk, Thrash metal; gallery empty until a genre; badges as specified; choosing marks the card and shows "Wybrano: …"; reload restores; "Zmień" clears; only same-origin requests; no console errors. The error and retry state was checked by node tests only, not in a browser |
+| Manual gate check | 2026-12-22, `./app serve`: no token `404`; token `303` + cookie; cookie `200`; wrong token `404`; `no-store`, CSP, `nosniff` present; bad token: page `404`, API `200`, warning logged, token not in the log |
+| Behind a real https proxy | Not checked |
+| Check list (each PR) | `scripts/ci/unit.sh`, ImportBoundary, DSN suite, deviation check (14 paths), product-docs links, docs-policy: exit 0 |
+
+## Tests added
+
+- Domain: title validation table, hash changes with title, trimming.
+- Postgres (DSN): title round trip, published title.
+- HTTP: list title, slug fallback; customizer gate table (public, preview `303`, cookie, stale link, wrong token and cookie, empty token, HEAD, Range, `index.html` redirect, directory, traversal, missing; CSP and nosniff on every row); Secure from the request.
+- Plugin: routes with and without files and when disabled; NoCache prefix covers `/customize`; a bad setting closes the page only.
+- Settings: `customizer_public`, token length and URL-safe characters, no value in errors.
+- Storefront Go: embedded files include page assets and exclude tests.
+- Storefront node: `api`, `catalog`, `state` (throwing storage), no external URLs, render safety (`main.js` never builds HTML; `index.html` has no inline script, style or handlers).
+- No E2E: moved to S2.
+
+## Flags / migrations / rollback
+
+- `plugins.metaldogs.customizer_public` (default false), `plugins.metaldogs.customizer_preview_token` (no default). Production serves `404` at `/customize`.
+- Migration `019` is expand-only (new column with a default). After deploy, load and publish each template again so its title appears; until then the API shows the slug.
+- Rollback: turn `customizer_public` off or unset the token (restart); revert the PRs. The column can stay.
+
+## Documentation updated (checklist pasted)
+
+- [x] `docs/ROADMAP.md`: S1 done and rewritten to what shipped; new proposed slice C1b (thumbnails) in M3 and the graph (`C1 --> C1b`, `C1b --> S6`); S2 gains the page smoke E2E; test tooling line.
+- [x] Architecture: `architecture/overview.md` (serving decision, ignored trees, deviation table, register line); `architecture/domain-model.md` (title). No new flow.
+- [x] API contract: `architecture/api.md` (`title` and fallback). `/customize` is a page, not API; documented in `plugins/metaldogs/README.md`.
+- [x] ADRs: ADR-0002 Accepted with decision 1 and compliance filled in; index row.
+- [x] Runbooks: template publishing (title, `019` rollout); local development (preview link, bad-setting warning).
+- [x] READMEs: `storefront/README.md`, `plugins/metaldogs/README.md` (customizer page section), `AGENTS.md` (storefront test commands). `docs/README.md` unchanged.
+- [x] Tests: listed above; review findings fixed with tests that failed first.
+- [x] Safe delivery: above.
+- [x] Privacy/cost review: the preview token is never logged, echoed in errors, stored in the cookie, or left in the address bar after the first request; a reverse proxy that logs raw URLs records that first request. No personal data. `/api/customizer/*` stays ungated as before; cost caps and rate limits (O3, O4) must land before a paid generation provider is turned on.
+- [x] Round record written and linked from the log.
+
+## Follow-ups filed
+
+- C1b template thumbnails, required before `customizer_public` is on in production.
+- S2 page smoke E2E (headless browser, fake provider).
+- PR 3 kept `img-src https:` in the CSP; narrow it to the storage host when C1b serves real images.
+- Deferred review minors: duplicate title keys after trimming hash at random (malformed file only); no test pins an HTML title through store and API; one redundant trim in the API; `Validate` does not require trimmed titles on directly built templates; the plugin-disabled route test depends on the registry counting a disabled plugin as failed; a bad preview setting is only a startup warning, not shown in admin health.
