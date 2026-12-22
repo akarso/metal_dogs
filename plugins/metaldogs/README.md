@@ -110,9 +110,15 @@ Generation config (C4/C7) is `Config.Extra["metaldogs"]`, read with `Host.Config
 `cmd/api` passes the embedded `storefront` files with `WithCustomizerFiles`; without that option (tests, other roots) `/customize` is not registered. Two settings gate it ([ADR-0002](../../docs/adr/0002-storefront-customizer-and-shopanda-checkout.md)):
 
 - `plugins.metaldogs.customizer_public` (env `SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PUBLIC`, default false): true serves the page to everyone.
-- `plugins.metaldogs.customizer_preview_token` (env `SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PREVIEW_TOKEN`, no default): at least 32 characters, random, not reused; shorter fails Init without echoing the value. `/customize?preview=<token>` sets `md_customizer_preview` (SHA-256 hex of the token, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` when the request is https, using the platform's proxy-aware check). Later requests with that cookie are allowed. An empty token never allows.
+- `plugins.metaldogs.customizer_preview_token` (env `SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PREVIEW_TOKEN`, no default): at least 32 characters of `A-Z a-z 0-9 _ -` (use `openssl rand -hex 32`), random, not reused.
 
-Everything else is `404` `{"error":"not_found"}`, with the same CSP and `nosniff` headers as a `200`.
+`/customize?preview=<token>` sets `md_customizer_preview` (SHA-256 hex of the token, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` when the request is https, using the platform's proxy-aware check) and answers `303` to the same URL without `preview`, so the token does not stay in the address bar or in later proxy log lines. The first request still carries it: a reverse proxy that logs raw URLs records that one line. Later requests with the cookie are allowed; a wrong `preview` with a valid cookie still loads the page. An empty token never allows. Comparisons are constant-time on SHA-256 digests.
+
+Everything else is `404` `{"error":"not_found"}`, with the same CSP (`default-src 'self'`, `form-action 'self'`; no inline script or style) and `nosniff` headers as a `200`. The page and its files are `Cache-Control: no-store`.
+
+- **Bad setting.** A short or non-URL-safe token, or a non-boolean `customizer_public`, keeps `/customize` closed and logs `metaldogs.customizer_page.disabled` (reason only, never the value). Init still succeeds: the customizer API, cart hooks and jobs keep running.
+- **Revoking.** The cookie is the same for every tester and has no `Max-Age`. To shut all testers out, change the token (or unset it) and restart.
+- **Not gated: the API.** The gate covers the page only. `/api/customizer/*` stays public, as before S1, so anyone who knows the routes can call it before launch. Generation is the fake provider today; cost caps and rate limits are roadmap O3 and O4, and must land before a paid provider is switched on.
 
 ## Private assets (F4 / C2 / ADR-0004)
 

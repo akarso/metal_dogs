@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"io/fs"
 	"net/http"
+	"net/url"
 	"strings"
 
 	"github.com/akarso/shopanda/pkg/storefrontsession"
@@ -16,35 +17,52 @@ const CustomizerPreviewCookie = "md_customizer_preview"
 
 const (
 	customizerPrefix = "/customize"
-	customizerCSP    = "default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+	customizerCSP    = "default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 )
 
 // CustomizerGate decides who may load the customizer page (ADR-0002).
 // Public opens it to everyone; otherwise a matching ?preview= token or preview cookie is needed.
-// An empty PreviewToken never grants access. The preview cookie is Secure when the
-// platform marks the request https (proxy-aware, storefrontsession.CookieSecure) or
-// SecureCookie forces it.
+// An empty PreviewToken never grants access.
 type CustomizerGate struct {
 	Public       bool
 	PreviewToken string
-	SecureCookie bool
 }
 
 // CustomizerPage serves the embedded page files under /customize behind the gate.
 // Every response, 404 included, carries the CSP and nosniff headers.
+// A valid ?preview= sets the cookie and answers 303 to the same URL without the token,
+// so it does not stay in the address bar, history or proxy logs of later requests.
+// The preview cookie is Secure when the platform marks the request https (proxy-aware).
 func CustomizerPage(files fs.FS, gate CustomizerGate) http.Handler {
 	var tokenHash string
 	if gate.PreviewToken != "" {
-		sum := sha256.Sum256([]byte(gate.PreviewToken))
-		tokenHash = hex.EncodeToString(sum[:])
+		tokenHash = hashHex(gate.PreviewToken)
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("Content-Security-Policy", customizerCSP)
 		h.Set("X-Content-Type-Options", "nosniff")
-		if !gate.allow(w, r, tokenHash) {
+		if r.URL.Path != customizerPrefix && !strings.HasPrefix(r.URL.Path, customizerPrefix+"/") {
 			customizerNotFound(w)
 			return
+		}
+		if !gate.Public {
+			switch previewDecision(r, tokenHash) {
+			case previewLink:
+				http.SetCookie(w, &http.Cookie{
+					Name:     CustomizerPreviewCookie,
+					Value:    tokenHash,
+					Path:     customizerPrefix,
+					HttpOnly: true,
+					Secure:   storefrontsession.CookieSecure(r.Context(), r),
+					SameSite: http.SameSiteLaxMode,
+				})
+				http.Redirect(w, r, withoutPreview(r.URL), http.StatusSeeOther)
+				return
+			case previewDenied:
+				customizerNotFound(w)
+				return
+			}
 		}
 		name, ok := customizerFileName(files, r.URL.Path)
 		if !ok {
@@ -55,32 +73,45 @@ func CustomizerPage(files fs.FS, gate CustomizerGate) http.Handler {
 	})
 }
 
-func (g CustomizerGate) allow(w http.ResponseWriter, r *http.Request, tokenHash string) bool {
-	if g.Public {
-		return true
-	}
+type preview int
+
+const (
+	previewDenied preview = iota
+	previewCookie
+	previewLink
+)
+
+// previewDecision compares SHA-256 hex digests in constant time, so the token's length does not leak.
+// A wrong ?preview= still falls back to a valid cookie (a tester holding an old link).
+func previewDecision(r *http.Request, tokenHash string) preview {
 	if tokenHash == "" {
-		return false
+		return previewDenied
 	}
-	if preview := r.URL.Query().Get("preview"); preview != "" {
-		if subtle.ConstantTimeCompare([]byte(preview), []byte(g.PreviewToken)) != 1 {
-			return false
-		}
-		http.SetCookie(w, &http.Cookie{
-			Name:     CustomizerPreviewCookie,
-			Value:    tokenHash,
-			Path:     customizerPrefix,
-			HttpOnly: true,
-			Secure:   g.SecureCookie || storefrontsession.CookieSecure(r.Context(), r),
-			SameSite: http.SameSiteLaxMode,
-		})
-		return true
+	if v := r.URL.Query().Get("preview"); v != "" && sameHash(hashHex(v), tokenHash) {
+		return previewLink
 	}
-	c, err := r.Cookie(CustomizerPreviewCookie)
-	if err != nil {
-		return false
+	if c, err := r.Cookie(CustomizerPreviewCookie); err == nil && sameHash(c.Value, tokenHash) {
+		return previewCookie
 	}
-	return subtle.ConstantTimeCompare([]byte(c.Value), []byte(tokenHash)) == 1
+	return previewDenied
+}
+
+func hashHex(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:])
+}
+
+func sameHash(a, b string) bool {
+	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// withoutPreview is the request URL minus the preview parameter. The handler has already
+// checked that the path starts with /customize, so the redirect stays on this site.
+func withoutPreview(u *url.URL) string {
+	q := u.Query()
+	q.Del("preview")
+	out := url.URL{Path: u.Path, RawPath: u.RawPath, RawQuery: q.Encode()}
+	return out.String()
 }
 
 // customizerFileName maps a request path to a file in files; directories and invalid paths are refused.

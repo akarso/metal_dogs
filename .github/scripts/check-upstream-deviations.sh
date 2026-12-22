@@ -17,6 +17,13 @@ if [[ ! "${PIN}" =~ ^[0-9a-f]{40}$ ]]; then
   exit 1
 fi
 
+# storefront/ is ignored as a product tree (ADR-0001 decision 5, ADR-0002). That is only
+# safe while the pin has no storefront/ of its own: fail loudly if upstream adds one.
+if [[ -n "$(git ls-tree --name-only "${PIN}" -- storefront)" ]]; then
+  echo "ERROR: pin ${PIN:0:12} has storefront/; it is no longer product-only, so stop ignoring it" >&2
+  exit 1
+fi
+
 # Diffs that are not manifest-exempt. '#' comments are not part of the path.
 # Reasons match docs/architecture/overview.md.
 ALLOWLIST=(

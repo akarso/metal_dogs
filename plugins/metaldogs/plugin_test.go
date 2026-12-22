@@ -14,7 +14,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"testing/fstest"
 
 	"github.com/akarso/shopanda/internal/application/hooks"
 	domainext "github.com/akarso/shopanda/internal/domain/extension"
@@ -631,15 +630,5 @@ func TestPlugin_Init_Enabled_RegistersCartValidation(t *testing.T) {
 	}
 	if handlers != 1 {
 		t.Fatal("cart validation is not registered")
-	}
-}
-
-func TestNew_WithCustomizerFiles(t *testing.T) {
-	t.Parallel()
-	files := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html></html>")}}
-	for _, p := range []*metaldogs.Plugin{metaldogs.New(), metaldogs.New(metaldogs.WithCustomizerFiles(files))} {
-		if p.Name() != metaldogs.PluginName {
-			t.Fatalf("Name() = %q", p.Name())
-		}
 	}
 }

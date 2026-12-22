@@ -244,7 +244,7 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 	if err := mountCustomizerRoute(h, "GET /api/customizer/generation-jobs/{id}", httpapi.GetGenerationJob(p.generate)); err != nil {
 		return fmt.Errorf("metaldogs plugin: generation-jobs route: %w", err)
 	}
-	if err := mountCustomizerPage(h, p.customizerFiles, settings); err != nil {
+	if err := mountCustomizerPage(h, p.customizerFiles); err != nil {
 		return fmt.Errorf("metaldogs plugin: customizer page: %w", err)
 	}
 	if err := h.RegisterAdminRoute("GET /api/v1/admin/customizer/health", permJobsRead, httpapi.AdminHealth(jobs)); err != nil {
@@ -319,14 +319,22 @@ func (p *Plugin) jobAccess(h pluginsdk.Host) ports.JobAccess {
 }
 
 // mountCustomizerPage registers /customize when the composition root passed page files.
-// The preview cookie's Secure bit follows each request (platform trusted-proxy check).
-func mountCustomizerPage(h pluginsdk.Host, files fs.FS, settings Settings) error {
+// A bad customizer setting closes the page only (fail closed) and is logged without its value;
+// the rest of the plugin keeps running so checkout is not taken down by a preview typo.
+func mountCustomizerPage(h pluginsdk.Host, files fs.FS) error {
 	if files == nil {
 		return nil
 	}
+	cs, err := CustomizerSettingsFrom(h.ConfigValue)
+	if err != nil {
+		h.Logger().Warn("metaldogs.customizer_page.disabled", map[string]interface{}{
+			"reason": err.Error(),
+		})
+		return nil
+	}
 	page := httpapi.CustomizerPage(files, httpapi.CustomizerGate{
-		Public:       settings.CustomizerPublic,
-		PreviewToken: settings.CustomizerPreviewToken,
+		Public:       cs.Public,
+		PreviewToken: cs.PreviewToken,
 	})
 	if err := h.RegisterPublicRoute(CustomizerPageRoute, page, pluginsdk.NoCache()); err != nil {
 		return err

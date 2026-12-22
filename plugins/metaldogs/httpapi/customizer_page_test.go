@@ -13,7 +13,7 @@ import (
 	"github.com/akarso/shopanda/plugins/metaldogs/httpapi"
 )
 
-const wantCSP = "default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+const wantCSP = "default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 func TestCustomizerPage_Gate(t *testing.T) {
 	t.Parallel()
@@ -27,27 +27,36 @@ func TestCustomizerPage_Gate(t *testing.T) {
 	public := httpapi.CustomizerGate{Public: true}
 	gated := httpapi.CustomizerGate{PreviewToken: token}
 	cases := []struct {
-		name       string
-		gate       httpapi.CustomizerGate
-		target     string
-		cookie     string
-		wantStatus int
-		wantBody   string
-		wantType   string
-		wantCookie bool
-		wantSecure bool
+		name         string
+		gate         httpapi.CustomizerGate
+		method       string
+		target       string
+		cookie       string
+		rangeHdr     string
+		wantStatus   int
+		wantBody     string
+		wantType     string
+		wantLocation string
+		wantCookie   bool
 	}{
 		{name: "public page", gate: public, target: "/customize", wantStatus: 200, wantBody: "<!doctype html><p>page</p>"},
 		{name: "public page slash", gate: public, target: "/customize/", wantStatus: 200, wantBody: "<!doctype html><p>page</p>"},
+		{name: "public head", gate: public, method: http.MethodHead, target: "/customize", wantStatus: 200},
 		{name: "public asset", gate: public, target: "/customize/js/main.js", wantStatus: 200, wantType: "text/javascript"},
+		{name: "public range", gate: public, target: "/customize/js/main.js", rangeHdr: "bytes=0-3", wantStatus: 206, wantBody: "cons"},
+		{name: "index.html redirects to dir", gate: public, target: "/customize/index.html", wantStatus: 301, wantLocation: "./"},
 		{name: "gated no token", gate: gated, target: "/customize", wantStatus: 404},
-		{name: "gated preview", gate: gated, target: "/customize?preview=" + token, wantStatus: 200, wantCookie: true},
-		{name: "gated preview secure", gate: httpapi.CustomizerGate{PreviewToken: token, SecureCookie: true}, target: "/customize?preview=" + token, wantStatus: 200, wantCookie: true, wantSecure: true},
+		// A valid link sets the cookie and drops the token from the address bar.
+		{name: "gated preview redirects", gate: gated, target: "/customize?preview=" + token, wantStatus: 303, wantLocation: "/customize", wantCookie: true},
+		{name: "gated preview keeps other query", gate: gated, target: "/customize/js/main.js?x=1&preview=" + token, wantStatus: 303, wantLocation: "/customize/js/main.js?x=1", wantCookie: true},
 		{name: "gated asset with cookie", gate: gated, target: "/customize/js/main.js", cookie: goodHash, wantStatus: 200},
+		{name: "stale link falls back to cookie", gate: gated, target: "/customize?preview=old", cookie: goodHash, wantStatus: 200},
 		{name: "gated wrong preview", gate: gated, target: "/customize?preview=wrong", wantStatus: 404},
 		{name: "gated wrong cookie", gate: gated, target: "/customize", cookie: strings.Repeat("0", 64), wantStatus: 404},
+		{name: "token as cookie value", gate: gated, target: "/customize", cookie: token, wantStatus: 404},
 		{name: "empty token never allows", gate: httpapi.CustomizerGate{}, target: "/customize?preview=" + strings.Repeat("x", 32), wantStatus: 404},
 		{name: "empty token ignores empty-hash cookie", gate: httpapi.CustomizerGate{}, target: "/customize", cookie: emptyHash(), wantStatus: 404},
+		{name: "empty preview with empty token", gate: httpapi.CustomizerGate{}, target: "/customize?preview=", wantStatus: 404},
 		{name: "no listing", gate: public, target: "/customize/js/", wantStatus: 404},
 		{name: "dir without slash", gate: public, target: "/customize/js", wantStatus: 404},
 		{name: "traversal", gate: public, target: "/customize/../go.mod", wantStatus: 404},
@@ -57,9 +66,16 @@ func TestCustomizerPage_Gate(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			req := httptest.NewRequest(http.MethodGet, tc.target, nil)
+			method := tc.method
+			if method == "" {
+				method = http.MethodGet
+			}
+			req := httptest.NewRequest(method, tc.target, nil)
 			if tc.cookie != "" {
 				req.AddCookie(&http.Cookie{Name: httpapi.CustomizerPreviewCookie, Value: tc.cookie})
+			}
+			if tc.rangeHdr != "" {
+				req.Header.Set("Range", tc.rangeHdr)
 			}
 			rec := httptest.NewRecorder()
 			httpapi.CustomizerPage(files, tc.gate).ServeHTTP(rec, req)
@@ -72,13 +88,17 @@ func TestCustomizerPage_Gate(t *testing.T) {
 			if got := rec.Header().Get("X-Content-Type-Options"); got != "nosniff" {
 				t.Fatalf("nosniff = %q", got)
 			}
-			if tc.wantStatus == 404 {
-				if strings.TrimSpace(rec.Body.String()) != `{"error":"not_found"}` {
-					t.Fatalf("404 body = %q", rec.Body.String())
-				}
-				if strings.Contains(rec.Body.String(), token) || rec.Header().Get("Set-Cookie") != "" {
-					t.Fatal("404 must not leak the token or set a cookie")
-				}
+			if got := rec.Header().Get("Location"); got != tc.wantLocation {
+				t.Fatalf("Location = %q, want %q", got, tc.wantLocation)
+			}
+			if strings.Contains(rec.Header().Get("Location"), token) || strings.Contains(rec.Body.String(), token) {
+				t.Fatal("response leaks the token")
+			}
+			if tc.wantStatus == 404 && strings.TrimSpace(rec.Body.String()) != `{"error":"not_found"}` {
+				t.Fatalf("404 body = %q", rec.Body.String())
+			}
+			if method == http.MethodHead && rec.Body.Len() != 0 {
+				t.Fatalf("HEAD body = %q", rec.Body.String())
 			}
 			if tc.wantBody != "" && rec.Body.String() != tc.wantBody {
 				t.Fatalf("body = %q", rec.Body.String())
@@ -101,19 +121,11 @@ func TestCustomizerPage_Gate(t *testing.T) {
 			if strings.Contains(set, token) {
 				t.Fatal("cookie must carry the hash, not the token")
 			}
-			if strings.Contains(set, "Secure") != tc.wantSecure {
-				t.Fatalf("Set-Cookie %q, want Secure=%v", set, tc.wantSecure)
-			}
 		})
 	}
 }
 
-func emptyHash() string {
-	sum := sha256.Sum256(nil)
-	return hex.EncodeToString(sum[:])
-}
-
-// The platform's proxy-aware secure bit (SecurityHeadersMiddleware) decides Secure per request.
+// The platform's proxy-aware secure bit (SecurityHeadersMiddleware) is the only source of Secure.
 func TestCustomizerPage_SecureFromRequest(t *testing.T) {
 	t.Parallel()
 	files := fstest.MapFS{"index.html": {Data: []byte("x")}}
@@ -125,8 +137,13 @@ func TestCustomizerPage_SecureFromRequest(t *testing.T) {
 		rec := httptest.NewRecorder()
 		page.ServeHTTP(rec, req)
 		set := rec.Header().Get("Set-Cookie")
-		if rec.Code != 200 || strings.Contains(set, "Secure") != secure {
+		if rec.Code != http.StatusSeeOther || strings.Contains(set, "Secure") != secure {
 			t.Fatalf("secure=%v: status %d, Set-Cookie %q", secure, rec.Code, set)
 		}
 	}
+}
+
+func emptyHash() string {
+	sum := sha256.Sum256(nil)
+	return hex.EncodeToString(sum[:])
 }
