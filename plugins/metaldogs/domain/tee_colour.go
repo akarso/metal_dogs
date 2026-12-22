@@ -60,14 +60,10 @@ func EffectiveInk(stored string) string {
 }
 
 // InkForStoredTee is the ink that goes with a stored tee colour; a row written
-// before C8 has none and is a black tee (white ink). It returns "" only for a
-// value the database CHECK would refuse.
-func InkForStoredTee(stored string) string {
-	ink, err := InkFor(EffectiveTeeColour(stored))
-	if err != nil {
-		return ""
-	}
-	return ink
+// before C8 has none and is a black tee (white ink). A value the database CHECK
+// would refuse is an *ErrInvalidTeeColour (reason unknown), never a silent "".
+func InkForStoredTee(stored string) (string, error) {
+	return InkFor(EffectiveTeeColour(stored))
 }
 
 // TeeColourOnSale reports whether a design with this stored tee colour can be

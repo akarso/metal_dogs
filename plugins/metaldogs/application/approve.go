@@ -71,7 +71,11 @@ func (s *DesignService) Approve(ctx context.Context, designID, bearerToken strin
 		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "latest job not succeeded with artwork"}
 	}
 	// The version copies the design's tee colour; the artwork was drawn in the job's ink.
-	if domain.EffectiveInk(job.Ink) != domain.InkForStoredTee(d.TeeColour) {
+	wantInk, err := domain.InkForStoredTee(d.TeeColour)
+	if err != nil {
+		return ApproveResult{}, fmt.Errorf("approve: stored tee colour: %w", err)
+	}
+	if domain.EffectiveInk(job.Ink) != wantInk {
 		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "latest job ink does not match the tee colour"}
 	}
 	if strings.TrimSpace(job.Provider) == "" || strings.TrimSpace(job.Model) == "" || strings.TrimSpace(job.PromptVersion) == "" {

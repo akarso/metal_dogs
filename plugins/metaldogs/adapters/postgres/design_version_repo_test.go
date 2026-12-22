@@ -381,7 +381,7 @@ func countProductionAssets(t *testing.T, db *sql.DB, designID string) int {
 	return n
 }
 
-// Every column but production_* is frozen by the append-only trigger, and a column
+// Every column but the four production ones is frozen by the append-only trigger, and a column
 // added later must be added there too: this test lists them from the catalogue
 // (C8 review: tee_colour was missed once).
 func TestDesignVersions_TriggerFreezesEveryNonProductionColumn(t *testing.T) {
@@ -413,7 +413,14 @@ func TestDesignVersions_TriggerFreezesEveryNonProductionColumn(t *testing.T) {
 			t.Fatalf("%s update: %v", u.column, err)
 		}
 	}
-	covered := map[string]struct{}{}
+	// The production columns the trigger lets change, named exactly: a new frozen
+	// column whose name starts with production_ must still be listed above.
+	covered := map[string]struct{}{
+		"production_asset_id":       {},
+		"production_checksum":       {},
+		"production_status":         {},
+		"production_failure_reason": {},
+	}
 	for _, u := range frozen {
 		covered[u.column] = struct{}{}
 	}
@@ -430,11 +437,8 @@ func TestDesignVersions_TriggerFreezesEveryNonProductionColumn(t *testing.T) {
 		if err := rows.Scan(&name); err != nil {
 			t.Fatal(err)
 		}
-		if strings.HasPrefix(name, "production_") {
-			continue
-		}
 		if _, ok := covered[name]; !ok {
-			t.Fatalf("column %s is neither production_* nor checked as frozen", name)
+			t.Fatalf("column %s is neither a listed production column nor checked as frozen", name)
 		}
 		delete(covered, name)
 	}

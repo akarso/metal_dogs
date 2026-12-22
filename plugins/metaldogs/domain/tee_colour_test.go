@@ -140,9 +140,14 @@ func TestInkForStoredTee(t *testing.T) {
 		domain.TeeWhite: domain.InkBlack,
 	}
 	for tee, want := range cases {
-		if got := domain.InkForStoredTee(tee); got != want {
-			t.Fatalf("InkForStoredTee(%q) = %q, want %q", tee, got, want)
+		if got, err := domain.InkForStoredTee(tee); err != nil || got != want {
+			t.Fatalf("InkForStoredTee(%q) = %q err=%v, want %q", tee, got, err, want)
 		}
+	}
+	// A value the database CHECK refuses is an error, never a silent "" ink.
+	var e *domain.ErrInvalidTeeColour
+	if got, err := domain.InkForStoredTee("red"); !errors.As(err, &e) || got != "" {
+		t.Fatalf("unknown stored tee: %q err=%v", got, err)
 	}
 }
 

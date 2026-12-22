@@ -155,14 +155,13 @@ const publicTemplateColumns = `
 // hasBlackPromptColumn tells guest reads whether the row offers a white tee (C8) as a
 // yes/no computed in SQL, so the prompt text itself never leaves the database.
 // A prompt of only spaces counts as none, by the worker's rule (strings.TrimSpace).
-const hasBlackPromptColumn = `(btrim(COALESCE(prompt_instructions->>'black', ''), '` + blackPromptSpaceChars + `') <> '') AS has_black_prompt`
+const hasBlackPromptColumn = `(btrim(COALESCE(prompt_instructions->>'black', ''), ` + blackPromptSpaceSQL + `) <> '') AS has_black_prompt`
 
-// blackPromptSpaceChars is every rune unicode.IsSpace reports, in order, so SQL
-// trims what Go trims. None of them is a quote or a backslash, so the list is
-// safe inside a plain SQL string literal. A test pins it to unicode.IsSpace.
-const blackPromptSpaceChars = "\t\n\v\f\r \u0085\u00a0\u1680" +
-	"\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
-	"\u2028\u2029\u202f\u205f\u3000"
+// blackPromptSpaceSQL is every rune unicode.IsSpace reports, in order, as a SQL
+// U& escape literal, so the query text stays printable ASCII. It needs
+// standard_conforming_strings on (the Postgres default) and a UTF-8 database for
+// the non-ASCII spaces. A test pins it to unicode.IsSpace.
+const blackPromptSpaceSQL = `U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000'`
 
 // publicTemplateSelect is what guest list/get paths select.
 const publicTemplateSelect = publicTemplateColumns + `, ` + hasBlackPromptColumn

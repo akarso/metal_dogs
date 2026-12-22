@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -125,6 +126,11 @@ func (s *OrderArtworkAccess) Access(ctx context.Context, orderID, actor, channel
 }
 
 func (s *OrderArtworkAccess) signLine(ctx context.Context, snap domain.OrderDesignSnapshot, actor, channel string, now, expires time.Time) (OrderArtworkLine, []ports.ArtworkAccessEvent, error) {
+	// Derived, not recorded: approve refuses a job whose ink does not match the tee.
+	ink, err := domain.InkForStoredTee(snap.TeeColour)
+	if err != nil {
+		return OrderArtworkLine{}, nil, fmt.Errorf("order artwork: snapshot tee colour: %w", err)
+	}
 	approvedURL, err := s.signAsset(ctx, snap.ArtworkAssetID, false)
 	if err != nil {
 		return OrderArtworkLine{}, nil, err
@@ -139,7 +145,7 @@ func (s *OrderArtworkAccess) signLine(ctx context.Context, snap domain.OrderDesi
 		Model:           snap.Model,
 		PromptVersion:   snap.PromptVersion,
 		TeeColour:       domain.EffectiveTeeColour(snap.TeeColour),
-		Ink:             domain.InkForStoredTee(snap.TeeColour),
+		Ink:             ink,
 		Approved: OrderArtworkFile{
 			URL:       approvedURL,
 			ExpiresAt: expires,

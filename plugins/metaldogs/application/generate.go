@@ -166,7 +166,10 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 	textsDigest := domain.TextsDigestFor(d.Texts)
 	// Replay compares ink before the new checks run: no tee colour reads as white ink there,
 	// like a job written before C8. The checks below refuse a missing colour for new jobs.
-	ink := domain.InkForStoredTee(d.TeeColour)
+	ink, err := domain.InkForStoredTee(d.TeeColour)
+	if err != nil {
+		return JobView{}, fmt.Errorf("generate: stored tee colour: %w", err)
+	}
 
 	// Idempotent replay (scoped to source + template version + texts).
 	if existing, found, err := s.Jobs.GetByIdempotency(ctx, designID, key); err != nil {
