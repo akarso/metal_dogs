@@ -52,6 +52,7 @@ type PublicOutputConfig struct {
 type PublicTemplate struct {
 	ID                string                  `json:"id"`
 	Slug              string                  `json:"slug"`
+	Title             string                  `json:"title"` // pl; slug when a row has no pl title
 	Genre             string                  `json:"genre"`
 	StyleCategory     string                  `json:"style_category"`
 	Version           int                     `json:"version"`
@@ -76,6 +77,7 @@ func toPublicTemplate(t ports.PublishedTemplate) PublicTemplate {
 	return PublicTemplate{
 		ID:            t.ID,
 		Slug:          t.Slug,
+		Title:         publicTitle(t),
 		Genre:         t.Genre,
 		StyleCategory: t.StyleCategory,
 		Version:       t.Version,
@@ -170,4 +172,11 @@ func looksLikeUUID(s string) bool {
 		}
 	}
 	return true
+}
+
+func publicTitle(t ports.PublishedTemplate) string {
+	if title := strings.TrimSpace(t.Title["pl"]); title != "" {
+		return title
+	}
+	return t.Slug
 }

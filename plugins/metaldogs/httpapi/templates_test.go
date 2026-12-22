@@ -345,3 +345,38 @@ func TestTemplates_StoreError_500(t *testing.T) {
 		t.Fatalf("get body=%s", rec.Body.String())
 	}
 }
+
+func TestListTemplates_Title(t *testing.T) {
+	t.Parallel()
+	id := "22222222-2222-4222-8222-222222222222"
+	row := samplePublished(id, "head-front-blackmetal", "black_metal")
+	row.Title = map[string]string{"pl": "Portret z przodu", "en": "Front portrait"}
+	cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: row}}}
+	rec := httptest.NewRecorder()
+	httpapi.ListTemplates(cat).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/customizer/templates", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"title":"Portret z przodu"`) {
+		t.Fatalf("body = %s, want Polish title", rec.Body.String())
+	}
+}
+
+func TestGetTemplate_TitleFallsBackToSlug(t *testing.T) {
+	t.Parallel()
+	id := "33333333-3333-4333-8333-333333333333"
+	row := samplePublished(id, "old-row", "punk")
+	row.Title = nil
+	cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: row}}}
+	mux := http.NewServeMux()
+	mux.Handle("GET /api/customizer/templates/{id}", httpapi.GetTemplate(cat))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/customizer/templates/"+id, nil))
+	var dto httpapi.PublicTemplate
+	if err := json.Unmarshal(rec.Body.Bytes(), &dto); err != nil {
+		t.Fatalf("status=%d body=%s err=%v", rec.Code, rec.Body.String(), err)
+	}
+	if dto.Title != "old-row" {
+		t.Fatalf("Title = %q, want slug fallback", dto.Title)
+	}
+}
