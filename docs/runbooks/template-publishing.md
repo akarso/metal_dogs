@@ -90,7 +90,7 @@ Symptom: `validation_failed` or low quality clustered on one `template_slug` aft
 ./app metaldogs:templates publish -slug <slug> -version N
 ```
 
-Versions are immutable; this retires the bad published row and restores N.
+Versions are immutable; this retires the bad published row and restores N. Under G2b code, `-version N` works only for versions loaded from G2b on; an older version is refused (see the G2b rollout note).
 3. Fix the definition offline; repeat the change procedure.
 
 ## Verification

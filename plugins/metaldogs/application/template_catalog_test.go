@@ -553,33 +553,76 @@ func TestCatalog_AllowsDotDotPrefixedFilename(t *testing.T) {
 	}
 }
 
-// A draft stored before G2b (single prompt, no roles) must not be published.
+// A draft stored before G2b must not be published: each case is otherwise valid, so the
+// refusal comes from the G2b rule it breaks.
 func TestTemplateCatalog_Publish_RevalidatesStoredRow(t *testing.T) {
+	t.Parallel()
+	roles := []domain.EditableText{
+		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}},
+		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+			AllowCustom: true, Options: []string{"Kult"}},
+	}
+	for name, tc := range map[string]struct {
+		prompts  domain.PromptInstructions
+		editable []domain.EditableText
+		want     string
+	}{
+		"old single prompt": {domain.PromptInstructions{Text: "x", PromptVersion: "g2-v1"}, roles, "prompt_instructions.text is the old format"},
+		"no roles": {domain.PromptInstructions{White: "w", Black: "b", PromptVersion: "g2b-v1"},
+			[]domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}}},
+			`editable "dog_name" role required`},
+	} {
+		store := newMemStore()
+		cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
+		ctx := context.Background()
+		old := domain.Template{
+			ID: "old-1", Slug: "old", Title: map[string]string{"pl": "Stary"}, Version: 1,
+			Genre: "g", StyleCategory: "s", ContentHash: "h",
+			PromptInstructions: tc.prompts,
+			ModelParameters:    domain.ModelParameters{Model: "m"},
+			PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
+			TextFields:         domain.TextFields{Editable: tc.editable, Fixed: []domain.FixedText{}},
+			OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
+				PrintArea: domain.PrintArea{Width: 64, Height: 64}},
+		}
+		if err := store.InsertDraft(ctx, old); err != nil {
+			t.Fatal(err)
+		}
+		_, err := cat.Publish(ctx, "old", 0)
+		if err == nil || !strings.Contains(err.Error(), tc.want) || !strings.Contains(err.Error(), "reload the template file") {
+			t.Fatalf("%s: err = %v, want %q naming reload", name, err, tc.want)
+		}
+		row, ok, err := store.GetBySlugVersion(ctx, "old", 1)
+		if err != nil || !ok || row.Status != domain.TemplateDraft {
+			t.Fatalf("%s: row = %+v ok=%v err=%v, want still draft", name, row, ok, err)
+		}
+	}
+}
+
+// The same row with G2b prompts and roles publishes: the cases above fail only on their rule.
+func TestTemplateCatalog_Publish_G2bStoredRowPublishes(t *testing.T) {
 	t.Parallel()
 	store := newMemStore()
 	cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
 	ctx := context.Background()
-	old := domain.Template{
-		ID: "old-1", Slug: "old", Version: 1, Genre: "g", StyleCategory: "s", ContentHash: "h",
-		PromptInstructions: domain.PromptInstructions{Text: "x", PromptVersion: "g2-v1"},
+	row := domain.Template{
+		ID: "new-1", Slug: "new", Title: map[string]string{"pl": "Nowy"}, Version: 1,
+		Genre: "g", StyleCategory: "s", ContentHash: "h",
+		PromptInstructions: domain.PromptInstructions{White: "w", Black: "b", PromptVersion: "g2b-v1"},
 		ModelParameters:    domain.ModelParameters{Model: "m"},
 		PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
-		TextFields: domain.TextFields{
-			Editable: []domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish"}},
-			Fixed:    []domain.FixedText{},
-		},
+		TextFields: domain.TextFields{Editable: []domain.EditableText{
+			{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 8, AllowedCharset: "latin_polish", Options: []string{}},
+			{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+				AllowCustom: true, Options: []string{"Kult"}},
+		}, Fixed: []domain.FixedText{}},
 		OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
 			PrintArea: domain.PrintArea{Width: 64, Height: 64}},
 	}
-	if err := store.InsertDraft(ctx, old); err != nil {
+	if err := store.InsertDraft(ctx, row); err != nil {
 		t.Fatal(err)
 	}
-	_, err := cat.Publish(ctx, "old", 0)
-	if err == nil || !strings.Contains(err.Error(), "reload the template file") {
-		t.Fatalf("err = %v, want refusal naming reload", err)
-	}
-	row, ok, err := store.GetBySlugVersion(ctx, "old", 1)
-	if err != nil || !ok || row.Status != domain.TemplateDraft {
-		t.Fatalf("row = %+v ok=%v err=%v, want still draft", row, ok, err)
+	if pub, err := cat.Publish(ctx, "new", 0); err != nil || pub.Status != domain.TemplatePublished {
+		t.Fatalf("pub = %+v err=%v", pub, err)
 	}
 }

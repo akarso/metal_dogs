@@ -17,13 +17,15 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 
 **Decided by the owner (2026-12-22):** predefined titles live on each template; every template has a bottom title.
 
+**Ruling: which prompt made an artwork (builder call, from the PR review).** Generation jobs and design versions already pin `template_id` + `template_version`, and a template row is immutable and holds both prompts, so the exact prompt is the pinned row plus the ink. C8 stores the ink on the generation job (and in its reuse key), on the design version and in the order snapshot (ADR-0010's `tee_colour`). `prompt_version` stays one label per template, and authors bump it when **either** prompt changes. The five spike files moved to `g2b-v1` because the black prompt is new; their white prompt text is the same as `g2-v1`, so white-ink quality before and after compares directly.
+
 ## Verification results
 
 | Item | Result |
 | --- | --- |
 | Five templates validate | `metaldogs:templates validate` ok for all five |
 | Local rollout | 2026-12-22, local DB with the five at v1 published: `load` created v2 drafts, `publish` published v2 for all five; `publish -slug short-name-punk -version 1` refused with `prompt_instructions.text is the old format; use white and black (reload the template file)` |
-| Eval | `metaldogs:eval -provider fake -ink black` wrote 1 ok, report `"ink": "black"`; `-ink red` exits with `unknown ink "red"` |
+| Eval | `metaldogs:eval -provider fake -ink black` wrote 1 ok, report `"ink": "black"`; `-ink red` exits with `unknown ink "red"`. This shows the black prompt is picked, not that it works: the fake provider's image depends only on the prompt hash |
 | Black prompts on a real provider | Not checked (paid; G1/G6) |
 | Check list | `scripts/ci/unit.sh`, ImportBoundary, DSN suite, deviation check (14 paths), product-docs links, docs-policy: exit 0 |
 
@@ -31,7 +33,7 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 
 - Domain: per-ink prompt rules, legacy `text` refused, role table (missing, unknown, two of a kind, wrong key, options on `top_name`), bottom-title bounds and option rules, trimming and the default `max_length` in `ToTemplate`, hash changes with inks, roles, options and their order, `ForInk` (legacy row is white, black needs its own prompt).
 - Generation: request uses the white prompt; a legacy row's prompt; black-only template errors.
-- Catalog: publishing a stored pre-G2b draft is refused and the row stays draft.
+- Catalog: a stored draft that is valid except for one G2b rule is refused for that rule (old single prompt; no roles) and stays draft; the same row with G2b prompts and roles publishes. Checked by hand that removing the old-prompt rule makes the test fail.
 - Design service: `dog_name` alone passes on a G2b template; `bottom_title` is `invalid_texts`.
 - HTTP: the public DTO hides `bottom_title`, its options and both prompts.
 - Postgres (DSN): inks, roles, options and `allow_custom` round-trip; a legacy JSON row reads back as white.
@@ -59,4 +61,8 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 
 - C8: take the ink from the design, accept `bottom_title` (options or custom text, blocked-words list), return the options in the template DTO.
 - G6: check the black prompts on the real provider; they were never run on one.
+- Deferred review minors: the white fallback to the old `text` prompt logs nothing (add a log line when it is used, to know when it can be deleted); eval cannot load an old-format file from git history; `EditableByRole` and `ValidateTextCharset` are exported ahead of C8 use; re-running `publish` on a still-live old-format row now errors before the leftover-draft cleanup.
 - C8: designs created before C8 have no `bottom_title`; decide a default (for example the first option) or exempt them, so a later text change or render does not fail.
+- C8: store the ink on the generation job and add it to the job reuse key (today the key is template version + texts), or a black request reuses the white artwork.
+- C8: the published template view says which inks it has; design create and patch refuse black ink on a template without a black prompt (only rows published before G2b), instead of letting the job fail later.
+- C8: match customer text against the options in one way for both checks: collapse inner spaces, compare case-insensitively after Unicode NFC. Today an option may contain double spaces, and "Kult" and "kult" are both allowed.
