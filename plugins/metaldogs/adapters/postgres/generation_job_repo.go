@@ -39,7 +39,7 @@ const generationJobColumns = `
 	id, design_id, attempt, status, idempotency_key, provider, model, prompt_version,
 	parameters, artwork_asset_id, mockup_asset_id, validation_result, error_code, terminal_reason,
 	cost, cost_currency, latency_ms, correlation_id, queued_at, started_at, finished_at,
-	source_asset_id, template_version, texts_digest, claim_token
+	source_asset_id, template_version, texts_digest, claim_token, ink
 `
 
 func (r *GenerationJobRepo) Insert(ctx context.Context, j domain.GenerationJob) error {
@@ -558,17 +558,17 @@ func insertGenerationJob(ctx context.Context, db jobExecer, j domain.GenerationJ
 			id, design_id, attempt, status, idempotency_key, provider, model, prompt_version,
 			parameters, artwork_asset_id, mockup_asset_id, validation_result, error_code, terminal_reason,
 			cost, cost_currency, latency_ms, correlation_id, queued_at, started_at, finished_at,
-			source_asset_id, template_version, texts_digest, claim_token
+			source_asset_id, template_version, texts_digest, claim_token, ink
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,$8,
 			$9::jsonb,$10,$11,$12::jsonb,$13,$14,
 			$15,$16,$17,$18,$19,$20,$21,
-			$22,$23,$24,$25
+			$22,$23,$24,$25,$26
 		)
 	`, j.ID, j.DesignID, j.Attempt, j.Status, idem, j.Provider, j.Model, j.PromptVersion,
 		params, artwork, mockup, validation, errCode, term,
 		cost, currency, latency, corr, j.QueuedAt.UTC(), started, finished,
-		source, tplVer, textsDigest, j.ClaimToken,
+		source, tplVer, textsDigest, j.ClaimToken, nullIfEmpty(j.Ink),
 	)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -746,7 +746,7 @@ type jobScanner interface {
 
 func scanGenerationJob(row jobScanner) (domain.GenerationJob, bool, error) {
 	var j domain.GenerationJob
-	var idem, model, prompt, artwork, mockup, errCode, term, currency, corr, source, textsDigest sql.NullString
+	var idem, model, prompt, artwork, mockup, errCode, term, currency, corr, source, textsDigest, ink sql.NullString
 	var params, validation []byte
 	var cost sql.NullFloat64
 	var latency, tplVer, claimToken sql.NullInt64
@@ -755,7 +755,7 @@ func scanGenerationJob(row jobScanner) (domain.GenerationJob, bool, error) {
 		&j.ID, &j.DesignID, &j.Attempt, &j.Status, &idem, &j.Provider, &model, &prompt,
 		&params, &artwork, &mockup, &validation, &errCode, &term,
 		&cost, &currency, &latency, &corr, &j.QueuedAt, &started, &finished,
-		&source, &tplVer, &textsDigest, &claimToken,
+		&source, &tplVer, &textsDigest, &claimToken, &ink,
 	)
 	if err == sql.ErrNoRows {
 		return domain.GenerationJob{}, false, nil
@@ -766,6 +766,7 @@ func scanGenerationJob(row jobScanner) (domain.GenerationJob, bool, error) {
 	if idem.Valid {
 		j.IdempotencyKey = idem.String
 	}
+	j.Ink = ink.String
 	if model.Valid {
 		j.Model = model.String
 	}

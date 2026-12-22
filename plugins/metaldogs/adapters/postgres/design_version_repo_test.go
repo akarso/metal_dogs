@@ -268,6 +268,12 @@ func TestDesignVersionRepo_ProductionTransitionAndAppendOnly(t *testing.T) {
 	`, ready.versionID); err == nil {
 		t.Fatal("texts must stay immutable after ready")
 	}
+	// C8: tee colour is frozen with the rest (a valid value, so only the trigger can refuse).
+	if _, err := db.ExecContext(ctx, `
+		UPDATE metaldogs_design_versions SET tee_colour = 'white' WHERE id = $1
+	`, ready.versionID); err == nil {
+		t.Fatal("tee_colour must stay immutable")
+	}
 
 	pending := seedApprovedVersion(t, db, "c")
 	direct := productionAsset(pending.designID, "33333333-3333-4333-8333-333333333333", now)
@@ -287,6 +293,12 @@ type seededVersion struct {
 }
 
 func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
+	t.Helper()
+	return seedApprovedVersionWithTee(t, db, tag, "")
+}
+
+// seedApprovedVersionWithTee seeds with tee as the design's and the version's tee colour.
+func seedApprovedVersionWithTee(t *testing.T, db *sql.DB, tag, tee string) seededVersion {
 	t.Helper()
 	ctx := context.Background()
 	assets := postgres.NewAssetRepo(db)
@@ -310,7 +322,7 @@ func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
 	d := domain.Design{
 		ID: designID, TemplateID: "ffffffff-ffff-4fff-8fff-ffffffffffff", TemplateVersion: 1,
 		Status: domain.DesignDraft, Texts: map[string]string{"dog_name": "Burek"},
-		SourceAssetID: sourceID, OwnerTokenHash: sum[:],
+		SourceAssetID: sourceID, OwnerTokenHash: sum[:], TeeColour: tee,
 		CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(domain.DesignRetentionUnordered),
 	}
 	if err := designs.CreateBound(ctx, d, now.Add(domain.SourceAttachedRetention)); err != nil {
@@ -336,7 +348,7 @@ func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, checksum, "fake", "fake", "pv1", []byte(`{}`), "", now,
+		artID, checksum, "fake", "fake", "pv1", []byte(`{}`), tee, now,
 	)
 	if err != nil {
 		t.Fatal(err)

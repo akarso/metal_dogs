@@ -25,3 +25,11 @@ func TestPublicTemplateColumns_OmitSecrets(t *testing.T) {
 		}
 	}
 }
+
+// The tee-colour column is a yes/no computed in SQL: prompt text never reaches the guest path.
+func TestHasBlackPromptColumn_IsBooleanOnly(t *testing.T) {
+	t.Parallel()
+	if !strings.HasSuffix(strings.TrimSpace(hasBlackPromptColumn), "<> '') AS has_black_prompt") {
+		t.Fatalf("hasBlackPromptColumn must be a boolean expression:\n%s", hasBlackPromptColumn)
+	}
+}

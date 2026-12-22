@@ -31,7 +31,7 @@ const designVersionColumns = `
 	id, design_id, template_id, template_version, texts,
 	artwork_asset_id, artwork_checksum, production_asset_id, production_checksum,
 	production_status, provider, model, prompt_version, parameters, approved_at,
-	production_failure_reason
+	production_failure_reason, tee_colour
 `
 
 func (r *DesignVersionRepo) GetByID(ctx context.Context, id string) (domain.DesignVersion, bool, error) {
@@ -189,15 +189,15 @@ func insertDesignVersion(ctx context.Context, db versionExecer, v domain.DesignV
 		INSERT INTO metaldogs_design_versions (
 			id, design_id, template_id, template_version, texts,
 			artwork_asset_id, artwork_checksum, production_asset_id, production_checksum,
-			production_status, provider, model, prompt_version, parameters, approved_at
+			production_status, provider, model, prompt_version, parameters, approved_at, tee_colour
 		) VALUES (
 			$1,$2,$3,$4,$5::jsonb,
 			$6,$7,$8,$9,
-			$10,$11,$12,$13,$14::jsonb,$15
+			$10,$11,$12,$13,$14::jsonb,$15,$16
 		)
 	`, v.ID, v.DesignID, v.TemplateID, v.TemplateVersion, texts,
 		v.ArtworkAssetID, v.ArtworkChecksum, prodAsset, prodChecksum,
-		v.ProductionStatus, v.Provider, v.Model, v.PromptVersion, params, v.ApprovedAt.UTC(),
+		v.ProductionStatus, v.Provider, v.Model, v.PromptVersion, params, v.ApprovedAt.UTC(), nullIfEmpty(v.TeeColour),
 	)
 	if err != nil {
 		return fmt.Errorf("metaldogs design_versions insert: %w", err)
@@ -208,12 +208,12 @@ func insertDesignVersion(ctx context.Context, db versionExecer, v domain.DesignV
 func scanDesignVersion(row designScanner) (domain.DesignVersion, bool, error) {
 	var v domain.DesignVersion
 	var texts, params []byte
-	var prodAsset, prodChecksum, failReason sql.NullString
+	var prodAsset, prodChecksum, failReason, tee sql.NullString
 	err := row.Scan(
 		&v.ID, &v.DesignID, &v.TemplateID, &v.TemplateVersion, &texts,
 		&v.ArtworkAssetID, &v.ArtworkChecksum, &prodAsset, &prodChecksum,
 		&v.ProductionStatus, &v.Provider, &v.Model, &v.PromptVersion, &params, &v.ApprovedAt,
-		&failReason,
+		&failReason, &tee,
 	)
 	if err == sql.ErrNoRows {
 		return domain.DesignVersion{}, false, nil
@@ -236,6 +236,7 @@ func scanDesignVersion(row designScanner) (domain.DesignVersion, bool, error) {
 	if failReason.Valid {
 		v.ProductionFailureReason = failReason.String
 	}
+	v.TeeColour = tee.String
 	v.ParametersJSON = append([]byte(nil), params...)
 	v.ApprovedAt = v.ApprovedAt.UTC()
 	return v, true, nil

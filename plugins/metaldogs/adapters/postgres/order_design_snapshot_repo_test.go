@@ -159,6 +159,7 @@ func TestOrderDesignSnapshotRepo_InsertRoundTripFillAndRules(t *testing.T) {
 		{"mockup_asset_id", "99999999-9999-4999-8999-999999999994", ""},
 		{"thumbnail_asset_id", "99999999-9999-4999-8999-999999999995", ""},
 		{"created_at", at.Add(time.Hour), ""},
+		{"tee_colour", "white", ""}, // C8: a valid value is refused too
 	}
 	for _, u := range frozen {
 		q := fmt.Sprintf(

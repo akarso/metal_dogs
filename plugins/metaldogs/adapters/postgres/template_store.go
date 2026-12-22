@@ -152,6 +152,13 @@ const publicTemplateColumns = `
 	published_at, title
 `
 
+// hasBlackPromptColumn tells guest reads whether the row offers a white tee (C8) as a
+// yes/no computed in SQL, so the prompt text itself never leaves the database.
+const hasBlackPromptColumn = `(btrim(COALESCE(prompt_instructions->>'black', '')) <> '') AS has_black_prompt`
+
+// publicTemplateSelect is what guest list/get paths select.
+const publicTemplateSelect = publicTemplateColumns + `, ` + hasBlackPromptColumn
+
 func (s *TemplateStore) ListPublished(ctx context.Context, genre string) ([]ports.PublishedTemplate, error) {
 	genre = strings.TrimSpace(genre)
 	var (
@@ -160,14 +167,14 @@ func (s *TemplateStore) ListPublished(ctx context.Context, genre string) ([]port
 	)
 	if genre == "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT `+publicTemplateColumns+`
+			SELECT `+publicTemplateSelect+`
 			FROM metaldogs_templates
 			WHERE status = $1
 			ORDER BY slug ASC
 		`, domain.TemplatePublished)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT `+publicTemplateColumns+`
+			SELECT `+publicTemplateSelect+`
 			FROM metaldogs_templates
 			WHERE status = $1 AND genre = $2
 			ORDER BY slug ASC
@@ -199,7 +206,7 @@ func (s *TemplateStore) GetPublishedByID(ctx context.Context, id string) (ports.
 		return ports.PublishedTemplate{}, false, nil
 	}
 	t, err := scanPublishedTemplate(s.db.QueryRowContext(ctx, `
-		SELECT `+publicTemplateColumns+`
+		SELECT `+publicTemplateSelect+`
 		FROM metaldogs_templates
 		WHERE id = $1 AND status = $2
 	`, id, domain.TemplatePublished))
@@ -218,7 +225,7 @@ func (s *TemplateStore) GetPublicByID(ctx context.Context, id string) (ports.Pub
 		return ports.PublishedTemplate{}, false, nil
 	}
 	t, err := scanPublishedTemplate(s.db.QueryRowContext(ctx, `
-		SELECT `+publicTemplateColumns+`
+		SELECT `+publicTemplateSelect+`
 		FROM metaldogs_templates
 		WHERE id = $1
 	`, id))
@@ -426,10 +433,11 @@ func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 	var version int
 	var photo, texts, out, title []byte
 	var publishedAt sql.NullTime
+	var hasBlackPrompt bool
 	err := row.Scan(
 		&id, &slug, &genre, &style, &version,
 		&photo, &texts, &out,
-		&publishedAt, &title,
+		&publishedAt, &title, &hasBlackPrompt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -461,7 +469,9 @@ func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 		ts := publishedAt.Time.UTC()
 		rowT.PublishedAt = &ts
 	}
-	return ports.PublishedFromDomain(rowT), nil
+	pub := ports.PublishedFromDomain(rowT)
+	pub.TeeColours = ports.TeeColoursFor(hasBlackPrompt)
+	return pub, nil
 }
 
 func scanTemplate(row scannable) (domain.Template, error) {

@@ -32,7 +32,7 @@ const orderDesignSnapshotColumns = `
 	order_id, variant_id, design_id, design_version_id, sku,
 	template_slug, template_version, texts, provider, model, prompt_version,
 	artwork_asset_id, artwork_checksum, mockup_asset_id, thumbnail_asset_id,
-	production_asset_id, production_checksum, created_at
+	production_asset_id, production_checksum, created_at, tee_colour
 `
 
 type snapshotExecer interface {
@@ -215,18 +215,18 @@ func insertOrderDesignSnapshot(ctx context.Context, db snapshotExecer, s domain.
 			order_id, variant_id, design_id, design_version_id, sku,
 			template_slug, template_version, texts, provider, model, prompt_version,
 			artwork_asset_id, artwork_checksum, mockup_asset_id, thumbnail_asset_id,
-			production_asset_id, production_checksum, created_at
+			production_asset_id, production_checksum, created_at, tee_colour
 		) VALUES (
 			$1,$2,$3,$4,$5,
 			$6,$7,$8::jsonb,$9,$10,$11,
 			$12,$13,$14,$15,
-			$16,$17,$18
+			$16,$17,$18,$19
 		)
 		ON CONFLICT (order_id, variant_id) DO NOTHING
 	`, s.OrderID, s.VariantID, s.DesignID, s.DesignVersionID, s.SKU,
 		s.TemplateSlug, s.TemplateVersion, texts, s.Provider, s.Model, s.PromptVersion,
 		s.ArtworkAssetID, s.ArtworkChecksum, mockupAsset, thumbAsset,
-		prodAsset, prodChecksum, s.CreatedAt.UTC(),
+		prodAsset, prodChecksum, s.CreatedAt.UTC(), nullIfEmpty(s.TeeColour),
 	)
 	if err != nil {
 		return false, fmt.Errorf("metaldogs order_design_snapshots insert: %w", err)
@@ -454,12 +454,12 @@ func requireUUIDOrderID(orderID string) error {
 func scanOrderDesignSnapshot(row designScanner) (domain.OrderDesignSnapshot, bool, error) {
 	var s domain.OrderDesignSnapshot
 	var texts []byte
-	var mockupAsset, thumbAsset, prodAsset, prodChecksum sql.NullString
+	var mockupAsset, thumbAsset, prodAsset, prodChecksum, tee sql.NullString
 	err := row.Scan(
 		&s.OrderID, &s.VariantID, &s.DesignID, &s.DesignVersionID, &s.SKU,
 		&s.TemplateSlug, &s.TemplateVersion, &texts, &s.Provider, &s.Model, &s.PromptVersion,
 		&s.ArtworkAssetID, &s.ArtworkChecksum, &mockupAsset, &thumbAsset,
-		&prodAsset, &prodChecksum, &s.CreatedAt,
+		&prodAsset, &prodChecksum, &s.CreatedAt, &tee,
 	)
 	if err == sql.ErrNoRows {
 		return domain.OrderDesignSnapshot{}, false, nil
@@ -467,6 +467,7 @@ func scanOrderDesignSnapshot(row designScanner) (domain.OrderDesignSnapshot, boo
 	if err != nil {
 		return domain.OrderDesignSnapshot{}, false, fmt.Errorf("metaldogs order_design_snapshots scan: %w", err)
 	}
+	s.TeeColour = tee.String
 	s.Texts = map[string]string{}
 	if len(texts) > 0 {
 		if err := json.Unmarshal(texts, &s.Texts); err != nil {
