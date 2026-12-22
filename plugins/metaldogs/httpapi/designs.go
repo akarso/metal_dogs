@@ -28,6 +28,7 @@ type DesignResponse struct {
 	TemplateID                  string            `json:"template_id"`
 	TemplateVersion             int               `json:"template_version"`
 	Texts                       map[string]string `json:"texts"`
+	TeeColour                   *string           `json:"tee_colour"` // null until chosen (C8)
 	UploadID                    string            `json:"upload_id,omitempty"`
 	CreatedAt                   time.Time         `json:"created_at"`
 	ExpiresAt                   time.Time         `json:"expires_at"`
@@ -52,6 +53,7 @@ type VersionResponse struct {
 	TemplateID       string            `json:"template_id"`
 	TemplateVersion  int               `json:"template_version"`
 	Texts            map[string]string `json:"texts"`
+	TeeColour        *string           `json:"tee_colour"` // null on versions approved before C8
 	ArtworkAssetID   string            `json:"artwork_asset_id"`
 	ArtworkChecksum  string            `json:"artwork_checksum"`
 	ProductionStatus string            `json:"production_status"`
@@ -71,11 +73,13 @@ type createDesignBody struct {
 	TemplateID string            `json:"template_id"`
 	UploadID   string            `json:"upload_id"`
 	Texts      map[string]string `json:"texts"`
+	TeeColour  *string           `json:"tee_colour"`
 }
 
 type patchDesignBody struct {
-	Texts    *map[string]string `json:"texts"`
-	UploadID *string            `json:"upload_id"`
+	Texts     *map[string]string `json:"texts"`
+	UploadID  *string            `json:"upload_id"`
+	TeeColour *string            `json:"tee_colour"`
 }
 
 // CreateDesign handles POST /api/customizer/designs.
@@ -105,6 +109,7 @@ func CreateDesign(svc *application.DesignService) http.Handler {
 			TemplateID: body.TemplateID,
 			UploadID:   body.UploadID,
 			Texts:      body.Texts,
+			TeeColour:  body.TeeColour,
 		})
 		if err != nil {
 			writeDesignError(w, err)
@@ -180,7 +185,7 @@ func PatchDesign(svc *application.DesignService) http.Handler {
 			writeJSONError(w, http.StatusBadRequest, application.DesignErrBadRequest)
 			return
 		}
-		in := application.PatchInput{UploadID: body.UploadID}
+		in := application.PatchInput{UploadID: body.UploadID, TeeColour: body.TeeColour}
 		if body.Texts != nil {
 			in.Texts = *body.Texts
 			if in.Texts == nil {
@@ -277,6 +282,7 @@ func toDesignResponse(v application.DesignView) DesignResponse {
 		TemplateID:                  v.TemplateID,
 		TemplateVersion:             v.TemplateVersion,
 		Texts:                       texts,
+		TeeColour:                   optionalString(v.TeeColour),
 		UploadID:                    v.UploadID,
 		CreatedAt:                   v.CreatedAt.UTC(),
 		ExpiresAt:                   v.ExpiresAt.UTC(),
@@ -312,10 +318,19 @@ func toVersionResponse(v application.VersionView) VersionResponse {
 	}
 	return VersionResponse{
 		ID: v.ID, DesignID: v.DesignID, TemplateID: v.TemplateID, TemplateVersion: v.TemplateVersion,
-		Texts: texts, ArtworkAssetID: v.ArtworkAssetID, ArtworkChecksum: v.ArtworkChecksum,
+		Texts: texts, TeeColour: optionalString(v.TeeColour),
+		ArtworkAssetID: v.ArtworkAssetID, ArtworkChecksum: v.ArtworkChecksum,
 		ProductionStatus: v.ProductionStatus, Provider: v.Provider, Model: v.Model,
 		PromptVersion: v.PromptVersion, ApprovedAt: v.ApprovedAt.UTC(),
 	}
+}
+
+// optionalString is nil (JSON null) for "".
+func optionalString(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func writeDesignError(w http.ResponseWriter, err error) {
@@ -356,7 +371,7 @@ func designStatus(code string) int {
 	case application.DesignErrNotFound:
 		return http.StatusNotFound
 	case application.DesignErrTemplateUnavailable, application.DesignErrUploadUnavailable,
-		application.DesignErrUploadAlreadyAttached, application.DesignErrInvalidTexts,
+		application.DesignErrUploadAlreadyAttached, application.DesignErrInvalidTexts, application.DesignErrInvalidTeeColour,
 		application.DesignErrChecksumMismatch, application.DesignErrPayloadTooLarge,
 		application.DesignErrUnprocessable:
 		return http.StatusUnprocessableEntity

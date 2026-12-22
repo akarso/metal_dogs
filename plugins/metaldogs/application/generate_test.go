@@ -29,6 +29,8 @@ type genJobRepo struct {
 	active  map[string]string
 	designs *designMemRepo
 	assets  *designAssetRepo
+	// raceInsert, when set, runs once inside BeginGenerating before the insert (lock held).
+	raceInsert func()
 }
 
 func newGenJobRepo(designs *designMemRepo, assets *designAssetRepo) *genJobRepo {
@@ -97,6 +99,10 @@ func (m *genJobRepo) GetActiveByDesign(_ context.Context, designID string) (doma
 func (m *genJobRepo) BeginGenerating(_ context.Context, j domain.GenerationJob, d domain.Design, sourceDeleteAfter time.Time, expectedAttempts int, expectedLatestJobID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if race := m.raceInsert; race != nil {
+		m.raceInsert = nil
+		race()
+	}
 	if err := m.insertLocked(j); err != nil {
 		return err
 	}
@@ -1302,7 +1308,7 @@ func genFixture(t *testing.T) (
 	designs := &designMemRepo{byID: map[string]domain.Design{
 		designID: {
 			ID: designID, TemplateID: tplID, TemplateVersion: 1, Status: domain.DesignDraft,
-			Texts: map[string]string{"dog_name": "Burek"}, SourceAssetID: uploadID,
+			Texts: map[string]string{"dog_name": "Burek"}, SourceAssetID: uploadID, TeeColour: domain.TeeBlack,
 			OwnerTokenHash: hash, CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour),
 		},
 	}}

@@ -405,11 +405,24 @@ func TestListTemplates_ShowsBottomTitleOptions(t *testing.T) {
 		}
 	}
 	for _, want := range []string{
+		`"tee_colours":["black","white"]`,
 		`{"key":"dog_name","role":"top_name","max_length":12,"allowed_charset":"latin_polish","options":[],"allow_custom":false}`,
 		`{"key":"bottom_title","role":"bottom_title","max_length":30,"allowed_charset":"latin_polish","options":["Kult Ciemnej Budy"],"allow_custom":true}`,
 	} {
 		if !strings.Contains(raw, want) {
 			t.Fatalf("body lacks %s: %s", want, raw)
 		}
+	}
+}
+
+// A template published before G2b has no black prompt: only the black tee.
+func TestListTemplates_LegacyOffersBlackTeeOnly(t *testing.T) {
+	t.Parallel()
+	id := "11111111-1111-4111-8111-11111111c8c8"
+	cat := &application.TemplateCatalog{Store: &tplMem{rows: map[string]domain.Template{id: samplePublished(id, "legacy", "black_metal")}}}
+	rec := httptest.NewRecorder()
+	httpapi.ListTemplates(cat).ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/customizer/templates", nil))
+	if !strings.Contains(rec.Body.String(), `"tee_colours":["black"]`) {
+		t.Fatalf("body = %s", rec.Body.String())
 	}
 }

@@ -204,7 +204,8 @@ func TestSnapshotOrder_Job(t *testing.T) {
 			got.Texts["dog_name"] != "Burek" || got.Provider != "openai" || got.Model != "gpt-image" ||
 			got.PromptVersion != "prompt-v7" || got.ArtworkAssetID != seed.ArtworkID ||
 			got.ArtworkChecksum != seed.ArtworkChecksum || got.ProductionAssetID != seed.ProductionID ||
-			got.ProductionChecksum != "sha256:production" || !got.CreatedAt.Equal(clock.Now()) {
+			got.ProductionChecksum != "sha256:production" || !got.CreatedAt.Equal(clock.Now()) ||
+			got.TeeColour != domain.TeeWhite {
 			t.Fatalf("%+v", got)
 		}
 		status, updated := designStatus(t, designs, seed.Design.ID)
@@ -1317,7 +1318,7 @@ func seedApprovedDesign(t *testing.T, db *sql.DB, cat *application.TemplateCatal
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, pub.ID, pub.Version, d.Texts,
-		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), "", now,
+		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), domain.TeeWhite, now,
 	)
 	if err != nil {
 		t.Fatal(err)

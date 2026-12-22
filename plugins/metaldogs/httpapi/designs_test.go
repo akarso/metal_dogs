@@ -1407,3 +1407,45 @@ func TestDesigns_Create_InvalidTextBody(t *testing.T) {
 		t.Fatalf("body = %s", got)
 	}
 }
+
+func TestDesigns_Create_InvalidTeeColourBody(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	for tee, want := range map[string]string{
+		"red":   `{"error":"invalid_tee_colour","reason":"unknown"}`,
+		"white": `{"error":"invalid_tee_colour","reason":"unavailable"}`, // no black prompt
+	} {
+		svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+		body, _ := json.Marshal(map[string]any{
+			"template_id": tplID, "upload_id": uploadID, "texts": map[string]string{"dog_name": "Burek"}, "tee_colour": tee,
+		})
+		rec := httptest.NewRecorder()
+		httpapi.CreateDesign(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+		if rec.Code != http.StatusUnprocessableEntity || strings.TrimSpace(rec.Body.String()) != want {
+			t.Fatalf("%s: %d %s", tee, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestDesigns_Create_ShowsTeeColour(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	for _, tc := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"tee_colour": "black"}, `"tee_colour":"black"`},
+		{map[string]any{}, `"tee_colour":null`},
+	} {
+		svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+		tc.body["template_id"], tc.body["upload_id"], tc.body["texts"] = tplID, uploadID, map[string]string{"dog_name": "Burek"}
+		body, _ := json.Marshal(tc.body)
+		rec := httptest.NewRecorder()
+		httpapi.CreateDesign(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+		if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%v: %d %s", tc.body, rec.Code, rec.Body.String())
+		}
+	}
+}

@@ -247,6 +247,7 @@ func (d Design) CloneDraft(newID, newSourceAssetID string, ownerTokenHash []byte
 		TemplateVersion: d.TemplateVersion,
 		Status:          DesignDraft,
 		Texts:           texts,
+		TeeColour:       d.TeeColour,
 		SourceAssetID:   newSourceAssetID,
 		OwnerTokenHash:  hash,
 		CustomerID:      d.CustomerID,

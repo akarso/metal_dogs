@@ -27,6 +27,7 @@ type VersionView struct {
 	TemplateID       string
 	TemplateVersion  int
 	Texts            map[string]string
+	TeeColour        string // "" on versions approved before C8
 	ArtworkAssetID   string
 	ArtworkChecksum  string
 	ProductionStatus string
@@ -342,7 +343,7 @@ func toVersionView(v domain.DesignVersion) VersionView {
 	}
 	return VersionView{
 		ID: v.ID, DesignID: v.DesignID, TemplateID: v.TemplateID, TemplateVersion: v.TemplateVersion,
-		Texts: texts, ArtworkAssetID: v.ArtworkAssetID, ArtworkChecksum: v.ArtworkChecksum,
+		Texts: texts, TeeColour: v.TeeColour, ArtworkAssetID: v.ArtworkAssetID, ArtworkChecksum: v.ArtworkChecksum,
 		ProductionStatus: v.ProductionStatus, Provider: v.Provider, Model: v.Model,
 		PromptVersion: v.PromptVersion, ApprovedAt: v.ApprovedAt,
 	}

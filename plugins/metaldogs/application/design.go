@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -49,6 +50,7 @@ const (
 	DesignErrUploadUnavailable     = "upload_unavailable"
 	DesignErrUploadAlreadyAttached = "upload_already_attached"
 	DesignErrInvalidTexts          = "invalid_texts"
+	DesignErrInvalidTeeColour      = "invalid_tee_colour"
 	DesignErrInvalidTransition     = "invalid_transition"
 	DesignErrConflict              = "conflict" // lost approve race that still approved (retry → idempotent)
 	DesignErrTooManyRequests       = "too_many_requests"
@@ -63,6 +65,7 @@ type DesignView struct {
 	TemplateID                  string
 	TemplateVersion             int
 	Texts                       map[string]string
+	TeeColour                   string // "" until chosen
 	UploadID                    string
 	CreatedAt                   time.Time
 	ExpiresAt                   time.Time
@@ -137,12 +140,14 @@ type CreateInput struct {
 	TemplateID string
 	UploadID   string
 	Texts      map[string]string
+	TeeColour  *string // nil = not chosen yet (generate requires it)
 }
 
 // PatchInput is the public patch payload (nil maps mean "omit").
 type PatchInput struct {
-	Texts    map[string]string // nil = leave texts unchanged; empty map invalid via validation
-	UploadID *string           // nil = leave photo; non-nil replaces
+	Texts     map[string]string // nil = leave texts unchanged; empty map invalid via validation
+	UploadID  *string           // nil = leave photo; non-nil replaces
+	TeeColour *string           // nil = leave tee colour (C8)
 }
 
 func (s *DesignService) depsReady() bool {
@@ -181,6 +186,13 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 	if err != nil {
 		return DesignView{}, err
 	}
+	var teeColour string
+	if in.TeeColour != nil {
+		teeColour = strings.TrimSpace(*in.TeeColour)
+		if err := checkTeeColour(tpl, teeColour); err != nil {
+			return DesignView{}, err
+		}
+	}
 
 	asset, ok, err := s.Assets.GetByID(ctx, uploadID)
 	if err != nil {
@@ -206,6 +218,7 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 		TemplateVersion: tpl.Version,
 		Status:          domain.DesignDraft,
 		Texts:           texts,
+		TeeColour:       teeColour,
 		SourceAssetID:   uploadID,
 		OwnerTokenHash:  hash,
 		CreatedAt:       now,
@@ -248,14 +261,31 @@ func (s *DesignService) Patch(ctx context.Context, id, bearerToken string, in Pa
 	// Mutating activity slides design retention (not GET).
 	d.ExpiresAt = now.Add(domain.DesignRetentionUnordered)
 
-	if in.Texts != nil {
-		tpl, ok, err := s.Templates.GetPinnedByID(ctx, d.TemplateID)
+	var tpl ports.PublishedTemplate
+	if in.Texts != nil || in.TeeColour != nil {
+		var ok bool
+		tpl, ok, err = s.Templates.GetPinnedByID(ctx, d.TemplateID)
 		if err != nil {
 			return DesignView{}, fmt.Errorf("design: template: %w", err)
 		}
 		if !ok {
 			return DesignView{}, &DesignError{Code: DesignErrTemplateUnavailable, Message: "pinned template missing"}
 		}
+	}
+	if in.TeeColour != nil {
+		// State before value: an approved design reports invalid_transition, not the colour.
+		if err := d.AssertEditable("SetTeeColour"); err != nil {
+			return DesignView{}, mapTransition(err)
+		}
+		teeColour := strings.TrimSpace(*in.TeeColour)
+		if err := checkTeeColour(tpl, teeColour); err != nil {
+			return DesignView{}, err
+		}
+		if err := d.ApplyTeeColour(teeColour, now); err != nil {
+			return DesignView{}, mapTransition(err)
+		}
+	}
+	if in.Texts != nil {
 		texts, err := validateTextsFromPublished(tpl, in.Texts, s.TextPolicy)
 		if err != nil {
 			return DesignView{}, err
@@ -286,10 +316,10 @@ func (s *DesignService) Patch(ctx context.Context, id, bearerToken string, in Pa
 			changedPhoto = true
 		}
 	}
-	if in.Texts == nil && in.UploadID == nil {
-		return DesignView{}, &DesignError{Code: DesignErrBadRequest, Message: "texts or upload_id required"}
+	if in.Texts == nil && in.UploadID == nil && in.TeeColour == nil {
+		return DesignView{}, &DesignError{Code: DesignErrBadRequest, Message: "texts, tee_colour or upload_id required"}
 	}
-	if in.Texts == nil && in.UploadID != nil && !changedPhoto {
+	if in.Texts == nil && in.TeeColour == nil && in.UploadID != nil && !changedPhoto {
 		if err := d.AssertEditable("ReplacePhoto"); err != nil {
 			return DesignView{}, mapTransition(err)
 		}
@@ -452,7 +482,7 @@ func (s *DesignService) budgetView(d domain.Design, retryAfter int) DesignView {
 	attempts, remaining, max := s.attemptBudget(d)
 	return DesignView{
 		ID: d.ID, Status: d.Status, TemplateID: d.TemplateID, TemplateVersion: d.TemplateVersion,
-		Texts: d.Texts, UploadID: d.SourceAssetID, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
+		Texts: d.Texts, TeeColour: d.TeeColour, UploadID: d.SourceAssetID, CreatedAt: d.CreatedAt, ExpiresAt: d.ExpiresAt,
 		ApprovedVersionID:           d.ApprovedVersionID,
 		GenerationAttempts:          attempts,
 		GenerationAttemptsRemaining: remaining,
@@ -624,4 +654,21 @@ func mapTransition(err error) error {
 		return &DesignError{Code: DesignErrInvalidTransition, Message: it.Error()}
 	}
 	return err
+}
+
+// checkTeeColour accepts a known tee colour the template offers (C8): a white tee needs
+// the template's black-ink prompt.
+func checkTeeColour(tpl ports.PublishedTemplate, teeColour string) error {
+	if _, err := domain.InkFor(teeColour); err != nil {
+		var te *domain.ErrInvalidTeeColour
+		if errors.As(err, &te) {
+			return &DesignError{Code: DesignErrInvalidTeeColour, Reason: te.Reason, Message: te.Error()}
+		}
+		return err
+	}
+	if !slices.Contains(tpl.TeeColours, teeColour) {
+		return &DesignError{Code: DesignErrInvalidTeeColour, Reason: domain.TeeReasonUnavailable,
+			Message: "tee colour not offered by the template"}
+	}
+	return nil
 }
