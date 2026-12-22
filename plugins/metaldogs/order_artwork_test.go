@@ -309,7 +309,7 @@ func insertArtworkSnapshot(t *testing.T, db *sql.DB, orderID, variantID, designI
 		orderID, variantID, designID, versionID, "TEE-BLK-M",
 		"black-tee", 3, map[string]string{"dog_name": "Burek"},
 		"openai", "gpt-image", "prompt-v7",
-		artID, artSum, prodID, prodSum, at,
+		artID, artSum, prodID, prodSum, "", at,
 	)
 	if err != nil {
 		t.Fatal(err)

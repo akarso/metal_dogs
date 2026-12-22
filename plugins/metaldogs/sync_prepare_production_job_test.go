@@ -465,7 +465,7 @@ func seedPrepareDesign(t *testing.T, db *sql.DB) prepareSeed {
 	if err := d.Approve(verID, now); err != nil {
 		t.Fatal(err)
 	}
-	v, err := domain.NewDesignVersion(verID, designID, templateID, 1, d.Texts, artID, checksum, "fake", "fake", "pv1", []byte(`{}`), now)
+	v, err := domain.NewDesignVersion(verID, designID, templateID, 1, d.Texts, artID, checksum, "fake", "fake", "pv1", []byte(`{}`), "", now)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func insertOpenSnapshot(t *testing.T, db *sql.DB, seed prepareSeed) (string, str
 		orderID, variantID, seed.designID, seed.versionID, "TEE-M",
 		"test-tee", 1, map[string]string{"dog_name": "Burek"},
 		"fake", "fake", "pv1", seed.artworkID, seed.artworkChecksum,
-		"", "", time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC),
+		"", "", "", time.Date(2026, 11, 23, 12, 0, 0, 0, time.UTC),
 	)
 	if err != nil {
 		t.Fatal(err)

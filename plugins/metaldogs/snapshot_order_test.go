@@ -728,7 +728,7 @@ func snapshotFromSeed(t *testing.T, orderID, variantID, sku string, seed seeded,
 		seed.Template.Slug, seed.Template.Version, seed.Version.Texts,
 		seed.Version.Provider, seed.Version.Model, seed.Version.PromptVersion,
 		seed.ArtworkID, seed.ArtworkChecksum,
-		"", "",
+		"", "", "",
 		at,
 	)
 	if err != nil {
@@ -1317,7 +1317,7 @@ func seedApprovedDesign(t *testing.T, db *sql.DB, cat *application.TemplateCatal
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, pub.ID, pub.Version, d.Texts,
-		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), now,
+		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), "", now,
 	)
 	if err != nil {
 		t.Fatal(err)

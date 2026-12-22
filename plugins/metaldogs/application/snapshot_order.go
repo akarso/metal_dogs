@@ -194,6 +194,7 @@ func (s *SnapshotOrder) build(ctx context.Context, orderID string, line ports.Or
 		v.Provider, v.Model, v.PromptVersion,
 		v.ArtworkAssetID, v.ArtworkChecksum,
 		prodID, prodSum,
+		v.TeeColour,
 		now,
 	)
 	if err != nil {

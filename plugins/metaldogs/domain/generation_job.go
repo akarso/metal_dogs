@@ -160,6 +160,7 @@ type GenerationJob struct {
 	SourceAssetID   string // input scope for idempotency replay
 	TemplateVersion int
 	TextsDigest     string // sha256 hex of canonical design texts
+	Ink             string // InkWhite / InkBlack; "" on jobs written before C8 (reads as white)
 	ClaimToken      int64  // bumped on each successful claim / invalidate
 	QueuedAt        time.Time
 	StartedAt       *time.Time
@@ -196,7 +197,7 @@ func TextsDigestFor(texts map[string]string) string {
 }
 
 // NewQueuedJob builds a queued job row (attempt already assigned by caller).
-func NewQueuedJob(id, designID, idempotencyKey, provider string, attempt int, at time.Time, correlationID, sourceAssetID string, templateVersion int, textsDigest string) GenerationJob {
+func NewQueuedJob(id, designID, idempotencyKey, provider string, attempt int, at time.Time, correlationID, sourceAssetID string, templateVersion int, textsDigest, ink string) GenerationJob {
 	return GenerationJob{
 		ID:              id,
 		DesignID:        designID,
@@ -209,6 +210,7 @@ func NewQueuedJob(id, designID, idempotencyKey, provider string, attempt int, at
 		SourceAssetID:   strings.TrimSpace(sourceAssetID),
 		TemplateVersion: templateVersion,
 		TextsDigest:     strings.TrimSpace(textsDigest),
+		Ink:             strings.TrimSpace(ink),
 	}
 }
 
@@ -350,9 +352,11 @@ func (j GenerationJob) IsTerminal() bool {
 	}
 }
 
-// InputMatches reports whether this job was created for the same source, template version, and texts.
-func (j GenerationJob) InputMatches(sourceAssetID string, templateVersion int, textsDigest string) bool {
+// InputMatches reports whether this job was created for the same source, template version,
+// texts and ink. A missing ink on either side reads as white (jobs and designs before C8).
+func (j GenerationJob) InputMatches(sourceAssetID string, templateVersion int, textsDigest, ink string) bool {
 	return j.SourceAssetID == strings.TrimSpace(sourceAssetID) &&
 		j.TemplateVersion == templateVersion &&
-		j.TextsDigest == strings.TrimSpace(textsDigest)
+		j.TextsDigest == strings.TrimSpace(textsDigest) &&
+		EffectiveInk(j.Ink) == EffectiveInk(strings.TrimSpace(ink))
 }

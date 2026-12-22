@@ -163,12 +163,13 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 	}
 
 	textsDigest := domain.TextsDigestFor(d.Texts)
+	ink, _ := domain.InkFor(d.TeeColour) // checked after replay (Task 7)
 
 	// Idempotent replay (scoped to source + template version + texts).
 	if existing, found, err := s.Jobs.GetByIdempotency(ctx, designID, key); err != nil {
 		return JobView{}, fmt.Errorf("generate: idempotency lookup: %w", err)
 	} else if found {
-		if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest) {
+		if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest, ink) {
 			return JobView{}, &GenerateError{
 				Code: GenerateErrConflict, Message: "idempotency key reused with different inputs",
 				JobID: existing.ID, DesignID: designID,
@@ -233,14 +234,14 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 		return JobView{}, err
 	}
 
-	job := domain.NewQueuedJob(jobID, designID, key, provider, d.GenerationAttempts, now, correlationID, d.SourceAssetID, d.TemplateVersion, textsDigest)
+	job := domain.NewQueuedJob(jobID, designID, key, provider, d.GenerationAttempts, now, correlationID, d.SourceAssetID, d.TemplateVersion, textsDigest, ink)
 	sourceDeleteAfter := now.Add(domain.SourceAttachedRetention)
 	if err := s.Jobs.BeginGenerating(ctx, job, d, sourceDeleteAfter, expectedAttempts, expectedLatestJobID); err != nil {
 		if errors.Is(err, ports.ErrGenerationJobConflict) {
 			if existing, found, lookupErr := s.Jobs.GetByIdempotency(ctx, designID, key); lookupErr != nil {
 				return JobView{}, fmt.Errorf("generate: conflict idempotency: %w", lookupErr)
 			} else if found {
-				if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest) {
+				if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest, ink) {
 					return JobView{}, &GenerateError{
 						Code: GenerateErrConflict, Message: "idempotency key reused with different inputs",
 						JobID: existing.ID, DesignID: designID,

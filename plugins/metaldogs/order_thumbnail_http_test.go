@@ -283,7 +283,7 @@ func insertThumbLine(t *testing.T, db *sql.DB, orderID, variantID, designID, ver
 		orderID, variantID, designID, versionID, "TEE-BLK-M",
 		"black-tee", 3, map[string]string{"dog_name": "Burek"},
 		"openai", "gpt-image", "prompt-v7",
-		artID, "sha256:"+artID, "", "", at,
+		artID, "sha256:"+artID, "", "", "", at,
 	)
 	if err != nil {
 		t.Fatal(err)

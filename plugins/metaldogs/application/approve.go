@@ -105,7 +105,7 @@ func (s *DesignService) Approve(ctx context.Context, designID, bearerToken strin
 	v, err := domain.NewDesignVersion(
 		versionID, d.ID, d.TemplateID, d.TemplateVersion, d.Texts,
 		art.ID, digest,
-		job.Provider, job.Model, job.PromptVersion, job.ParametersJSON, now,
+		job.Provider, job.Model, job.PromptVersion, job.ParametersJSON, d.TeeColour, now,
 	)
 	if err != nil {
 		return ApproveResult{}, fmt.Errorf("approve: version: %w", err)

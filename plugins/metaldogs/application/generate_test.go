@@ -1247,7 +1247,7 @@ func TestGenJobRepo_CompleteSuccess_DesignConflictLeavesPriorMockup(t *testing.T
 		},
 	}}
 	jobs := newGenJobRepo(designs, assets)
-	job := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "src", 1, "dig")
+	job := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "src", 1, "dig", "")
 	_ = job.ClaimForWork(now, 0)
 	_ = jobs.Insert(context.Background(), job)
 	cost := 0.0

@@ -35,7 +35,7 @@ func TestOrderDesignSnapshotRepo_InsertRoundTripFillAndRules(t *testing.T) {
 		map[string]string{"dog_name": "Burek", "line_2": "metal"},
 		"openai", "gpt-image", "prompt-v7",
 		artID, "sha256:artwork",
-		"", "",
+		"", "", "",
 		at,
 	)
 	if err != nil {
@@ -86,7 +86,7 @@ func TestOrderDesignSnapshotRepo_InsertRoundTripFillAndRules(t *testing.T) {
 		otherOrder, variantM, designID, versionID, "TEE-BLK-M",
 		"black-tee", 3, lineM.Texts,
 		lineM.Provider, lineM.Model, lineM.PromptVersion,
-		artID, "sha256:artwork", "", "", at,
+		artID, "sha256:artwork", "", "", "", at,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -292,7 +292,7 @@ func TestFillProduction_SoftDeletedAssetFails(t *testing.T) {
 		orderID, variantID, "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeef", "ffffffff-ffff-4fff-8fff-fffffffffffe", "TEE-BLK-M",
 		"black-tee", 3, map[string]string{"dog_name": "Burek"},
 		"openai", "gpt-image", "prompt-v7",
-		artID, "sha256:artwork", "", "", at,
+		artID, "sha256:artwork", "", "", "", at,
 	)
 	if err != nil {
 		t.Fatal(err)

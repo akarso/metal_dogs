@@ -68,7 +68,7 @@ func TestDesignVersionRepo_ApproveBound_UniqueAndStatusRace(t *testing.T) {
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, art.Checksum, "fake", "fake", "pv1", []byte(`{}`), now,
+		artID, art.Checksum, "fake", "fake", "pv1", []byte(`{}`), "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestDesignVersionRepo_ApproveBound_UniqueAndStatusRace(t *testing.T) {
 	// Unique(design_id) conflict after approved.
 	v2, err := domain.NewDesignVersion(
 		verID2, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, art.Checksum, "fake", "fake", "pv1", nil, now,
+		artID, art.Checksum, "fake", "fake", "pv1", nil, "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +141,7 @@ func TestDesignVersionRepo_ApproveBound_UniqueAndStatusRace(t *testing.T) {
 	d2.UpdatedAt = now
 	d2.ExpiresAt = now.Add(domain.DesignRetentionUnordered)
 	v3, err := domain.NewDesignVersion(
-		ver3, design2, d2.TemplateID, 1, d2.Texts, art2, artRow2.Checksum, "fake", "fake", "pv1", nil, now,
+		ver3, design2, d2.TemplateID, 1, d2.Texts, art2, artRow2.Checksum, "fake", "fake", "pv1", nil, "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -336,7 +336,7 @@ func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, checksum, "fake", "fake", "pv1", []byte(`{}`), now,
+		artID, checksum, "fake", "fake", "pv1", []byte(`{}`), "", now,
 	)
 	if err != nil {
 		t.Fatal(err)

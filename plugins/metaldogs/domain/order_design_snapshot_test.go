@@ -24,7 +24,7 @@ func TestNewOrderDesignSnapshot_CopiesTextsAndRejectsPartialProduction(t *testin
 		"fake", "fake-model", "pv1",
 		"55555555-5555-4555-8555-555555555555",
 		"sha256:art",
-		"", "",
+		"", "", "",
 		at,
 	)
 	if err != nil {
@@ -39,7 +39,7 @@ func TestNewOrderDesignSnapshot_CopiesTextsAndRejectsPartialProduction(t *testin
 		s.TemplateSlug, s.TemplateVersion, s.Texts,
 		s.Provider, s.Model, s.PromptVersion,
 		s.ArtworkAssetID, s.ArtworkChecksum,
-		"66666666-6666-4666-8666-666666666666", "",
+		"66666666-6666-4666-8666-666666666666", "", "",
 		at,
 	); err == nil {
 		t.Fatal("partial production must fail")
@@ -61,7 +61,7 @@ func TestOrderDesignSnapshot_FillProductionOnce(t *testing.T) {
 		"fake", "fake-model", "pv1",
 		"55555555-5555-4555-8555-555555555555",
 		"sha256:art",
-		"", "",
+		"", "", "",
 		at,
 	)
 	if err != nil {

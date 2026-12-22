@@ -22,6 +22,7 @@ type OrderDesignSnapshot struct {
 	TemplateSlug       string
 	TemplateVersion    int
 	Texts              map[string]string
+	TeeColour          string // "" on snapshots written before C8 (reads as black)
 	Provider           string
 	Model              string
 	PromptVersion      string
@@ -44,6 +45,7 @@ func NewOrderDesignSnapshot(
 	provider, model, promptVersion string,
 	artworkAssetID, artworkChecksum string,
 	productionAssetID, productionChecksum string,
+	teeColour string,
 	createdAt time.Time,
 ) (OrderDesignSnapshot, error) {
 	s := OrderDesignSnapshot{
@@ -55,6 +57,7 @@ func NewOrderDesignSnapshot(
 		TemplateSlug:       strings.TrimSpace(templateSlug),
 		TemplateVersion:    templateVersion,
 		Texts:              copyTexts(texts),
+		TeeColour:          strings.TrimSpace(teeColour),
 		Provider:           strings.TrimSpace(provider),
 		Model:              strings.TrimSpace(model),
 		PromptVersion:      strings.TrimSpace(promptVersion),
@@ -85,6 +88,9 @@ func (s OrderDesignSnapshot) Validate() error {
 	}
 	if strings.TrimSpace(s.ArtworkAssetID) == "" || strings.TrimSpace(s.ArtworkChecksum) == "" {
 		return fmt.Errorf("order design snapshot: artwork asset and checksum required")
+	}
+	if err := checkStoredTeeColour("order design snapshot", s.TeeColour); err != nil {
+		return err
 	}
 	if (strings.TrimSpace(s.ProductionAssetID) == "") != (strings.TrimSpace(s.ProductionChecksum) == "") {
 		return fmt.Errorf("order design snapshot: production asset and checksum are set together")

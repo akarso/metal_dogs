@@ -412,7 +412,7 @@ func insertRetentionPreview(t *testing.T, db *sql.DB, mockID, thumbID string, at
 		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "TEE-M",
 		"black-tee", 1, map[string]string{"dog_name": "Burek"},
 		"openai", "gpt-image", "prompt-v1",
-		uuid.NewString(), "sha256:art", "", "", at,
+		uuid.NewString(), "sha256:art", "", "", "", at,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -437,7 +437,7 @@ func insertRetentionSnapshot(t *testing.T, db *sql.DB, artID, prodID string, at 
 		uuid.NewString(), uuid.NewString(), uuid.NewString(), uuid.NewString(), "TEE-M",
 		"black-tee", 1, map[string]string{"dog_name": "Burek"},
 		"openai", "gpt-image", "prompt-v1",
-		artID, "sha256:art", prodID, prodSum, at,
+		artID, "sha256:art", prodID, prodSum, "", at,
 	)
 	if err != nil {
 		t.Fatal(err)
