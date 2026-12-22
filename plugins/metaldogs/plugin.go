@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
-	"strings"
 	"time"
 
 	"github.com/akarso/shopanda/pkg/extapi"
@@ -320,7 +319,7 @@ func (p *Plugin) jobAccess(h pluginsdk.Host) ports.JobAccess {
 }
 
 // mountCustomizerPage registers /customize when the composition root passed page files.
-// SecureCookie follows public_base_url: the plugin cannot see the platform's trusted-proxy check.
+// The preview cookie's Secure bit follows each request (platform trusted-proxy check).
 func mountCustomizerPage(h pluginsdk.Host, files fs.FS, settings Settings) error {
 	if files == nil {
 		return nil
@@ -328,7 +327,6 @@ func mountCustomizerPage(h pluginsdk.Host, files fs.FS, settings Settings) error
 	page := httpapi.CustomizerPage(files, httpapi.CustomizerGate{
 		Public:       settings.CustomizerPublic,
 		PreviewToken: settings.CustomizerPreviewToken,
-		SecureCookie: strings.HasPrefix(settings.PublicBaseURL, "https://"),
 	})
 	if err := h.RegisterPublicRoute(CustomizerPageRoute, page, pluginsdk.NoCache()); err != nil {
 		return err

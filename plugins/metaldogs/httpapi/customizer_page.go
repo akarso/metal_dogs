@@ -7,6 +7,8 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+
+	"github.com/akarso/shopanda/pkg/storefrontsession"
 )
 
 // CustomizerPreviewCookie holds the SHA-256 hex of the preview token, never the token itself.
@@ -19,7 +21,9 @@ const (
 
 // CustomizerGate decides who may load the customizer page (ADR-0002).
 // Public opens it to everyone; otherwise a matching ?preview= token or preview cookie is needed.
-// An empty PreviewToken never grants access.
+// An empty PreviewToken never grants access. The preview cookie is Secure when the
+// platform marks the request https (proxy-aware, storefrontsession.CookieSecure) or
+// SecureCookie forces it.
 type CustomizerGate struct {
 	Public       bool
 	PreviewToken string
@@ -67,7 +71,7 @@ func (g CustomizerGate) allow(w http.ResponseWriter, r *http.Request, tokenHash 
 			Value:    tokenHash,
 			Path:     customizerPrefix,
 			HttpOnly: true,
-			Secure:   g.SecureCookie,
+			Secure:   g.SecureCookie || storefrontsession.CookieSecure(r.Context(), r),
 			SameSite: http.SameSiteLaxMode,
 		})
 		return true

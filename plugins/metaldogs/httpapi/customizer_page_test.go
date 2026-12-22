@@ -9,6 +9,7 @@ import (
 	"testing"
 	"testing/fstest"
 
+	"github.com/akarso/shopanda/pkg/storefrontsession"
 	"github.com/akarso/shopanda/plugins/metaldogs/httpapi"
 )
 
@@ -110,4 +111,22 @@ func TestCustomizerPage_Gate(t *testing.T) {
 func emptyHash() string {
 	sum := sha256.Sum256(nil)
 	return hex.EncodeToString(sum[:])
+}
+
+// The platform's proxy-aware secure bit (SecurityHeadersMiddleware) decides Secure per request.
+func TestCustomizerPage_SecureFromRequest(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{"index.html": {Data: []byte("x")}}
+	token := strings.Repeat("t", 32)
+	page := httpapi.CustomizerPage(files, httpapi.CustomizerGate{PreviewToken: token})
+	for _, secure := range []bool{true, false} {
+		req := httptest.NewRequest(http.MethodGet, "/customize?preview="+token, nil)
+		req = req.WithContext(storefrontsession.WithCookieSecure(req.Context(), secure))
+		rec := httptest.NewRecorder()
+		page.ServeHTTP(rec, req)
+		set := rec.Header().Get("Set-Cookie")
+		if rec.Code != 200 || strings.Contains(set, "Secure") != secure {
+			t.Fatalf("secure=%v: status %d, Set-Cookie %q", secure, rec.Code, set)
+		}
+	}
 }

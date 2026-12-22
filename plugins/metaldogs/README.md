@@ -110,7 +110,7 @@ Generation config (C4/C7) is `Config.Extra["metaldogs"]`, read with `Host.Config
 `cmd/api` passes the embedded `storefront` files with `WithCustomizerFiles`; without that option (tests, other roots) `/customize` is not registered. Two settings gate it ([ADR-0002](../../docs/adr/0002-storefront-customizer-and-shopanda-checkout.md)):
 
 - `plugins.metaldogs.customizer_public` (env `SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PUBLIC`, default false): true serves the page to everyone.
-- `plugins.metaldogs.customizer_preview_token` (env `SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PREVIEW_TOKEN`, no default): at least 32 characters, random, not reused; shorter fails Init without echoing the value. `/customize?preview=<token>` sets `md_customizer_preview` (SHA-256 hex of the token, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` when `public_base_url` is https). Later requests with that cookie are allowed. An empty token never allows.
+- `plugins.metaldogs.customizer_preview_token` (env `SHOPANDA_PLUGINS_METALDOGS_CUSTOMIZER_PREVIEW_TOKEN`, no default): at least 32 characters, random, not reused; shorter fails Init without echoing the value. `/customize?preview=<token>` sets `md_customizer_preview` (SHA-256 hex of the token, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` when the request is https, using the platform's proxy-aware check). Later requests with that cookie are allowed. An empty token never allows.
 
 Everything else is `404` `{"error":"not_found"}`, with the same CSP and `nosniff` headers as a `200`.
 
