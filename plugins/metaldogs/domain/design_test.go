@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -71,47 +72,94 @@ func TestValidateDesignTexts(t *testing.T) {
 		Key: "dog_name", MaxLength: 12, AllowedCharset: "latin_polish",
 	}}
 	fixed := map[string]string{"tagline": "METAL"}
-	out, err := domain.ValidateDesignTexts(editable, fixed, map[string]string{"dog_name": " Burek "})
+	var policy domain.TextPolicy
+	out, err := domain.ValidateDesignTexts(editable, fixed, map[string]string{"dog_name": " Burek "}, policy)
 	if err != nil || out["dog_name"] != "Burek" || out["tagline"] != "METAL" {
 		t.Fatalf("out=%v err=%v", out, err)
 	}
-
-	_, err = domain.ValidateDesignTexts(editable, fixed, map[string]string{"dog_name": "Burek", "extra": "x"})
-	if err == nil {
-		t.Fatal("unknown key")
+	for name, tc := range map[string]struct {
+		editable []domain.TextFieldSpec
+		input    map[string]string
+		field    string
+		reason   string
+	}{
+		"unknown key": {editable, map[string]string{"dog_name": "Burek", "extra": "x"}, "extra", domain.TextReasonUnknownKey},
+		"fixed key":   {editable, map[string]string{"dog_name": "Burek", "tagline": "x"}, "tagline", domain.TextReasonFixedKey},
+		"missing key": {editable, map[string]string{}, "dog_name", domain.TextReasonMissing},
+		"empty":       {editable, map[string]string{"dog_name": "  "}, "dog_name", domain.TextReasonMissing},
+		"too long":    {editable, map[string]string{"dog_name": "Burekburekbur"}, "dog_name", domain.TextReasonTooLong},
+		"latin ł": {[]domain.TextFieldSpec{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin"}},
+			map[string]string{"dog_name": "Burekł"}, "dog_name", domain.TextReasonCharset},
+		"ascii !": {[]domain.TextFieldSpec{{Key: "dog_name", MaxLength: 6, AllowedCharset: "ascii"}},
+			map[string]string{"dog_name": "Burek!"}, "dog_name", domain.TextReasonCharset},
+	} {
+		_, err := domain.ValidateDesignTexts(tc.editable, fixed, tc.input, policy)
+		assertTextErr(t, name, err, tc.field, tc.reason)
 	}
-	_, err = domain.ValidateDesignTexts(editable, fixed, map[string]string{})
-	if err == nil {
-		t.Fatal("missing key")
-	}
-	_, err = domain.ValidateDesignTexts(editable, fixed, map[string]string{"dog_name": "ąćęłńóśźżOK"})
-	if err != nil {
+	if _, err := domain.ValidateDesignTexts(editable, fixed, map[string]string{"dog_name": "ąćęłńóśźżOK"}, policy); err != nil {
 		t.Fatalf("polish: %v", err)
 	}
-	_, err = domain.ValidateDesignTexts(
-		[]domain.TextFieldSpec{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin"}},
-		nil,
-		map[string]string{"dog_name": "Burekł"},
-	)
-	if err == nil {
-		t.Fatal("latin must reject Polish-only ł")
-	}
-	_, err = domain.ValidateDesignTexts(
-		[]domain.TextFieldSpec{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin"}},
-		nil,
-		map[string]string{"dog_name": "León"},
-	)
-	if err != nil {
+	if _, err := domain.ValidateDesignTexts([]domain.TextFieldSpec{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin"}},
+		nil, map[string]string{"dog_name": "León"}, policy); err != nil {
 		t.Fatalf("latin should allow ó: %v", err)
 	}
-	_, err = domain.ValidateDesignTexts(
-		[]domain.TextFieldSpec{{Key: "dog_name", MaxLength: 5, AllowedCharset: "ascii"}},
-		nil,
-		map[string]string{"dog_name": "Burek!"},
-	)
-	if err == nil {
-		t.Fatal("ascii reject !")
+}
+
+func assertTextErr(t *testing.T, name string, err error, field, reason string) {
+	t.Helper()
+	var te *domain.ErrInvalidTexts
+	if !errors.As(err, &te) || te.Field != field || te.Reason != reason {
+		t.Fatalf("%s: err = %#v, want field %q reason %q", name, err, field, reason)
 	}
+}
+
+func bottomTitleSpecs(allowCustom bool) []domain.TextFieldSpec {
+	return []domain.TextFieldSpec{
+		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish"},
+		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish",
+			AllowCustom: allowCustom, Options: []string{"Kult Ciemnej Budy", "Mosh pod stołem"}},
+	}
+}
+
+func TestValidateDesignTexts_BottomTitle(t *testing.T) {
+	t.Parallel()
+	var policy domain.TextPolicy
+	ok := func(name string, specs []domain.TextFieldSpec, title, want string) {
+		t.Helper()
+		out, err := domain.ValidateDesignTexts(specs, nil, map[string]string{"dog_name": "Burek", "bottom_title": title}, policy)
+		if err != nil || out["bottom_title"] != want {
+			t.Fatalf("%s: out=%v err=%v, want %q", name, out, err, want)
+		}
+	}
+	ok("option other case and spacing", bottomTitleSpecs(true), "kult ciemnej  budy", "Kult Ciemnej Budy")
+	ok("custom collapsed", bottomTitleSpecs(true), " Mój  pies ", "Mój pies")
+	ok("option without custom", bottomTitleSpecs(false), "mosh pod stołem", "Mosh pod stołem")
+	for name, tc := range map[string]struct {
+		specs  []domain.TextFieldSpec
+		input  map[string]string
+		reason string
+	}{
+		"too long":      {bottomTitleSpecs(true), map[string]string{"dog_name": "Burek", "bottom_title": strings.Repeat("a", 31)}, domain.TextReasonTooLong},
+		"charset":       {bottomTitleSpecs(true), map[string]string{"dog_name": "Burek", "bottom_title": "Hej!"}, domain.TextReasonCharset},
+		"blocked":       {bottomTitleSpecs(true), map[string]string{"dog_name": "Burek", "bottom_title": "ty kurwa"}, domain.TextReasonBlockedWord},
+		"empty":         {bottomTitleSpecs(true), map[string]string{"dog_name": "Burek", "bottom_title": ""}, domain.TextReasonMissing},
+		"missing":       {bottomTitleSpecs(true), map[string]string{"dog_name": "Burek"}, domain.TextReasonMissing},
+		"not an option": {bottomTitleSpecs(false), map[string]string{"dog_name": "Burek", "bottom_title": "Mój pies"}, domain.TextReasonNotAnOption},
+	} {
+		_, err := domain.ValidateDesignTexts(tc.specs, nil, tc.input, policy)
+		assertTextErr(t, name, err, "bottom_title", tc.reason)
+	}
+	// Options are the owner's words: exempt from the blocked list.
+	specs := bottomTitleSpecs(false)
+	specs[1].Options = []string{"Ty kurwa"}
+	ok("blocked word in an option", specs, "ty kurwa", "Ty kurwa")
+}
+
+func TestValidateDesignTexts_DogNameBlocked(t *testing.T) {
+	t.Parallel()
+	_, err := domain.ValidateDesignTexts(bottomTitleSpecs(true), nil,
+		map[string]string{"dog_name": "Kurwa", "bottom_title": "Kult Ciemnej Budy"}, domain.TextPolicy{})
+	assertTextErr(t, "dog_name", err, "dog_name", domain.TextReasonBlockedWord)
 }
 
 func TestDesign_Approve(t *testing.T) {
