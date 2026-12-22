@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"testing/fstest"
 
 	"github.com/akarso/shopanda/internal/application/hooks"
 	domainext "github.com/akarso/shopanda/internal/domain/extension"
@@ -109,8 +110,13 @@ func testApp(t *testing.T, enabled bool) *plugin.App {
 // (RegisterCommand panics on a bare App used in older unit tests).
 func initMetalDogs(t *testing.T, app *plugin.App) *metaldogs.Plugin {
 	t.Helper()
+	return initMetalDogsWith(t, app)
+}
+
+func initMetalDogsWith(t *testing.T, app *plugin.App, opts ...metaldogs.Option) *metaldogs.Plugin {
+	t.Helper()
 	reg := plugin.NewRegistry(app.Logger)
-	p := metaldogs.New()
+	p := metaldogs.New(opts...)
 	reg.Register(pluginsdk.Adapt(p))
 	summary := reg.InitAll(app)
 	if summary.Failed > 0 || summary.Initialized != 1 {
@@ -625,5 +631,15 @@ func TestPlugin_Init_Enabled_RegistersCartValidation(t *testing.T) {
 	}
 	if handlers != 1 {
 		t.Fatal("cart validation is not registered")
+	}
+}
+
+func TestNew_WithCustomizerFiles(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{"index.html": &fstest.MapFile{Data: []byte("<html></html>")}}
+	for _, p := range []*metaldogs.Plugin{metaldogs.New(), metaldogs.New(metaldogs.WithCustomizerFiles(files))} {
+		if p.Name() != metaldogs.PluginName {
+			t.Fatalf("Name() = %q", p.Name())
+		}
 	}
 }

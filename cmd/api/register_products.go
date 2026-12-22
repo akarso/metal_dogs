@@ -5,6 +5,7 @@ import (
 	"github.com/akarso/shopanda/internal/platform/plugin"
 	"github.com/akarso/shopanda/pkg/pluginsdk"
 	"github.com/akarso/shopanda/plugins/metaldogs"
+	"github.com/akarso/shopanda/storefront"
 )
 
 // registerProductPlugins is the product-owned registration hook.
@@ -29,5 +30,5 @@ func metalDogsExtra(cfg *config.Config) map[string]string {
 }
 
 func registerMetalDogs(registry *plugin.Registry) {
-	registry.Register(pluginsdk.Adapt(metaldogs.New()))
+	registry.Register(pluginsdk.Adapt(metaldogs.New(metaldogs.WithCustomizerFiles(storefront.Files))))
 }

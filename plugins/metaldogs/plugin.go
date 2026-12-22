@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"time"
 
@@ -39,6 +40,7 @@ const roleAdmin = "admin"
 
 // Plugin is the Metal Dogs Shopanda external plugin.
 type Plugin struct {
+	customizerFiles      fs.FS
 	assets               ports.AssetStore
 	uploads              *application.UploadService
 	designs              *application.DesignService
@@ -82,8 +84,23 @@ func (p *Plugin) Needs() []pluginsdk.Capability {
 	}
 }
 
+// Option configures the plugin at construction.
+type Option func(*Plugin)
+
+// WithCustomizerFiles gives the plugin the customizer page files to serve at /customize.
+// Without it the page routes are not registered (tests, CLIs).
+func WithCustomizerFiles(files fs.FS) Option {
+	return func(p *Plugin) { p.customizerFiles = files }
+}
+
 // New returns the Metal Dogs plugin.
-func New() *Plugin { return &Plugin{snapshotClock: ports.SystemClock{}} }
+func New(opts ...Option) *Plugin {
+	p := &Plugin{snapshotClock: ports.SystemClock{}}
+	for _, opt := range opts {
+		opt(p)
+	}
+	return p
+}
 
 // Name returns the stable plugin identity.
 func (p *Plugin) Name() string { return PluginName }
