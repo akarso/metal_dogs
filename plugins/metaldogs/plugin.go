@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/akarso/shopanda/pkg/extapi"
@@ -28,6 +29,12 @@ const permJobsRead = "jobs.read"
 
 // PermissionSnapshotsRead is the admin-only artwork access permission.
 const PermissionSnapshotsRead = "metaldogs.snapshots.read"
+
+// CustomizerPageRoute serves the customizer page; NoCache covers the /customize subtree.
+const CustomizerPageRoute = "GET /customize"
+
+// CustomizerAssetsRoute serves the page's files. Registered only with WithCustomizerFiles.
+const CustomizerAssetsRoute = "GET /customize/{path...}"
 
 // OrderArtworkAdminRoute is GET artwork for one order.
 const OrderArtworkAdminRoute = "GET /api/v1/admin/orders/{order_id}/artwork"
@@ -238,6 +245,9 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 	if err := mountCustomizerRoute(h, "GET /api/customizer/generation-jobs/{id}", httpapi.GetGenerationJob(p.generate)); err != nil {
 		return fmt.Errorf("metaldogs plugin: generation-jobs route: %w", err)
 	}
+	if err := mountCustomizerPage(h, p.customizerFiles, settings); err != nil {
+		return fmt.Errorf("metaldogs plugin: customizer page: %w", err)
+	}
 	if err := h.RegisterAdminRoute("GET /api/v1/admin/customizer/health", permJobsRead, httpapi.AdminHealth(jobs)); err != nil {
 		return fmt.Errorf("metaldogs plugin: admin health route: %w", err)
 	}
@@ -307,6 +317,23 @@ func (p *Plugin) jobAccess(h pluginsdk.Host) ports.JobAccess {
 		sync:  pluginsdk.NewHost(h, PluginName).Integration(PluginName),
 		names: &p.syncJobNames,
 	}
+}
+
+// mountCustomizerPage registers /customize when the composition root passed page files.
+// SecureCookie follows public_base_url: the plugin cannot see the platform's trusted-proxy check.
+func mountCustomizerPage(h pluginsdk.Host, files fs.FS, settings Settings) error {
+	if files == nil {
+		return nil
+	}
+	page := httpapi.CustomizerPage(files, httpapi.CustomizerGate{
+		Public:       settings.CustomizerPublic,
+		PreviewToken: settings.CustomizerPreviewToken,
+		SecureCookie: strings.HasPrefix(settings.PublicBaseURL, "https://"),
+	})
+	if err := h.RegisterPublicRoute(CustomizerPageRoute, page, pluginsdk.NoCache()); err != nil {
+		return err
+	}
+	return h.RegisterPublicRoute(CustomizerAssetsRoute, page)
 }
 
 func mountCustomizerRoute(h pluginsdk.Host, pattern string, handler http.Handler) error {
