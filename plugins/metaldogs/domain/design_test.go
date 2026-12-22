@@ -322,3 +322,26 @@ func TestValidateDesignTexts_UnknownKeyHasNoField(t *testing.T) {
 	_, err := domain.ValidateDesignTexts(spec, nil, map[string]string{"dog_name": "Burek", "kurwa": "x"}, domain.TextPolicy{})
 	assertTextErr(t, "unknown key", err, "", domain.TextReasonUnknownKey)
 }
+
+func TestValidateTextCharset_RefusesMiddleDotL(t *testing.T) {
+	t.Parallel()
+	for _, cs := range []string{"latin", "latin_polish", ""} {
+		for _, s := range []string{"Pa\u0140la", "PA\u013FLA"} {
+			if domain.ValidateTextCharset(s, cs) == nil {
+				t.Errorf("charset %q accepted %q", cs, s)
+			}
+		}
+	}
+}
+
+// The body has no field; the log message keeps a short quoted copy for debugging.
+func TestValidateDesignTexts_UnknownKeyMessageQuotesKey(t *testing.T) {
+	t.Parallel()
+	spec := []domain.TextFieldSpec{{Key: "dog_name", MaxLength: 12, AllowedCharset: "latin_polish"}}
+	long := "dog_nmae" + strings.Repeat("x", 60)
+	_, err := domain.ValidateDesignTexts(spec, nil, map[string]string{"dog_name": "Burek", long: "x"}, domain.TextPolicy{})
+	var te *domain.ErrInvalidTexts
+	if !errors.As(err, &te) || te.Field != "" || !strings.Contains(te.Message, `"dog_nmae`) || strings.Contains(te.Message, long) {
+		t.Fatalf("err = %#v, want message with a shortened quoted key", err)
+	}
+}

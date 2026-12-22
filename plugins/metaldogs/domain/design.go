@@ -294,8 +294,9 @@ func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, inpu
 			if _, isFixed := fixed[key]; isFixed {
 				return nil, invalidText(key, TextReasonFixedKey, "text key %q is fixed", key)
 			}
-			// Field stays empty: the key is the client's, not the template's, and is not echoed.
-			return nil, invalidText("", TextReasonUnknownKey, "unknown text key")
+			// Field stays empty: the key is the client's, not the template's, and is not echoed
+			// in the body. Message (logs only) keeps a short quoted copy for debugging.
+			return nil, invalidText("", TextReasonUnknownKey, "unknown text key %.32q", key)
 		}
 		trimmed[key] = v
 	}
@@ -403,7 +404,8 @@ func isPrintableLatinLetter(r rune) bool {
 	case r >= 0x00C0 && r <= 0x00FF:
 		return r != 0x00D7 && r != 0x00F7 // × ÷
 	case r >= 0x0100 && r <= 0x017F:
-		return r != 0x0138 && r != 0x0149 && r != 0x017F // ĸ ŉ ſ
+		// ĸ ŉ ſ, and Ŀ ŀ: they decompose to l + middle dot, which would split a word.
+		return r != 0x0138 && r != 0x0149 && r != 0x017F && r != 0x013F && r != 0x0140
 	default:
 		return false
 	}

@@ -16,20 +16,28 @@ func NormalizeText(s string) string {
 
 // FoldWord is the form blocked words are compared in: compatibility-decomposed (fullwidth
 // ｆ → f), accents and other combining marks dropped (ą → a, ù → u), lower case, and the
-// letters with no decomposition mapped by hand (ł → l, ı → i).
+// letters with no decomposition mapped by hand (ł → l, ı → i). A letter or digit keeps
+// only the letters and digits of its decomposition (ŀ → l, not l + middle dot), so it can
+// never split a word; other characters stay as they are.
 func FoldWord(s string) string {
 	var b strings.Builder
-	for _, r := range norm.NFKD.String(s) {
-		if unicode.Is(unicode.Mn, r) {
-			continue
+	for _, orig := range norm.NFC.String(s) {
+		keepWordRunesOnly := unicode.IsLetter(orig) || unicode.IsDigit(orig)
+		for _, r := range norm.NFKD.String(string(orig)) {
+			if unicode.Is(unicode.Mn, r) {
+				continue
+			}
+			if keepWordRunesOnly && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
+				continue
+			}
+			switch r = unicode.ToLower(r); r {
+			case 'ł':
+				r = 'l'
+			case 'ı':
+				r = 'i'
+			}
+			b.WriteRune(r)
 		}
-		switch r = unicode.ToLower(r); r {
-		case 'ł':
-			r = 'l'
-		case 'ı':
-			r = 'i'
-		}
-		b.WriteRune(r)
 	}
 	return b.String()
 }

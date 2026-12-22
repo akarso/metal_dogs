@@ -503,7 +503,7 @@ func TestLoadTemplate_V1YAML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.ID != "head-front-blackmetal" || def.PromptVersion != "g2b-v1" || def.Model == "" {
+	if def.ID != "head-front-blackmetal" || def.PromptVersion != "c8-v1" || def.Model == "" {
 		t.Fatalf("def = %+v", def)
 	}
 	if def.Parameters.Width != 1024 || def.DogName != "" {

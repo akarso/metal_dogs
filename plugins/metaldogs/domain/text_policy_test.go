@@ -2,6 +2,7 @@ package domain_test
 
 import (
 	"testing"
+	"unicode"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 )
@@ -74,6 +75,37 @@ func TestTextPolicy_BlockedPhrase(t *testing.T) {
 	} {
 		if got := p.BlockedWordIn(s); got != want {
 			t.Fatalf("%q = %v, want %v", s, got, want)
+		}
+	}
+}
+
+// PR #76 re-review: ŀ (L with middle dot) decomposes to l + U+00B7, which is punctuation;
+// it must not split a blocked word in two.
+func TestBlockedWordIn_MiddleDotL(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{"pierdo\u0140e", "PIERDO\u013FE", "spierda\u0140aj", "SPIERDA\u013FAJ"} {
+		if !(domain.TextPolicy{}).BlockedWordIn(s) {
+			t.Errorf("%q must be blocked", s)
+		}
+	}
+}
+
+// Every letter the charset accepts folds to letters only, so no accepted letter can
+// split a word. Catches the next ŀ.
+func TestCharsetLettersFoldToLetters(t *testing.T) {
+	t.Parallel()
+	for r := rune(0); r <= 0x2FFF; r++ {
+		if !unicode.IsLetter(r) || domain.ValidateTextCharset(string(r), "latin_polish") != nil {
+			continue
+		}
+		folded := domain.FoldWord(string(r))
+		if folded == "" {
+			t.Errorf("%U folds to nothing", r)
+		}
+		for _, f := range folded {
+			if !unicode.IsLetter(f) {
+				t.Errorf("%U folds to %q, which has non-letter %U", r, folded, f)
+			}
 		}
 	}
 }
