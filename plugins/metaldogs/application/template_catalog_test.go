@@ -255,6 +255,7 @@ func writeYAML(t *testing.T, dir, slug, prompt string) string {
 	t.Helper()
 	path := filepath.Join(dir, slug+".yaml")
 	body := `slug: ` + slug + `
+title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:

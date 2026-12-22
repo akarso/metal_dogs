@@ -22,6 +22,7 @@ erDiagram
     TEMPLATE {
         uuid id PK
         string slug
+        jsonb title "language → display title; pl required"
         enum status "draft | published | retired"
         string genre
         string style_category
@@ -164,9 +165,10 @@ Templates are declarative catalog rows in `metaldogs_templates`, authored as YAM
 | Field group | Role |
 | --- | --- |
 | `slug` + `version` | Stable identity; unique pair. Version is a positive integer, immutable once the row exists. |
+| `title` | Display title per language (`{ pl: "…" }`), shown in the customizer gallery (S1). `pl` is required; keys are 2–3 lowercase letters; each value is non-empty and at most 60 characters. Part of `content_hash`, so editing a title loads a new version. Migration `019`. |
 | `status` | `draft` (invisible to customers) → `published` → `retired`. Publish retires any prior published version for the same slug (and leftover drafts). |
 | `published_at` | Set when a row **becomes** `published` from `draft` or `retired`. Re-running publish cleanup on an already-`published` row keeps the existing stamp (`CASE WHEN status = 'published' THEN published_at ELSE now() END`). Retire does not clear the column. |
-| `content_hash` | SHA-256 of the definition body (slug, genre, style, prompts, model params, photo requirements, text fields, output config, optional relative asset paths). Same hash on reload is a no-op; a changed hash inserts `version+1` as `draft`. |
+| `content_hash` | SHA-256 of the definition body (slug, title, genre, style, prompts, model params, photo requirements, text fields, output config, optional relative asset paths). Same hash on reload is a no-op; a changed hash inserts `version+1` as `draft`. |
 | `prompt_instructions` / `model_parameters` | Server-only. Never exposed on storefront list/detail DTOs (C1). |
 | `photo_requirements` | Pose enum (`head_front`, `head_angle`, `full_body_profile`, …) plus background/lighting hints for the upload step. |
 | `text_fields` | Editable (must include `dog_name` with max length + charset) and fixed copy. Keys are trimmed before validate/hash/persist so padded `dog_name` cannot pass Validate while storing a spaced key. |

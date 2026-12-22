@@ -48,6 +48,7 @@ type PublishedOutputConfig struct {
 type PublishedTemplate struct {
 	ID                string
 	Slug              string
+	Title             map[string]string
 	Genre             string
 	StyleCategory     string
 	Version           int
@@ -71,7 +72,7 @@ func PublishedFromDomain(t domain.Template) PublishedTemplate {
 		fixed = append(fixed, PublishedFixedText{Key: f.Key, Value: f.Value})
 	}
 	return PublishedTemplate{
-		ID: t.ID, Slug: t.Slug, Genre: t.Genre, StyleCategory: t.StyleCategory,
+		ID: t.ID, Slug: t.Slug, Title: copyTitle(t.Title), Genre: t.Genre, StyleCategory: t.StyleCategory,
 		Version: t.Version, PublishedAt: t.PublishedAt,
 		PhotoRequirements: PublishedPhotoRequirements{
 			Pose: t.PhotoRequirements.Pose, BackgroundHint: t.PhotoRequirements.BackgroundHint,
@@ -87,4 +88,15 @@ func PublishedFromDomain(t domain.Template) PublishedTemplate {
 			},
 		},
 	}
+}
+
+func copyTitle(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }

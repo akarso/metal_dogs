@@ -53,6 +53,14 @@ func (s *TemplateStore) InsertDraft(ctx context.Context, t domain.Template) erro
 	if err != nil {
 		return err
 	}
+	title := t.Title
+	if title == nil {
+		title = map[string]string{}
+	}
+	titleJSON, err := json.Marshal(title)
+	if err != nil {
+		return err
+	}
 	var refAsset, thumbAsset any
 	if t.ReferenceAssetID != "" {
 		refAsset = t.ReferenceAssetID
@@ -65,17 +73,17 @@ func (s *TemplateStore) InsertDraft(ctx context.Context, t domain.Template) erro
 			id, slug, status, genre, style_category, version, content_hash,
 			prompt_instructions, model_parameters, photo_requirements, text_fields, output_config,
 			reference_asset_id, thumbnail_asset_id, reference_pattern_path, thumbnail_path,
-			created_at, published_at
+			created_at, published_at, title
 		) VALUES (
 			$1,$2,$3,$4,$5,$6,$7,
 			$8::jsonb,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,
 			$13,$14,$15,$16,
-			COALESCE($17, now()), NULL
+			COALESCE($17, now()), NULL, $18::jsonb
 		)
 	`, t.ID, t.Slug, domain.TemplateDraft, t.Genre, t.StyleCategory, t.Version, t.ContentHash,
 		prompt, model, photo, texts, out,
 		refAsset, thumbAsset, t.ReferencePatternPath, t.ThumbnailPath,
-		nullTime(t.CreatedAt),
+		nullTime(t.CreatedAt), titleJSON,
 	)
 	if err != nil {
 		var pgErr *pgconn.PgError
@@ -141,7 +149,7 @@ func (s *TemplateStore) PublishedBySlug(ctx context.Context, slug string) (domai
 const publicTemplateColumns = `
 	id, slug, genre, style_category, version,
 	photo_requirements, text_fields, output_config,
-	published_at
+	published_at, title
 `
 
 func (s *TemplateStore) ListPublished(ctx context.Context, genre string) ([]ports.PublishedTemplate, error) {
@@ -395,7 +403,7 @@ const templateColumns = `
 	id, slug, status, genre, style_category, version, content_hash,
 	prompt_instructions, model_parameters, photo_requirements, text_fields, output_config,
 	reference_asset_id, thumbnail_asset_id, reference_pattern_path, thumbnail_path,
-	created_at, published_at
+	created_at, published_at, title
 `
 
 type scannable interface {
@@ -416,12 +424,12 @@ func (s *TemplateStore) scanOne(ctx context.Context, q rowQuerier, query string,
 func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 	var id, slug, genre, style string
 	var version int
-	var photo, texts, out []byte
+	var photo, texts, out, title []byte
 	var publishedAt sql.NullTime
 	err := row.Scan(
 		&id, &slug, &genre, &style, &version,
 		&photo, &texts, &out,
-		&publishedAt,
+		&publishedAt, &title,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -446,6 +454,9 @@ func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 		ID: id, Slug: slug, Genre: genre, StyleCategory: style, Version: version,
 		PhotoRequirements: photoD, TextFields: textsD, OutputConfig: outD,
 	}
+	if err := json.Unmarshal(title, &rowT.Title); err != nil {
+		return ports.PublishedTemplate{}, err
+	}
 	if publishedAt.Valid {
 		ts := publishedAt.Time.UTC()
 		rowT.PublishedAt = &ts
@@ -455,14 +466,14 @@ func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 
 func scanTemplate(row scannable) (domain.Template, error) {
 	var t domain.Template
-	var prompt, model, photo, texts, out []byte
+	var prompt, model, photo, texts, out, title []byte
 	var refAsset, thumbAsset sql.NullString
 	var publishedAt sql.NullTime
 	err := row.Scan(
 		&t.ID, &t.Slug, &t.Status, &t.Genre, &t.StyleCategory, &t.Version, &t.ContentHash,
 		&prompt, &model, &photo, &texts, &out,
 		&refAsset, &thumbAsset, &t.ReferencePatternPath, &t.ThumbnailPath,
-		&t.CreatedAt, &publishedAt,
+		&t.CreatedAt, &publishedAt, &title,
 	)
 	if err != nil {
 		if err == sql.ErrNoRows {
@@ -483,6 +494,9 @@ func scanTemplate(row scannable) (domain.Template, error) {
 		return domain.Template{}, err
 	}
 	if err := json.Unmarshal(out, &t.OutputConfig); err != nil {
+		return domain.Template{}, err
+	}
+	if err := json.Unmarshal(title, &t.Title); err != nil {
 		return domain.Template{}, err
 	}
 	if refAsset.Valid {

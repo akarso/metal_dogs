@@ -11,6 +11,7 @@ import (
 func validTemplate() domain.Template {
 	return domain.Template{
 		Slug:          "head-front-blackmetal",
+		Title:         map[string]string{"pl": "Test"},
 		Genre:         "black_metal",
 		StyleCategory: "head_portrait",
 		PromptInstructions: domain.PromptInstructions{
@@ -156,6 +157,7 @@ func TestFileDefinition_OmitsMonochromeDefaultsTrue(t *testing.T) {
 	t.Parallel()
 	def := domain.FileDefinition{
 		Slug:          "head-front-test",
+		Title:         map[string]string{"pl": "Test"},
 		Genre:         "g",
 		StyleCategory: "s",
 		PromptInstructions: domain.PromptInstructions{
@@ -196,5 +198,68 @@ func TestTemplate_ContentHash_NilFixedEqualsEmpty(t *testing.T) {
 	}
 	if ha != hb {
 		t.Fatalf("nil vs empty fixed must hash equal: %s vs %s", ha, hb)
+	}
+}
+
+func TestTemplate_Validate_Title(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		title   map[string]string
+		wantErr string
+	}{
+		{name: "missing pl", title: map[string]string{"en": "Front"}, wantErr: "title.pl required"},
+		{name: "nil", title: nil, wantErr: "title.pl required"},
+		{name: "blank pl", title: map[string]string{"pl": "   "}, wantErr: "title.pl required"},
+		{name: "pl too long", title: map[string]string{"pl": strings.Repeat("ą", 61)}, wantErr: "title.pl"},
+		{name: "pl at limit", title: map[string]string{"pl": strings.Repeat("ą", 60)}},
+		{name: "upper key", title: map[string]string{"pl": "Portret", "PL": "x"}, wantErr: "title language"},
+		{name: "long key", title: map[string]string{"pl": "Portret", "pol1": "x"}, wantErr: "title language"},
+		{name: "empty en", title: map[string]string{"pl": "Portret", "en": ""}, wantErr: "title.en"},
+		{name: "pl and en", title: map[string]string{"pl": "Portret z przodu", "en": "Front portrait"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tpl := validTemplate()
+			tpl.Title = tc.title
+			err := tpl.Validate()
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatalf("Validate() = %v, want nil", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Validate() = %v, want error containing %q", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestTemplate_ContentHash_TitleChanges(t *testing.T) {
+	t.Parallel()
+	a, b, a2 := validTemplate(), validTemplate(), validTemplate()
+	a.Title = map[string]string{"pl": "A"}
+	b.Title = map[string]string{"pl": "B"}
+	a2.Title = map[string]string{"pl": "A"}
+	ha, err := a.ContentHashDigest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	hb, _ := b.ContentHashDigest()
+	ha2, _ := a2.ContentHashDigest()
+	if ha == hb {
+		t.Fatal("different titles hash equal")
+	}
+	if ha != ha2 {
+		t.Fatal("same title hashes differ")
+	}
+}
+
+func TestFileDefinition_ToTemplate_TrimsTitle(t *testing.T) {
+	t.Parallel()
+	got := domain.FileDefinition{Title: map[string]string{" pl ": "  Portret  "}}.ToTemplate()
+	if got.Title["pl"] != "Portret" {
+		t.Fatalf("Title = %#v, want pl=Portret", got.Title)
 	}
 }

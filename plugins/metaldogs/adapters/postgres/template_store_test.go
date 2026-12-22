@@ -210,6 +210,7 @@ func TestTemplateStore_ListPublished_AndGetByID(t *testing.T) {
 
 func minimalYAML(slug, prompt string) string {
 	return `slug: ` + slug + `
+title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:
@@ -234,4 +235,50 @@ output_config:
   monochrome: true
   print_area: { x: 0, y: 0, width: 1024, height: 1024 }
 `
+}
+
+func loadTitledDraft(t *testing.T, cat *application.TemplateCatalog, slug string) {
+	t.Helper()
+	body := strings.Replace(minimalYAML(slug, "prompt"), `title: { pl: "Test" }`, `title: { pl: "Portret z przodu", en: "Front portrait" }`, 1)
+	path := filepath.Join(t.TempDir(), slug+".yaml")
+	if err := os.WriteFile(path, []byte(body), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cat.LoadDraft(context.Background(), path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestTemplateStore_TitleRoundTrip(t *testing.T) {
+	db := testutil.OpenIsolated(t, "templates_title")
+	store := postgres.NewTemplateStore(db)
+	cat := &application.TemplateCatalog{Store: store, IDs: ports.UUIDGenerator{}}
+	loadTitledDraft(t, cat, "tpl-title")
+	got, ok, err := store.GetBySlugVersion(context.Background(), "tpl-title", 1)
+	if err != nil || !ok {
+		t.Fatalf("get: ok=%v err=%v", ok, err)
+	}
+	if got.Title["pl"] != "Portret z przodu" || got.Title["en"] != "Front portrait" || len(got.Title) != 2 {
+		t.Fatalf("Title = %#v", got.Title)
+	}
+}
+
+func TestTemplateStore_PublishedTitle(t *testing.T) {
+	db := testutil.OpenIsolated(t, "templates_pub_title")
+	store := postgres.NewTemplateStore(db)
+	cat := &application.TemplateCatalog{Store: store, IDs: ports.UUIDGenerator{}}
+	ctx := context.Background()
+	loadTitledDraft(t, cat, "tpl-title")
+	pub, err := cat.Publish(ctx, "tpl-title", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	all, err := store.ListPublished(ctx, "")
+	if err != nil || len(all) != 1 || all[0].Title["pl"] != "Portret z przodu" {
+		t.Fatalf("list = %+v err=%v", all, err)
+	}
+	one, ok, err := store.GetPublishedByID(ctx, pub.ID)
+	if err != nil || !ok || one.Title["pl"] != "Portret z przodu" {
+		t.Fatalf("get = %+v ok=%v err=%v", one, ok, err)
+	}
 }

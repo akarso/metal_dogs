@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Template status values (snake_case).
@@ -43,6 +44,7 @@ var slugRE = regexp.MustCompile(`^[a-z0-9]+(?:-[a-z0-9]+)*$`)
 type Template struct {
 	ID                   string
 	Slug                 string
+	Title                map[string]string // display title per language; pl required
 	Status               string
 	Genre                string
 	StyleCategory        string
@@ -129,6 +131,7 @@ type FileOutputConfig struct {
 // FileDefinition is the on-disk YAML/JSON shape (no status/version/id).
 type FileDefinition struct {
 	Slug                 string             `json:"slug" yaml:"slug"`
+	Title                map[string]string  `json:"title" yaml:"title"`
 	Genre                string             `json:"genre" yaml:"genre"`
 	StyleCategory        string             `json:"style_category" yaml:"style_category"`
 	PromptInstructions   PromptInstructions `json:"prompt_instructions" yaml:"prompt_instructions"`
@@ -148,6 +151,7 @@ func (d FileDefinition) ToTemplate() Template {
 	}
 	t := Template{
 		Slug:               strings.TrimSpace(d.Slug),
+		Title:              trimTitle(d.Title),
 		Genre:              strings.TrimSpace(d.Genre),
 		StyleCategory:      strings.TrimSpace(d.StyleCategory),
 		PromptInstructions: d.PromptInstructions,
@@ -169,6 +173,17 @@ func (d FileDefinition) ToTemplate() Template {
 	return t
 }
 
+func trimTitle(in map[string]string) map[string]string {
+	if in == nil {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[strings.TrimSpace(k)] = strings.TrimSpace(v)
+	}
+	return out
+}
+
 // NormalizeForHash ensures nil slices become empty so omitted vs [] hash identically.
 func (t *Template) NormalizeForHash() {
 	if t.TextFields.Editable == nil {
@@ -176,6 +191,9 @@ func (t *Template) NormalizeForHash() {
 	}
 	if t.TextFields.Fixed == nil {
 		t.TextFields.Fixed = []FixedText{}
+	}
+	if t.Title == nil {
+		t.Title = map[string]string{}
 	}
 }
 
@@ -193,6 +211,9 @@ func (t *Template) NormalizeTextKeys() {
 func (t Template) Validate() error {
 	if !slugRE.MatchString(t.Slug) {
 		return fmt.Errorf("template: invalid slug %q (want lowercase kebab-case)", t.Slug)
+	}
+	if err := validateTitle(t.Title); err != nil {
+		return err
 	}
 	if strings.TrimSpace(t.Genre) == "" {
 		return fmt.Errorf("template: genre required")
@@ -290,9 +311,34 @@ func (t Template) Validate() error {
 	return nil
 }
 
+// MaxTitleLength caps each display title, in characters.
+const MaxTitleLength = 60
+
+var titleLangRE = regexp.MustCompile(`^[a-z]{2,3}$`)
+
+func validateTitle(title map[string]string) error {
+	if strings.TrimSpace(title["pl"]) == "" {
+		return fmt.Errorf("template: title.pl required")
+	}
+	for lang, text := range title {
+		if !titleLangRE.MatchString(lang) {
+			return fmt.Errorf("template: title language %q (want 2-3 lowercase letters)", lang)
+		}
+		text = strings.TrimSpace(text)
+		if text == "" {
+			return fmt.Errorf("template: title.%s must not be empty", lang)
+		}
+		if utf8.RuneCountInString(text) > MaxTitleLength {
+			return fmt.Errorf("template: title.%s longer than %d characters", lang, MaxTitleLength)
+		}
+	}
+	return nil
+}
+
 // hashPayload is the canonical subset hashed for content_hash (excludes id/status/version/timestamps/asset ids).
 type hashPayload struct {
 	Slug                 string             `json:"slug"`
+	Title                map[string]string  `json:"title"`
 	Genre                string             `json:"genre"`
 	StyleCategory        string             `json:"style_category"`
 	PromptInstructions   PromptInstructions `json:"prompt_instructions"`
@@ -309,6 +355,7 @@ func (t Template) ContentHashDigest() (string, error) {
 	t.NormalizeForHash()
 	payload := hashPayload{
 		Slug:                 t.Slug,
+		Title:                t.Title,
 		Genre:                t.Genre,
 		StyleCategory:        t.StyleCategory,
 		PromptInstructions:   t.PromptInstructions,

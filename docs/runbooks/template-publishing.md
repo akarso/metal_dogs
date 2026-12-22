@@ -11,7 +11,7 @@ Templates are declarative definitions (see `docs/architecture/domain-model.md`) 
 
 ## Procedure: add a template
 
-1. Author the definition file under `plugins/metaldogs/templates/<slug>.yaml` with: genre, style, optional reference/thumbnail relative paths, prompt instructions + parameters, photo requirements, text fields, output config.
+1. Author the definition file under `plugins/metaldogs/templates/<slug>.yaml` with: a display `title` (`title: { pl: "…" }`; `pl` required, at most 60 characters), genre, style, optional reference/thumbnail relative paths, prompt instructions + parameters, photo requirements, text fields, output config.
 2. Upload the reference pattern and thumbnail assets when the asset ingest path exists (FKs stay null until then).
 3. Validate:
 
@@ -48,10 +48,16 @@ Default publish takes the **highest-version draft**. Publishing always runs the 
 
 ## Procedure: change a published template
 
+Editing only the `title` is a change too: the hash covers it, so the fix loads as version N+1 and needs a publish.
+
 1. Edit the file; content hash changes.
 2. Validate and test as above.
 3. `metaldogs:templates load` → creates version N+1 as `draft` when no draft already has that `content_hash` (matching published/retired hashes do **not** count as a no-op).
 4. Publish N+1 → prior published and other drafts become `retired`; existing designs pinned to older versions continue to work.
+
+## Rollout note: title field (S1, migration `019`)
+
+Rows loaded before migration `019` have no title, and the public API shows their slug instead. After deploying, run `load` then `publish` for each slug that has a published row, so the gallery shows the Polish title. A definition file without `title.pl` no longer validates or loads.
 
 ## Procedure: retire a template
 
