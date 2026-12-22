@@ -210,6 +210,7 @@ func TestTemplateStore_ListPublished_AndGetByID(t *testing.T) {
 
 func minimalYAML(slug, prompt string) string {
 	return `slug: ` + slug + `
+title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:

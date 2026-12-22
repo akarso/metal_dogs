@@ -1396,6 +1396,7 @@ func loadTemplateFile(t *testing.T, cat *application.TemplateCatalog, slug, prom
 
 func snapshotTemplateYAML(slug, prompt string) string {
 	return fmt.Sprintf(`slug: %s
+title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:
