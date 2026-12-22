@@ -62,7 +62,8 @@ Editing only the `title` is a change too: the hash covers it, so the fix loads a
 Template files now give `prompt_instructions.white` and `prompt_instructions.black` (the old single `text` no longer loads) and two editable fields with roles: `dog_name` (`role: top_name`) and `bottom_title` (`role: bottom_title`, with `options` and `allow_custom`). No migration: both live in jsonb columns.
 
 - Rows stored before G2b keep serving and generating; their single prompt is used as the white prompt.
-- `publish` re-validates the stored row, so a pre-G2b draft or retired version is refused with `cannot be published: … (reload the template file)`. After this change you can roll back only to a G2b version.
+- `publish` re-validates the stored row, so a pre-G2b draft or retired version is refused with `cannot be published: … (reload the template file)`. While G2b is deployed you can roll back only to a G2b version.
+- Reverting the G2b code after G2b rows are published breaks generation and design create for those rows. Revert the code, then `publish -slug <slug> -version <pre-G2b version>` for every slug. Designs pinned to a G2b version do not generate until you roll forward again.
 - After deploying, run `load` then `publish` for each slug, so every published row has both inks and the titles before C8 starts using them.
 - The titles in the five spike files were drafted for review; the owner may edit them (any edit is a new version).
 

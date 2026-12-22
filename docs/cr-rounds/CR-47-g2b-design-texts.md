@@ -40,7 +40,8 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 ## Flags / migrations / rollback
 
 - No flag, no migration.
-- After deploy, `load` and `publish` each template again (runbook). Rollback to a pre-G2b version is refused from now on; revert the PR to go back.
+- After deploy, `load` and `publish` each template again (runbook).
+- Rollback: once G2b rows are published, reverting the code alone breaks the site. The old code finds no prompt in a G2b row (generation fails with `empty prompt`) and requires `bottom_title` on design create, which its DTO does not show. To go back: revert the PR, then `publish -slug <slug> -version <pre-G2b version>` for every slug (the old publish does not re-validate). Designs already pinned to a G2b version will not generate until the change is rolled forward again. While this change is deployed, a pre-G2b version cannot be published.
 
 ## Documentation updated (checklist pasted)
 
@@ -58,3 +59,4 @@ One PR, no migration (both fields live in jsonb columns), nothing visible to cus
 
 - C8: take the ink from the design, accept `bottom_title` (options or custom text, blocked-words list), return the options in the template DTO.
 - G6: check the black prompts on the real provider; they were never run on one.
+- C8: designs created before C8 have no `bottom_title`; decide a default (for example the first option) or exempt them, so a later text change or render does not fail.
