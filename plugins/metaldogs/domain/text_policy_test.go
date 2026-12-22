@@ -90,22 +90,51 @@ func TestBlockedWordIn_MiddleDotL(t *testing.T) {
 	}
 }
 
-// Every letter the charset accepts folds to letters only, so no accepted letter can
-// split a word. Catches the next ŀ.
-func TestCharsetLettersFoldToLetters(t *testing.T) {
+// Every letter a charset accepts folds to plain a–z, so a lookalike (ø for o, ħ for h)
+// can never get a blocked word past the list. Fails on any letter added to a charset
+// without a fold. Bound: the charsets end at U+017F; widen 0x2FFF if they ever grow.
+func TestCharsetLettersFoldToPlainLatin(t *testing.T) {
 	t.Parallel()
-	for r := rune(0); r <= 0x2FFF; r++ {
-		if !unicode.IsLetter(r) || domain.ValidateTextCharset(string(r), "latin_polish") != nil {
-			continue
-		}
-		folded := domain.FoldWord(string(r))
-		if folded == "" {
-			t.Errorf("%U folds to nothing", r)
-		}
-		for _, f := range folded {
-			if !unicode.IsLetter(f) {
-				t.Errorf("%U folds to %q, which has non-letter %U", r, folded, f)
+	for _, cs := range []string{"", "latin", "latin_polish"} {
+		for r := rune(0); r <= 0x2FFF; r++ {
+			if !unicode.IsLetter(r) || domain.ValidateTextCharset(string(r), cs) != nil {
+				continue
 			}
+			folded := domain.FoldWord(string(r))
+			if folded == "" {
+				t.Errorf("charset %q: %U folds to nothing", cs, r)
+			}
+			for _, f := range folded {
+				if f < 'a' || f > 'z' {
+					t.Errorf("charset %q: %U folds to %q, not plain a-z", cs, r, folded)
+					break
+				}
+			}
+		}
+	}
+}
+
+// PR #76 re-review 2: letters with a stroke or ligatures have no decomposition.
+func TestBlockedWordIn_StrokeLetters(t *testing.T) {
+	t.Parallel()
+	for _, s := range []string{
+		"pierdøle", "PIERDØLE", "kurwø", "ciøta", "pierđole", "PIERĐOLE", "pierðole",
+		"cħuj", "CĦUJ", "sħit", "SĦIT", "kuŧas", "KUŦAS",
+	} {
+		if !(domain.TextPolicy{}).BlockedWordIn(s) {
+			t.Errorf("%q must be blocked", s)
+		}
+	}
+}
+
+func TestFoldWord_StrokeLettersAndLigatures(t *testing.T) {
+	t.Parallel()
+	for in, want := range map[string]string{
+		"Søren": "soren", "Đorđe": "dorde", "Ærø": "aero", "Œuvre": "oeuvre",
+		"Straße": "strasse", "Þór": "thor", "Ŋ": "n", "Ħ": "h", "Ŧ": "t", "ð": "d",
+	} {
+		if got := domain.FoldWord(in); got != want {
+			t.Errorf("FoldWord(%q) = %q, want %q", in, got, want)
 		}
 	}
 }

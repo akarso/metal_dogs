@@ -16,7 +16,7 @@ func NormalizeText(s string) string {
 
 // FoldWord is the form blocked words are compared in: compatibility-decomposed (fullwidth
 // ｆ → f), accents and other combining marks dropped (ą → a, ù → u), lower case, and the
-// letters with no decomposition mapped by hand (ł → l, ı → i). A letter or digit keeps
+// letters with no decomposition mapped by hand (ł → l, ø → o, æ → ae; see handFolds). A letter or digit keeps
 // only the letters and digits of its decomposition (ŀ → l, not l + middle dot), so it can
 // never split a word; other characters stay as they are.
 func FoldWord(s string) string {
@@ -30,16 +30,24 @@ func FoldWord(s string) string {
 			if keepWordRunesOnly && !unicode.IsLetter(r) && !unicode.IsDigit(r) {
 				continue
 			}
-			switch r = unicode.ToLower(r); r {
-			case 'ł':
-				r = 'l'
-			case 'ı':
-				r = 'i'
+			r = unicode.ToLower(r)
+			if plain, ok := handFolds[r]; ok {
+				b.WriteString(plain)
+				continue
 			}
 			b.WriteRune(r)
 		}
 	}
 	return b.String()
+}
+
+// handFolds are the letters the charsets accept that have no decomposition (strokes,
+// ligatures, old letters), mapped to the plain letters they read as on a print: kurwø,
+// pierđole and cħuj must match their entries. TestCharsetLettersFoldToPlainLatin fails on
+// any accepted letter missing here.
+var handFolds = map[rune]string{
+	'ł': "l", 'ı': "i", 'ø': "o", 'đ': "d", 'ð': "d", 'ħ': "h", 'ŧ': "t", 'ŋ': "n",
+	'æ': "ae", 'œ': "oe", 'ß': "ss", 'þ': "th",
 }
 
 func splitWords(s string) []string {
