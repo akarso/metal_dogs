@@ -7,7 +7,7 @@ import (
 	"io/fs"
 )
 
-//go:embed index.html
+//go:embed index.html css js
 var embedded embed.FS
 
 // Files holds the page files served under /customize. Tests and the README are not embedded.

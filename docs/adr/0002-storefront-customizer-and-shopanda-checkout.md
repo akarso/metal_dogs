@@ -1,6 +1,6 @@
 # ADR-0002: Custom vanilla-JS customizer; Shopanda SSR for cart and checkout
 
-- **Status:** Proposed (to be Accepted at close of `S1` and `E3`)
+- **Status:** Accepted (2026-12-22, at close of `S1`, [CR-46](../cr-rounds/CR-46-s1-shell-gallery.md); `E3` closed earlier)
 - **Date:** 2026-10-15
 - **Related slices:** `S1`–`S6`, `E2`, `E3`
 - **Related ADRs:** [ADR-0001](0001-metal-dogs-as-shopanda-external-plugin.md), [ADR-0007](0007-guest-design-ownership-tokens.md)
@@ -13,7 +13,7 @@ Building our own cart, checkout, address, payment, and order-confirmation pages 
 
 ## Decision
 
-1. The **customizer** (genre → template → texts → photo → generation → preview → approve → size) is a standalone vanilla HTML/CSS/JS application under `storefront/`, served from the **same origin** as Shopanda at `/customize` (via a plugin public route or the reverse proxy; chosen in `S1`).
+1. The **customizer** (genre → template → texts → photo → generation → preview → approve → size) is a standalone vanilla HTML/CSS/JS application under `storefront/`, served from the **same origin** as Shopanda at `/customize`. Chosen in `S1`: a plugin public route serves the files embedded from `storefront/` (`cmd/api` passes `storefront.Files` with `metaldogs.WithCustomizerFiles`). Until `plugins.metaldogs.customizer_public` is true the page needs a preview token.
 2. **Cart, checkout, payment, and order pages are Shopanda's SSR pages.** After "add to cart" the customer is redirected to Shopanda's cart. The only customisation of those pages is optional: a design thumbnail in the cart line and confirmation via UI slots, if the slot API supports it.
 3. The customizer talks only to `/api/customizer/*`. It never calls the AI provider, storage, or POD directly and holds no credentials.
 4. "Headless" is interpreted as: the customizer is a client of the plugin's REST API; it does not mean every page must be custom.
@@ -36,5 +36,5 @@ Building our own cart, checkout, address, payment, and order-confirmation pages 
 
 ## Compliance
 
-- No fetch to a non-same-origin host in `storefront/` (grep check in CI).
+- No `http://`, `https://` or protocol-relative `//host` URL in `storefront/index.html`, `css/` or `js/`: `storefront/test/no_external_urls.test.js`, run by `go test ./storefront/` in `scripts/ci/unit.sh`. The page CSP (`default-src 'self'; img-src 'self' data:`) blocks other origins at runtime.
 - No framework dependency in `storefront/` without a superseding ADR.

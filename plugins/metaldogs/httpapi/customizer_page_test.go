@@ -13,7 +13,7 @@ import (
 	"github.com/akarso/shopanda/plugins/metaldogs/httpapi"
 )
 
-const wantCSP = "default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+const wantCSP = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
 
 func TestCustomizerPage_Gate(t *testing.T) {
 	t.Parallel()

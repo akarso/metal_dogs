@@ -92,7 +92,7 @@ Gallery content (owner's choice B, 2026-12-22): a display title in the template,
   - Otherwise, `?preview=<token>` equal to the configured token (constant-time compare): serve, and set cookie `md_customizer_preview` = SHA-256 hex of the token, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` when the request is https.
   - Otherwise, that cookie equal to the hash of the configured token: serve.
   - Otherwise `404` with the same body as an unknown path. A configured-but-wrong token and no token look the same.
-- Every `/customize` response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. `img-src https:` admits future signed image URLs from object storage.
+- Every `/customize` response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'` and `X-Content-Type-Options: nosniff`. (As shipped after review: `form-action` added in PR #73; `img-src https:` dropped in PR #74 because the S1 page loads no images. C1b widens `img-src` to the storage host.)
 - `/api/customizer/*` keeps its current access (plugin enabled). The gate hides the page, not the API; the API is already dark behind the plugin switch.
 - `.github/scripts/check-upstream-deviations.sh` adds `storefront` to its ignored trees and drops the two `storefront/` rows. `docs/architecture/overview.md` matches (ignored-trees sentence and deviation table).
 
@@ -120,8 +120,9 @@ Behaviour:
   - hints are free text in the domain; the values in use get labels: `background_hint` `plain` "Gładkie tło"; `lighting_hint` `even` "Równe światło", `directional` "Światło z boku", `harsh` "Mocne światło";
   - an unknown hint adds no badge. A template author who adds a new hint value adds one label line. *(Builder call.)*
 - Choosing a card marks it selected and shows "Wybrano: <title>" with "Zmień". There is no next step yet; the copy says the next step is coming.
+- Browsing another genre keeps the choice: "Wybrano: <title>" stays and only "Zmień" clears it. On reload the open genre is restored; if it is no longer published, the chosen design's genre opens. *(Builder call after review, PR #74; [CR-46](../../cr-rounds/CR-46-s1-shell-gallery.md).)*
 - States: loading; error with "Spróbuj ponownie" (retries the request); empty list ("Brak dostępnych projektów"); a genre with no templates cannot occur (genres come from templates).
-- Reload: restores genre and selection when the template is still published; a stored id no longer in the list clears the selection and keeps the genre if it still exists.
+- Reload: restores genre and selection when the template is still published (the selection may belong to another genre than the open one); a stored id no longer in the list clears the selection and keeps the genre if it still exists.
 - Accessibility baseline (hardening is S6): genre buttons with `aria-pressed`; gallery is a list; visible focus; status area is `aria-live="polite"`; buttons are real `<button>` elements.
 
 ### 4. Tests
@@ -130,7 +131,7 @@ Behaviour:
 - A node test scans `storefront/js` and `index.html` for absolute `http://` or `https://` URLs and fails on any (ADR-0002 compliance).
 - Go: gate table (public on; off with no token 404; right token 200 and cookie set; cookie 200; wrong token 404; wrong cookie 404; token setting absent and `?preview=` given 404); short token fails Init; route absent without files and when the plugin is disabled; CSP and nosniff on 200 and 404; embedded files include `index.html`.
 - Go: title validation table, hash changes with title, migration, store round trip, DTO `title` and slug fallback.
-- CI: a step in `ci.yml` runs `node --test storefront/test/` on the job's Node 22. `AGENTS.md` lists the command.
+- CI: `go test ./storefront/` runs `node --test` inside `storefront/` (fatal when node is missing), so `scripts/ci/unit.sh` covers it on the job's Node 22 with no `ci.yml` step. `AGENTS.md` lists the command.
 
 ### 5. Delivery
 

@@ -1,0 +1,214 @@
+/* Metal Dogs customizer: plain dark, mobile-first, system fonts, no external assets. */
+:root {
+  --bg: #0d0d0f;
+  --surface: #18181c;
+  --surface-2: #232329;
+  --text: #f2f2f2;
+  --muted: #a6a6ad;
+  --accent: #e8e8e8;
+  --focus: #ffcc33;
+  --radius: 10px;
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.site-header,
+main {
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: 1rem;
+}
+
+.brand {
+  margin: 0;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+h1 {
+  margin: 0.25rem 0 0.5rem;
+  font-size: 1.6rem;
+  line-height: 1.2;
+}
+
+h2 {
+  font-size: 1.15rem;
+  margin: 1.5rem 0 0.75rem;
+}
+
+.lead,
+.hint {
+  color: var(--muted);
+  margin: 0 0 0.75rem;
+}
+
+.status:empty {
+  display: none;
+}
+
+.status {
+  padding: 0.75rem 1rem;
+  background: var(--surface);
+  border-radius: var(--radius);
+  margin-bottom: 0.75rem;
+}
+
+.button {
+  appearance: none;
+  font: inherit;
+  font-weight: 600;
+  min-height: 44px;
+  padding: 0.5rem 1.1rem;
+  border-radius: 999px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  cursor: pointer;
+}
+
+.button-secondary,
+.genre {
+  background: transparent;
+  color: var(--text);
+}
+
+.button:focus-visible,
+.genre:focus-visible,
+.selection:focus-visible {
+  outline: 3px solid var(--focus);
+  outline-offset: 3px;
+}
+
+.genres {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.genre[aria-pressed="true"],
+.card .button[aria-pressed="true"] {
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.card .button[aria-pressed="false"] {
+  background: transparent;
+  color: var(--text);
+}
+
+.gallery {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 1rem;
+}
+
+.card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 0.75rem;
+  background: var(--surface);
+  border: 2px solid transparent;
+  border-radius: var(--radius);
+}
+
+.card.is-selected {
+  border-color: var(--accent);
+}
+
+.placeholder {
+  aspect-ratio: 1 / 1;
+  border-radius: calc(var(--radius) - 4px);
+  background: repeating-linear-gradient(45deg, var(--surface-2), var(--surface-2) 12px, var(--surface) 12px, var(--surface) 24px);
+}
+
+.card-title {
+  margin: 0;
+  font-size: 1.05rem;
+  overflow-wrap: anywhere;
+}
+
+.badges {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.badge {
+  font-size: 0.8rem;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--muted);
+}
+
+.card .button {
+  margin-top: auto;
+  align-self: flex-start;
+}
+
+.selection {
+  margin-top: 1.5rem;
+  padding: 1rem;
+  background: var(--surface);
+  border-radius: var(--radius);
+}
+
+.selection-title {
+  font-weight: 700;
+  margin: 0 0 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+@media (min-width: 560px) {
+  .gallery {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
+@media (min-width: 900px) {
+  .gallery {
+    grid-template-columns: repeat(3, 1fr);
+  }
+
+  h1 {
+    font-size: 2rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    scroll-behavior: auto !important;
+  }
+}

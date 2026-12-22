@@ -57,7 +57,7 @@ Published catalog only. Drafts and retired versions never appear. Responses omit
 
 `title` is the template's Polish display title (`title.pl`). A row with no Polish title (loaded before migration `019`) returns its `slug` instead. Other languages are stored but not served yet (track I).
 
-`thumbnail_url` stays `null` until asset ingest maps `thumbnail_asset_id` to a signed GET (C5 / later). Never derived from authoring `thumbnail_path`.
+`thumbnail_url` stays `null` until asset ingest maps `thumbnail_asset_id` to a signed GET (C1b, proposed in [CR-46](../cr-rounds/CR-46-s1-shell-gallery.md)). The S1 gallery shows a placeholder while it is `null`. Never derived from authoring `thumbnail_path`.
 
 ### Errors
 

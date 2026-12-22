@@ -35,6 +35,8 @@ go build -o app ./cmd/api
 
 go test ./plugins/ -run ImportBoundary -count=1
 go test ./plugins/metaldogs/... -count=1
+go test ./storefront/ -count=1   # embedded page files + node tests (needs Node 22.7+)
+(cd storefront && node --test)   # page tests alone; no npm, no package.json
 bash .github/scripts/check-product-docs-links.sh
 
 # G0/G2 offline eval (plugin enabled; media optional):
