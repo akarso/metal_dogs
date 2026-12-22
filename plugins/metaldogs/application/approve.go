@@ -70,6 +70,10 @@ func (s *DesignService) Approve(ctx context.Context, designID, bearerToken strin
 	if !ok || job.Status != domain.JobSucceeded || job.DesignID != d.ID || job.ArtworkAssetID == "" {
 		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "latest job not succeeded with artwork"}
 	}
+	// The version copies the design's tee colour; the artwork was drawn in the job's ink.
+	if wantInk, _ := domain.InkFor(domain.EffectiveTeeColour(d.TeeColour)); domain.EffectiveInk(job.Ink) != wantInk {
+		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "latest job ink does not match the tee colour"}
+	}
 	if strings.TrimSpace(job.Provider) == "" || strings.TrimSpace(job.Model) == "" || strings.TrimSpace(job.PromptVersion) == "" {
 		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "generation metadata incomplete"}
 	}

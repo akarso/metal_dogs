@@ -112,7 +112,7 @@ func (m *genJobRepo) BeginGenerating(_ context.Context, j domain.GenerationJob, 
 	if !ok || !cur.CanRequestGeneration() {
 		return ports.ErrDesignConflict
 	}
-	if cur.GenerationAttempts != expectedAttempts || cur.LatestJobID != expectedLatestJobID {
+	if cur.GenerationAttempts != expectedAttempts || cur.LatestJobID != expectedLatestJobID || cur.TeeColour != d.TeeColour {
 		return ports.ErrDesignConflict
 	}
 	cur.Status = d.Status

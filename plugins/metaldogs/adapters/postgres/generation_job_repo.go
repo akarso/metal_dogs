@@ -99,8 +99,11 @@ func (r *GenerationJobRepo) BeginGenerating(ctx context.Context, j domain.Genera
 		  AND status IN ('draft', 'generation_failed', 'preview_ready')
 		  AND generation_attempts = $7
 		  AND latest_job_id IS NOT DISTINCT FROM NULLIF($8, '')::uuid
+		  AND tee_colour IS NOT DISTINCT FROM NULLIF($9, '')
 	`, d.ID, d.Status, d.GenerationAttempts, d.LatestJobID, d.UpdatedAt.UTC(), d.ExpiresAt.UTC(),
-		expectedAttempts, strings.TrimSpace(expectedLatestJobID))
+		expectedAttempts, strings.TrimSpace(expectedLatestJobID), d.TeeColour)
+	// The tee colour guard (C8 review): the job's ink came from the tee colour generate read.
+	// A PATCH that changed it since would pair that ink with another tee; refuse instead.
 	if err != nil {
 		return fmt.Errorf("metaldogs designs mark generating: %w", err)
 	}

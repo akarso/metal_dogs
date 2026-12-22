@@ -1386,6 +1386,16 @@ func TestDesignService_ApproveAndClone(t *testing.T) {
 		ParametersJSON: []byte(`{"n":1}`),
 	}
 
+	// Review fix: a job drawn in black ink cannot be approved for a black tee.
+	mismatch := jobs.byID[jobID]
+	mismatch.Ink = domain.InkBlack
+	jobs.byID[jobID] = mismatch
+	if _, err := svc.Approve(context.Background(), created.ID, created.OwnerToken); err == nil || !errors.As(err, &de) || de.Code != application.DesignErrInvalidTransition {
+		t.Fatalf("approve with ink mismatch: %v", err)
+	}
+	mismatch.Ink = domain.InkWhite
+	jobs.byID[jobID] = mismatch
+
 	res, err := svc.Approve(context.Background(), created.ID, created.OwnerToken)
 	if err != nil {
 		t.Fatal(err)

@@ -7,6 +7,7 @@ import (
 
 	"github.com/akarso/shopanda/plugins/metaldogs/adapters/postgres"
 	"github.com/akarso/shopanda/plugins/metaldogs/domain"
+	"github.com/akarso/shopanda/plugins/metaldogs/ports"
 	"github.com/akarso/shopanda/plugins/metaldogs/testutil"
 )
 
@@ -106,5 +107,42 @@ func TestTeeColourAndInkColumns(t *testing.T) {
 		VALUES ('f1000000-0000-4000-8000-000000000001','e1000000-0000-4000-8000-000000000003',$1,$2,'SKU','slug',1,'{}',
 		 'fake','m','pv','d1000000-0000-4000-8000-000000000001','sha256:a',now(),'red')`, designID, seeded.versionID); err == nil {
 		t.Fatal("CHECK must refuse snapshot tee_colour 'red'")
+	}
+}
+
+// Review fix: a PATCH that changes the tee colour after generate read the design must not
+// let the job start with the old ink (the worker draws the job's ink, approve copies the
+// design's tee colour).
+func TestBeginGenerating_RefusesTeeChangedSinceRead(t *testing.T) {
+	db := testutil.OpenIsolated(t, "begin_generating_tee")
+	ctx := context.Background()
+	now := time.Date(2026, 12, 22, 10, 0, 0, 0, time.UTC)
+	designs := postgres.NewDesignRepo(db)
+	assets := postgres.NewAssetRepo(db)
+	jobs := postgres.NewGenerationJobRepo(db)
+	const designID, sourceID = "b2000000-0000-4000-8000-000000000001", "a2000000-0000-4000-8000-000000000001"
+	seedDesignForJobs(t, designs, assets, designID, sourceID, now)
+	if _, err := db.ExecContext(ctx, `UPDATE metaldogs_designs SET tee_colour = 'black' WHERE id = $1`, designID); err != nil {
+		t.Fatal(err)
+	}
+	read, _, err := designs.GetByID(ctx, designID) // generate reads: black tee, white ink
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A concurrent PATCH commits a white tee.
+	if _, err := db.ExecContext(ctx, `UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, designID); err != nil {
+		t.Fatal(err)
+	}
+	const jobID = "c2000000-0000-4000-8000-000000000001"
+	attempts, latest := read.GenerationAttempts, read.LatestJobID
+	if err := read.RequestGeneration(jobID, 3, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	j := domain.NewQueuedJob(jobID, designID, "k", "fake", read.GenerationAttempts, now, "", sourceID, 1, "dg", domain.InkWhite)
+	if err := jobs.BeginGenerating(ctx, j, read, now.Add(time.Hour), attempts, latest); err != ports.ErrDesignConflict {
+		t.Fatalf("BeginGenerating err = %v, want ErrDesignConflict", err)
+	}
+	if _, ok, _ := jobs.GetByID(ctx, jobID); ok {
+		t.Fatal("no job may be left behind")
 	}
 }
