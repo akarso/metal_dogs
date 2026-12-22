@@ -28,6 +28,10 @@ type Settings struct {
 	PublicBaseURL string
 	// ProductionSpec is nil when plugins.metaldogs.production_spec is absent.
 	ProductionSpec *production.Spec
+	// CustomizerPublic serves /customize to everyone (plugins.metaldogs.customizer_public).
+	CustomizerPublic bool
+	// CustomizerPreviewToken unlocks /customize while it is not public; empty means no preview access.
+	CustomizerPreviewToken string
 }
 
 // Enabled reports whether plugins.metaldogs.enabled is on.
@@ -103,17 +107,40 @@ func SettingsFrom(get func(string) string) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	customizerPublic, err := parseSettingBool(get(metalDogsKey("customizer_public")), "customizer_public")
+	if err != nil {
+		return Settings{}, err
+	}
+	previewToken, err := parseCustomizerPreviewToken(get)
+	if err != nil {
+		return Settings{}, err
+	}
 	return Settings{
-		Enabled:              enabled,
-		Provider:             provider,
-		MaxRetries:           maxRetries,
-		MaxAttemptsPerDesign: maxAttempts,
-		CooldownSeconds:      cooldown,
-		OrderSnapshotEnabled: orderSnapshot,
-		ThumbnailSigningKey:  thumbKey,
-		PublicBaseURL:        publicBase,
-		ProductionSpec:       prod,
+		Enabled:                enabled,
+		Provider:               provider,
+		MaxRetries:             maxRetries,
+		MaxAttemptsPerDesign:   maxAttempts,
+		CooldownSeconds:        cooldown,
+		OrderSnapshotEnabled:   orderSnapshot,
+		ThumbnailSigningKey:    thumbKey,
+		PublicBaseURL:          publicBase,
+		ProductionSpec:         prod,
+		CustomizerPublic:       customizerPublic,
+		CustomizerPreviewToken: previewToken,
 	}, nil
+}
+
+const customizerPreviewTokenMinLen = 32
+
+func parseCustomizerPreviewToken(get func(string) string) (string, error) {
+	raw := strings.TrimSpace(get(metalDogsKey("customizer_preview_token")))
+	if raw == "" {
+		return "", nil
+	}
+	if len(raw) < customizerPreviewTokenMinLen {
+		return "", fmt.Errorf("metaldogs plugin: plugins.metaldogs.customizer_preview_token must be at least 32 characters")
+	}
+	return raw, nil
 }
 
 const thumbnailSigningKeyMinLen = 32

@@ -523,3 +523,50 @@ func settingsViaHost(t *testing.T, cfg *config.Config) Settings {
 	}
 	return got
 }
+
+func TestSettings_CustomizerGate(t *testing.T) {
+	t.Parallel()
+	token := strings.Repeat("t", 32)
+	short := strings.Repeat("s", 31)
+	cases := []struct {
+		name       string
+		values     map[string]string
+		wantPublic bool
+		wantToken  string
+		wantErr    string
+	}{
+		{name: "unset"},
+		{name: "public true", values: map[string]string{"customizer_public": "true"}, wantPublic: true},
+		{name: "public bad", values: map[string]string{"customizer_public": "maybe"}, wantErr: "customizer_public"},
+		{name: "token ok", values: map[string]string{"customizer_preview_token": "  " + token + "  "}, wantToken: token},
+		{name: "token short", values: map[string]string{"customizer_preview_token": short}, wantErr: "customizer_preview_token must be at least 32 characters"},
+		{name: "token blank", values: map[string]string{"customizer_preview_token": "   "}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := SettingsFrom(func(key string) string {
+				for k, v := range tc.values {
+					if key == metalDogsKey(k) {
+						return v
+					}
+				}
+				return ""
+			})
+			if tc.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tc.wantErr)
+				}
+				if strings.Contains(err.Error(), short) {
+					t.Fatal("error leaks the token value")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got.CustomizerPublic != tc.wantPublic || got.CustomizerPreviewToken != tc.wantToken {
+				t.Fatalf("public=%v token=%q", got.CustomizerPublic, got.CustomizerPreviewToken)
+			}
+		})
+	}
+}
