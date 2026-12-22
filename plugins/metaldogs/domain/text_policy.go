@@ -14,13 +14,30 @@ func NormalizeText(s string) string {
 	return strings.Join(strings.Fields(norm.NFC.String(s)), " ")
 }
 
-var polishFold = strings.NewReplacer(
-	"ą", "a", "ć", "c", "ę", "e", "ł", "l", "ń", "n", "ó", "o", "ś", "s", "ź", "z", "ż", "z",
-)
-
-// FoldWord is the form blocked words are compared in: NFC, lower case, Polish letters as ASCII.
+// FoldWord is the form blocked words are compared in: compatibility-decomposed (fullwidth
+// ｆ → f), accents and other combining marks dropped (ą → a, ù → u), lower case, and the
+// letters with no decomposition mapped by hand (ł → l, ı → i).
 func FoldWord(s string) string {
-	return polishFold.Replace(strings.ToLower(norm.NFC.String(s)))
+	var b strings.Builder
+	for _, r := range norm.NFKD.String(s) {
+		if unicode.Is(unicode.Mn, r) {
+			continue
+		}
+		switch r = unicode.ToLower(r); r {
+		case 'ł':
+			r = 'l'
+		case 'ı':
+			r = 'i'
+		}
+		b.WriteRune(r)
+	}
+	return b.String()
+}
+
+func splitWords(s string) []string {
+	return strings.FieldsFunc(FoldWord(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
+	})
 }
 
 //go:embed blocked_words.txt
@@ -28,41 +45,69 @@ var starterBlockedWordsFile string
 
 var starterBlocked = parseBlockedWords(strings.Split(starterBlockedWordsFile, "\n"))
 
-func parseBlockedWords(lines []string) map[string]struct{} {
-	out := make(map[string]struct{}, len(lines))
+// blockedList holds single words, and phrases (entries of several words) matched as
+// consecutive words.
+type blockedList struct {
+	words   map[string]struct{}
+	phrases [][]string
+}
+
+func parseBlockedWords(lines []string) blockedList {
+	out := blockedList{words: make(map[string]struct{}, len(lines))}
 	for _, line := range lines {
-		w := FoldWord(strings.TrimSpace(line))
-		if w == "" || strings.HasPrefix(w, "#") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		out[w] = struct{}{}
+		switch ws := splitWords(line); len(ws) {
+		case 0:
+		case 1:
+			out.words[ws[0]] = struct{}{}
+		default:
+			out.phrases = append(out.phrases, ws)
+		}
 	}
 	return out
+}
+
+func (l blockedList) matches(words []string) bool {
+	for i, w := range words {
+		if _, ok := l.words[w]; ok {
+			return true
+		}
+		for _, ph := range l.phrases {
+			if i+len(ph) <= len(words) && equalWords(words[i:i+len(ph)], ph) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func equalWords(a, b []string) bool {
+	for i := range a {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
 }
 
 // TextPolicy holds the words customer text may not contain. The zero value blocks the
 // embedded starter list, so a caller that forgets to wire config still checks it.
 type TextPolicy struct {
-	extra map[string]struct{}
+	extra blockedList
 }
 
 // NewTextPolicy returns the starter list plus extra (plugins.metaldogs.blocked_words).
+// An entry of several words blocks that phrase.
 func NewTextPolicy(extra []string) TextPolicy {
 	return TextPolicy{extra: parseBlockedWords(extra)}
 }
 
-// BlockedWordIn reports whether any whole word of s is blocked. Substrings never match.
+// BlockedWordIn reports whether s contains a blocked word or phrase, as whole words.
+// Substrings never match.
 func (p TextPolicy) BlockedWordIn(s string) bool {
-	words := strings.FieldsFunc(FoldWord(s), func(r rune) bool {
-		return !unicode.IsLetter(r) && !unicode.IsDigit(r)
-	})
-	for _, w := range words {
-		if _, ok := starterBlocked[w]; ok {
-			return true
-		}
-		if _, ok := p.extra[w]; ok {
-			return true
-		}
-	}
-	return false
+	words := splitWords(s)
+	return starterBlocked.matches(words) || p.extra.matches(words)
 }

@@ -47,3 +47,33 @@ func TestFoldWord(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+// Review fix: any accented, fullwidth or dotless form of a listed word is the same word.
+func TestTextPolicy_BlockedWordIn_LatinLookalikes(t *testing.T) {
+	t.Parallel()
+	var starter domain.TextPolicy
+	for _, s := range []string{"fùck", "ｆｕｃｋ", "shıt", "Kürwa", "KURWĄ"} {
+		if !starter.BlockedWordIn(s) {
+			t.Fatalf("%q must be blocked", s)
+		}
+	}
+	if starter.BlockedWordIn("Kult Ciemnej Budy") {
+		t.Fatal("clean title blocked")
+	}
+}
+
+// Review fix: a multi-word config entry blocks that phrase (consecutive words), not nothing.
+func TestTextPolicy_BlockedPhrase(t *testing.T) {
+	t.Parallel()
+	p := domain.NewTextPolicy([]string{"zły pies"})
+	for s, want := range map[string]bool{
+		"Zly  pies!":        true,
+		"to zły pies tutaj": true,
+		"zły kot":           false,
+		"pies zły":          false,
+	} {
+		if got := p.BlockedWordIn(s); got != want {
+			t.Fatalf("%q = %v, want %v", s, got, want)
+		}
+	}
+}

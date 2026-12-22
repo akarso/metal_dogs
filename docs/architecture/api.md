@@ -148,7 +148,7 @@ All three fields required; `template_id` / `upload_id` must be UUID-shaped (`400
 
 `owner_token` is returned whenever `CreateBound` commits, including when post-commit preview lookup fails (empty preview). `GET` still returns `500` on asset metadata I/O errors and signs again on success.
 
-Texts (C8): every editable key is required, as before, so a template with a bottom title needs `{"dog_name": "…", "bottom_title": "…"}`. Values are stored after Unicode NFC, trimming and collapsing inner spaces. A `bottom_title` that matches one of the template's `options` ignoring case and spacing is stored as the option is written. Anything else is the customer's own title: allowed only with `allow_custom`, within `max_length` and the charset, and without a blocked word. The blocked-words check (whole words, case and Polish letters ignored) also covers `dog_name`; options are exempt.
+Texts (C8): every editable key is required, as before, so a template with a bottom title needs `{"dog_name": "…", "bottom_title": "…"}`. Values are stored after Unicode NFC, trimming and collapsing inner spaces. A `bottom_title` that matches one of the template's `options` ignoring case and spacing is stored as the option is written. Anything else is the customer's own title: allowed only with `allow_custom`, within `max_length` and the charset, and without a blocked word. The blocked-words check (whole words or phrases, ignoring case, accents and fullwidth forms) also covers `dog_name`; options are exempt.
 
 ### PATCH body
 
