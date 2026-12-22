@@ -34,7 +34,7 @@ func (a *AddToCart) Execute(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	// Refused before the cart is touched; cart.validate refuses the same (design_mismatch).
 	if !domain.TeeColourOnSale(d.TeeColour) {
-		return "", &DesignError{Code: DesignErrUnprocessable, Message: "tee colour is not on sale yet"}
+		return "", &DesignError{Code: DesignErrDesignMismatch, Message: "tee colour is not on sale yet"}
 	}
 	return a.Cart.Place(ctx, w, r, variantID, d.ID)
 }

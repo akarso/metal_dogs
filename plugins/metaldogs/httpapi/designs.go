@@ -398,7 +398,7 @@ func designStatus(code string) int {
 		application.DesignErrChecksumMismatch, application.DesignErrPayloadTooLarge,
 		application.DesignErrUnprocessable:
 		return http.StatusUnprocessableEntity
-	case application.DesignErrInvalidTransition, application.DesignErrConflict:
+	case application.DesignErrInvalidTransition, application.DesignErrConflict, application.DesignErrDesignMismatch:
 		return http.StatusConflict
 	case application.DesignErrTooManyRequests:
 		return http.StatusTooManyRequests

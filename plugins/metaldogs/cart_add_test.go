@@ -161,7 +161,7 @@ func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 			{name: "not approved", id: draft.ID, token: draftToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
 			{name: "ordered", id: ordered.ID, token: orderedToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
 			// Every tee on sale is black until E7.
-			{name: "white tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusUnprocessableEntity, code: "unprocessable"},
+			{name: "white tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusConflict, code: "design_mismatch"},
 			{name: "invalid variant", id: approved.ID, token: token, body: `{"variant_id":"nope"}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "missing variant", id: approved.ID, token: token, body: `{}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "bad json", id: approved.ID, token: token, body: `{`, want: http.StatusUnprocessableEntity, code: "unprocessable"},

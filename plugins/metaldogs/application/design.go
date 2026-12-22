@@ -53,9 +53,12 @@ const (
 	DesignErrInvalidTeeColour      = "invalid_tee_colour"
 	DesignErrInvalidTransition     = "invalid_transition"
 	DesignErrConflict              = "conflict" // lost approve race that still approved (retry → idempotent)
-	DesignErrTooManyRequests       = "too_many_requests"
-	DesignErrChecksumMismatch      = "checksum_mismatch"
-	DesignErrPayloadTooLarge       = "payload_too_large"
+	// DesignErrDesignMismatch: the design does not fit the tee (409). C8: every white-tee
+	// design, since no white variant is on sale; E7 keeps the code for a colour mismatch.
+	DesignErrDesignMismatch   = "design_mismatch"
+	DesignErrTooManyRequests  = "too_many_requests"
+	DesignErrChecksumMismatch = "checksum_mismatch"
+	DesignErrPayloadTooLarge  = "payload_too_large"
 )
 
 // DesignView is the customer-facing design projection (no token hash).
