@@ -582,3 +582,19 @@ func TestSettings_CustomizerGate(t *testing.T) {
 		})
 	}
 }
+
+func TestSettingsFrom_BlockedWords(t *testing.T) {
+	got, err := SettingsFrom(func(key string) string {
+		if key == "plugins.metaldogs.blocked_words" {
+			return " Azor, ,Bęc "
+		}
+		return ""
+	})
+	if err != nil || len(got.BlockedWords) != 2 || got.BlockedWords[0] != "Azor" || got.BlockedWords[1] != "Bęc" {
+		t.Fatalf("got %#v err=%v", got.BlockedWords, err)
+	}
+	got, err = SettingsFrom(func(string) string { return "" })
+	if err != nil || got.BlockedWords != nil {
+		t.Fatalf("absent: %#v err=%v", got.BlockedWords, err)
+	}
+}

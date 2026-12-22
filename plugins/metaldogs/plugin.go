@@ -13,6 +13,7 @@ import (
 	"github.com/akarso/shopanda/plugins/metaldogs/adapters/hostorders"
 	"github.com/akarso/shopanda/plugins/metaldogs/adapters/postgres"
 	"github.com/akarso/shopanda/plugins/metaldogs/application"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation"
 	"github.com/akarso/shopanda/plugins/metaldogs/httpapi"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
@@ -189,6 +190,7 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 		templates = &application.TemplateCatalog{Store: postgres.NewTemplateStore(db)}
 		p.uploads = newUploadService(store, db, log)
 		p.designs = newDesignService(store, db, templates, maxAttempts, cooldownSecs, log)
+		p.designs.TextPolicy = domain.NewTextPolicy(settings.BlockedWords)
 	}
 
 	jobs := p.jobAccess(h)

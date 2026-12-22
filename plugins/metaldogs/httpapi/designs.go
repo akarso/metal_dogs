@@ -13,6 +13,8 @@ import (
 
 type designErrorBody struct {
 	Error     string          `json:"error"`
+	Field     string          `json:"field,omitempty"`
+	Reason    string          `json:"reason,omitempty"`
 	VersionID string          `json:"version_id,omitempty"`
 	DesignID  string          `json:"design_id,omitempty"`
 	JobID     string          `json:"job_id,omitempty"`
@@ -327,9 +329,10 @@ func writeDesignError(w http.ResponseWriter, err error) {
 		if de.Code == application.DesignErrTooManyRequests {
 			w.Header().Set("Retry-After", "5")
 		}
-		if de.VersionID != "" || de.Design.ID != "" || de.JobID != "" || de.DesignID != "" {
+		if de.VersionID != "" || de.Design.ID != "" || de.JobID != "" || de.DesignID != "" || de.Reason != "" {
 			body := designErrorBody{
-				Error: de.Code, VersionID: de.VersionID, DesignID: de.DesignID, JobID: de.JobID,
+				Error: de.Code, Field: de.Field, Reason: de.Reason,
+				VersionID: de.VersionID, DesignID: de.DesignID, JobID: de.JobID,
 			}
 			if de.Design.ID != "" {
 				resp := toDesignResponse(de.Design)
