@@ -1400,7 +1400,8 @@ title: { pl: "Test" }
 genre: black_metal
 style_category: head_portrait
 prompt_instructions:
-  text: %s
+  white: %s
+  black: b
   prompt_version: g2-test
 model_parameters:
   model: gpt-image-2.5-sunburst
@@ -1412,8 +1413,15 @@ photo_requirements:
 text_fields:
   editable:
     - key: dog_name
+      role: top_name
       max_length: 12
       allowed_charset: latin_polish
+    - key: bottom_title
+      role: bottom_title
+      max_length: 30
+      allowed_charset: latin_polish
+      allow_custom: true
+      options: ["Kult"]
   fixed: []
 output_config:
   canvas_width: 1024

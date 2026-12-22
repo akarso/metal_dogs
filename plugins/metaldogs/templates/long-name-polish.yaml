@@ -3,11 +3,16 @@ title: { pl: "Długie imię" }
 genre: black_metal
 style_category: typography_stress
 prompt_instructions:
-  text: >-
+  white: >-
     Monochrome metal-band style dog portrait with prominent name lettering.
     High contrast black and white, clean background for print. Preserve breed
     and markings. Typography must render Polish diacritics correctly.
-  prompt_version: g2-v1
+  black: >-
+    Monochrome metal-band style dog portrait with prominent name lettering.
+    Solid black ink only on a transparent background for a white tee, no panel or
+    backdrop. Preserve breed and markings. Typography must render Polish
+    diacritics correctly.
+  prompt_version: g2b-v1
 model_parameters:
   model: gpt-image-2.5-sunburst
   width: 1024
@@ -20,8 +25,19 @@ photo_requirements:
 text_fields:
   editable:
     - key: dog_name
+      role: top_name
       max_length: 16
       allowed_charset: latin_polish
+    - key: bottom_title
+      role: bottom_title
+      max_length: 30
+      allowed_charset: latin_polish
+      allow_custom: true
+      options:
+        - "Pan na włościach i kanapie"
+        - "Książę Ciemnej Budy"
+        - "Żadna kość nie ujdzie"
+        - "Władca Podwórka"
   fixed: []
 output_config:
   canvas_width: 1024
