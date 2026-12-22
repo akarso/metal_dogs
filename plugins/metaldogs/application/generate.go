@@ -22,12 +22,18 @@ const (
 	GenerateErrLimitReached      = "limit_reached"
 	GenerateErrCooldown          = "cooldown"
 	GenerateErrUploadUnavailable = "upload_unavailable"
+	// GenerateErrInvalidTexts: stored texts no longer pass the pinned template's rules (C8).
+	GenerateErrInvalidTexts = "invalid_texts"
+	// GenerateErrTemplateUnavailable: the design's pinned template row is missing.
+	GenerateErrTemplateUnavailable = "template_unavailable"
 )
 
 // GenerateError is a classified generate failure for HTTP mapping.
 type GenerateError struct {
 	Code       string
 	Message    string
+	Field      string // invalid_texts: which text
+	Reason     string // invalid_texts: domain.TextReason*
 	JobID      string // set on conflict when an active/prior job exists
 	DesignID   string
 	RetryAfter int   // seconds; set for cooldown / limit hints
@@ -70,11 +76,15 @@ type GenerateService struct {
 	MaxAttempts int
 	// Cooldown is the minimum gap between distinct generation attempts (C7). 0 → default.
 	Cooldown time.Duration
+	// Templates resolves the design's pinned template for the text re-check (C8).
+	Templates *TemplateCatalog
+	// TextPolicy is the blocked-words list (zero value: starter list).
+	TextPolicy domain.TextPolicy
 }
 
 func (s *GenerateService) depsReady() bool {
 	return s != nil && s.Designs != nil && s.Jobs != nil && s.Assets != nil &&
-		s.IDs != nil && s.Clock != nil && s.Enqueue != nil
+		s.IDs != nil && s.Clock != nil && s.Enqueue != nil && s.Templates != nil
 }
 
 // enqueueDetached schedules the sync job without tying success to the HTTP request lifetime,
@@ -189,6 +199,10 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 			Message:  (&domain.ErrInvalidTransition{From: d.Status, Command: "RequestGeneration"}).Error(),
 			DesignID: designID,
 		}
+	}
+	// Input errors before the budget: tell the customer what to fix before telling them to wait.
+	if err := s.checkStoredTexts(ctx, d); err != nil {
+		return JobView{}, err
 	}
 	// Hard cap before cooldown so a spent budget is never advertised as "retry later".
 	if d.GenerationAttempts >= maxAttempts {
@@ -355,4 +369,41 @@ func toJobView(j domain.GenerationJob) JobView {
 		TerminalReason: j.TerminalReason,
 		RetryAfter:     ports.RetryAfterForStatus(j.Status),
 	}
+}
+
+// checkStoredTexts re-runs the create/patch text rules against the design's pinned template,
+// so designs from before a rule change (C8 bottom title, new blocked words) cannot generate.
+func (s *GenerateService) checkStoredTexts(ctx context.Context, d domain.Design) error {
+	tpl, ok, err := s.Templates.GetPinnedByID(ctx, d.TemplateID)
+	if err != nil {
+		return fmt.Errorf("generate: template: %w", err)
+	}
+	if !ok {
+		return &GenerateError{Code: GenerateErrTemplateUnavailable, Message: "pinned template missing", DesignID: d.ID}
+	}
+	if err := validateStoredTexts(tpl, d.Texts, s.TextPolicy); err != nil {
+		var de *DesignError
+		if errors.As(err, &de) && de.Code == DesignErrInvalidTexts {
+			return &GenerateError{Code: GenerateErrInvalidTexts, Message: de.Message, Field: de.Field, Reason: de.Reason, DesignID: d.ID}
+		}
+		return err
+	}
+	return nil
+}
+
+// validateStoredTexts validates stored design texts: the template's fixed keys were merged in
+// at create, so they are dropped before the customer-input rules run.
+func validateStoredTexts(tpl ports.PublishedTemplate, texts map[string]string, policy domain.TextPolicy) error {
+	fixed := make(map[string]struct{}, len(tpl.TextFields.Fixed))
+	for _, f := range tpl.TextFields.Fixed {
+		fixed[f.Key] = struct{}{}
+	}
+	input := make(map[string]string, len(texts))
+	for k, v := range texts {
+		if _, isFixed := fixed[k]; !isFixed {
+			input[k] = v
+		}
+	}
+	_, err := validateTextsFromPublished(tpl, input, policy)
+	return err
 }

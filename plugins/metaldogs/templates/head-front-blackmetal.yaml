@@ -11,7 +11,7 @@ prompt_instructions:
     Monochrome black-metal style dog head portrait from the front, high contrast
     solid black ink only on a transparent background for a white tee, no panel or
     backdrop. Preserve breed and markings. No color, no grey fill.
-  prompt_version: g2b-v1
+  prompt_version: c8-v1
 model_parameters:
   model: gpt-image-2.5-sunburst
   width: 1024

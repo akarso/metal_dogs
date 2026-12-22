@@ -42,7 +42,11 @@ Published catalog only. Drafts and retired versions never appear. Responses omit
   "published_at": "2026-11-09T12:00:00Z",
   "photo_requirements": { "pose": "head_front", "background_hint": "", "lighting_hint": "" },
   "text_fields": {
-    "editable": [{ "key": "dog_name", "max_length": 12, "allowed_charset": "latin_polish" }],
+    "editable": [
+      { "key": "dog_name", "role": "top_name", "max_length": 12, "allowed_charset": "latin_polish", "options": [], "allow_custom": false },
+      { "key": "bottom_title", "role": "bottom_title", "max_length": 30, "allowed_charset": "latin_polish",
+        "options": ["Kult Ciemnej Budy", "Szczekam w ciemności"], "allow_custom": true }
+    ],
     "fixed": []
   },
   "output_config": {
@@ -55,7 +59,7 @@ Published catalog only. Drafts and retired versions never appear. Responses omit
 }
 ```
 
-Templates carry a `bottom_title` field and per-ink prompts since G2b. The DTO is unchanged until C8: `editable` lists only `dog_name`, and `texts` on a design takes only `dog_name` (a `bottom_title` key is `invalid_texts`). C8 adds the title options and the tee colour.
+`role` is `top_name` (the dog's name, top of the artwork), `bottom_title`, or `""` for a field on a template loaded before G2b. `options` is always an array (`[]` when the field has none): the predefined titles, printed as written. `allow_custom` says whether the customer may type their own title instead (C8). Prompts are never in the DTO.
 
 `title` is the template's Polish display title (`title.pl`). A row with no Polish title (loaded before migration `019`) returns its `slug` instead. Other languages are stored but not served yet (track I).
 
@@ -144,6 +148,8 @@ All three fields required; `template_id` / `upload_id` must be UUID-shaped (`400
 
 `owner_token` is returned whenever `CreateBound` commits, including when post-commit preview lookup fails (empty preview). `GET` still returns `500` on asset metadata I/O errors and signs again on success.
 
+Texts (C8): every editable key is required, as before, so a template with a bottom title needs `{"dog_name": "…", "bottom_title": "…"}`. Values are stored after Unicode NFC, trimming and collapsing inner spaces. A `bottom_title` that matches one of the template's `options` ignoring case and spacing is stored as the option is written. Anything else is the customer's own title: allowed only with `allow_custom`, within `max_length` and the charset, and without a blocked word. The blocked-words check (whole words or phrases, ignoring case and accents; no stems) also covers `dog_name`; options are exempt. Lookalike letters (small capitals, fullwidth, `ŀ`) fail the charset instead; that includes designs saved before C8, which must be edited before they can generate. Generate re-checks stored texts, so a word added to the list later blocks new generation requests; approve and order do not re-check.
+
 ### PATCH body
 
 Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `generation_failed`, or `preview_ready` (else `409` `invalid_transition`). Text validation uses the **pinned** template row (any status). Replace-photo soft-deletes the previous source (keeps it from re-attach), binds the new upload under `SELECT … FOR UPDATE` with status/source predicates, and bumps retention.
@@ -187,7 +193,7 @@ Optional `texts` and/or `upload_id`. Allowed only when status is `draft`, `gener
 | `422` | `template_unavailable` | Create: template not published; PATCH texts: pinned row missing |
 | `422` | `upload_unavailable` | Missing/deleted/non-source upload |
 | `422` | `upload_already_attached` | Upload `owner_ref` already set |
-| `422` | `invalid_texts` | Charset / length / unknown or missing keys |
+| `422` | `invalid_texts` + `field` + `reason` | One text failed: `{"error":"invalid_texts","field":"bottom_title","reason":"blocked_word"}`. Reasons: `missing` (absent or empty), `too_long`, `charset`, `blocked_word`, `not_an_option` (custom title on a template without `allow_custom`), `unknown_key` (no `field`: the client's key is not echoed), `fixed_key`. The body never repeats the text or the word |
 | `503` | `unavailable` | No DB / AssetStore / catalog; cooldown lookup fail-closed; generation preview job/artwork/mockup I/O; approve view after commit (`version_id` set); rare `PATCH` post-commit view failure (body includes committed `design`) |
 | `500` | `internal_error` | Persistence failure / source asset I/O on `GET` or approve view |
 
@@ -241,6 +247,8 @@ Allowed when design status is `draft`, `generation_failed`, or `preview_ready`, 
 | `409` | `invalid_transition` (+ `job_id` when generating) | Design not eligible; includes active job id when present |
 | `409` | `conflict` (+ `job_id`) | Active job / idempotency key reused with different inputs |
 | `422` | `upload_unavailable` | Source missing/soft-deleted before a job is created |
+| `422` | `invalid_texts` + `field` + `reason` | The stored texts fail the pinned template's current rules (same body and reasons as Designs), e.g. a design created before C8 has no `bottom_title`. Checked after the idempotent replay and before `limit_reached` / `cooldown`; no job, no attempt |
+| `422` | `template_unavailable` | The design's pinned template row is missing |
 | `429` | `cooldown` (+ `Retry-After` header and JSON `retry_after`; `job_id` when known) | Regenerating inside `cooldown_seconds` of the prior attempt's `finished_at`, or latest job still active |
 | `429` | `limit_reached` (no `Retry-After`) | `generation_attempts` at configured max |
 | `503` | `unavailable` | No DB / enqueue failure (body may include `job_id`; retry same Idempotency-Key → re-Enqueue); missing latest job; terminal latest job without `finished_at` |

@@ -17,6 +17,8 @@ import (
 type DesignError struct {
 	Code      string
 	Message   string
+	Field     string // invalid_texts: which text
+	Reason    string // invalid_texts: domain.TextReason*
 	VersionID string // set on approve enqueue/view 503 so clients can retry
 	DesignID  string
 	JobID     string     // set when a generation job lookup/preview I/O fails
@@ -92,6 +94,8 @@ type DesignService struct {
 	MaxAttempts int
 	// Cooldown is plugins.metaldogs.generation.cooldown_seconds (0 disables).
 	Cooldown time.Duration
+	// TextPolicy is the blocked-words list for customer text (zero value: starter list).
+	TextPolicy domain.TextPolicy
 	// EnqueuePrepare schedules prepare_production_artwork after approve (optional).
 	EnqueuePrepare ports.PrepareProductionEnqueue
 	// MaxInFlightClones caps concurrent Clone calls; 0 → DefaultMaxConcurrentUploads.
@@ -173,7 +177,7 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 		return DesignView{}, &DesignError{Code: DesignErrTemplateUnavailable, Message: "template not published"}
 	}
 
-	texts, err := validateTextsFromPublished(tpl, in.Texts)
+	texts, err := validateTextsFromPublished(tpl, in.Texts, s.TextPolicy)
 	if err != nil {
 		return DesignView{}, err
 	}
@@ -252,7 +256,7 @@ func (s *DesignService) Patch(ctx context.Context, id, bearerToken string, in Pa
 		if !ok {
 			return DesignView{}, &DesignError{Code: DesignErrTemplateUnavailable, Message: "pinned template missing"}
 		}
-		texts, err := validateTextsFromPublished(tpl, in.Texts)
+		texts, err := validateTextsFromPublished(tpl, in.Texts, s.TextPolicy)
 		if err != nil {
 			return DesignView{}, err
 		}
@@ -591,35 +595,27 @@ func (s *DesignService) attachGenerationPreviews(ctx context.Context, view *Desi
 	return nil
 }
 
-func validateTextsFromPublished(tpl ports.PublishedTemplate, input map[string]string) (map[string]string, error) {
+func validateTextsFromPublished(tpl ports.PublishedTemplate, input map[string]string, policy domain.TextPolicy) (map[string]string, error) {
 	editable := make([]domain.TextFieldSpec, 0, len(tpl.TextFields.Editable))
 	for _, e := range tpl.TextFields.Editable {
-		if !takesDesignTextBeforeC8(e) {
-			continue
-		}
 		editable = append(editable, domain.TextFieldSpec{
-			Key: e.Key, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
+			Key: e.Key, Role: e.Role, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
+			Options: e.Options, AllowCustom: e.AllowCustom,
 		})
 	}
 	fixed := make(map[string]string, len(tpl.TextFields.Fixed))
 	for _, f := range tpl.TextFields.Fixed {
 		fixed[f.Key] = f.Value
 	}
-	out, err := domain.ValidateDesignTexts(editable, fixed, input)
+	out, err := domain.ValidateDesignTexts(editable, fixed, input, policy)
 	if err != nil {
 		var te *domain.ErrInvalidTexts
 		if errors.As(err, &te) {
-			return nil, &DesignError{Code: DesignErrInvalidTexts, Message: te.Message}
+			return nil, &DesignError{Code: DesignErrInvalidTexts, Message: te.Message, Field: te.Field, Reason: te.Reason}
 		}
 		return nil, err
 	}
 	return out, nil
-}
-
-// takesDesignTextBeforeC8 reports whether the design API accepts this field yet: the dog's
-// name (or a pre-G2b field with no role). C8 adds the bottom title and the ink.
-func takesDesignTextBeforeC8(e ports.PublishedEditableText) bool {
-	return e.Role == "" || e.Role == domain.RoleTopName
 }
 
 func mapTransition(err error) error {

@@ -176,3 +176,24 @@ func TestClassifyError_WrappedProviderError(t *testing.T) {
 		t.Fatalf("class = %s", generation.ClassifyError(wrapped))
 	}
 }
+
+func TestFake_ProviderReqID_DistinguishesBottomTitle(t *testing.T) {
+	t.Parallel()
+	base := generation.GenerationRequest{
+		PhotoBytes: []byte{1, 2, 3}, PhotoName: "p.png", Prompt: "P", PromptVersion: "v", DogName: "Burek",
+		Parameters: generation.Parameters{Width: 64, Height: 64, Seed: 1},
+	}
+	other := base
+	other.BottomTitle = "Kult Ciemnej Budy"
+	a, err := generation.Fake().Generate(context.Background(), base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := generation.Fake().Generate(context.Background(), other)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.ProviderReqID == b.ProviderReqID {
+		t.Fatal("bottom title must change the request fingerprint")
+	}
+}

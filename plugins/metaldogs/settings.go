@@ -28,6 +28,8 @@ type Settings struct {
 	PublicBaseURL string
 	// ProductionSpec is nil when plugins.metaldogs.production_spec is absent.
 	ProductionSpec *production.Spec
+	// BlockedWords is plugins.metaldogs.blocked_words (comma-separated), added to the starter list.
+	BlockedWords []string
 }
 
 // Enabled reports whether plugins.metaldogs.enabled is on.
@@ -103,7 +105,9 @@ func SettingsFrom(get func(string) string) (Settings, error) {
 	if err != nil {
 		return Settings{}, err
 	}
+	blocked := parseBlockedWords(get(metalDogsKey("blocked_words")))
 	return Settings{
+		BlockedWords:         blocked,
 		Enabled:              enabled,
 		Provider:             provider,
 		MaxRetries:           maxRetries,
@@ -331,4 +335,16 @@ func parseOptionalInt(raw, name string) (int, bool, error) {
 		return 0, true, fmt.Errorf("metaldogs plugin: plugins.metaldogs.%s %q is not an int", name, raw)
 	}
 	return n, true, nil
+}
+
+// parseBlockedWords splits plugins.metaldogs.blocked_words on commas; blanks are dropped.
+// The words are never logged.
+func parseBlockedWords(raw string) []string {
+	var out []string
+	for _, w := range strings.Split(raw, ",") {
+		if w = strings.TrimSpace(w); w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
 }

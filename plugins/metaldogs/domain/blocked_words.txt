@@ -1,0 +1,45 @@
+# Starter blocked-words list for printed customer text (C8, ADR-0010).
+# One word or phrase per line. Entries are folded when loaded (lower case, accents dropped, ł→l),
+# so "kurwą" and "kurwa" are the same entry; writing them in ASCII is only a convention.
+# Whole words only: "kurwa" also catches "Kurwa" and "kurwą", not "kurwy" (listed separately).
+# Extra words: plugins.metaldogs.blocked_words (comma-separated). The owner may edit this file.
+kurwa
+kurwy
+kurwe
+kurwo
+kurwie
+kurwami
+chuj
+chuja
+chujem
+chuju
+huj
+huja
+pizda
+pizdy
+pizde
+pizdo
+jebac
+jebany
+jebana
+jebane
+jebie
+pierdole
+pierdolic
+pierdolony
+spierdalaj
+wypierdalaj
+skurwysyn
+skurwiel
+cwel
+kutas
+ciota
+fuck
+fucking
+fucker
+motherfucker
+shit
+cunt
+bitch
+nigger
+faggot

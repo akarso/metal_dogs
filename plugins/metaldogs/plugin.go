@@ -13,6 +13,7 @@ import (
 	"github.com/akarso/shopanda/plugins/metaldogs/adapters/hostorders"
 	"github.com/akarso/shopanda/plugins/metaldogs/adapters/postgres"
 	"github.com/akarso/shopanda/plugins/metaldogs/application"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation"
 	"github.com/akarso/shopanda/plugins/metaldogs/httpapi"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
@@ -199,7 +200,11 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 		if genErr != nil {
 			return fmt.Errorf("metaldogs plugin: generate services: %w", genErr)
 		}
+		if p.generate != nil {
+			p.generate.Templates = templates
+		}
 	}
+	p.applyTextPolicy(textPolicyFrom(settings))
 
 	if err := mountCustomizerRoute(h, "GET /api/customizer/enabled", httpapi.Enabled()); err != nil {
 		return fmt.Errorf("metaldogs plugin: enabled route: %w", err)
@@ -577,4 +582,20 @@ func (s jobsPortStore) Get(ctx context.Context, id string) (*ports.JobDetail, er
 
 func (s jobsPortStore) Requeue(ctx context.Context, id string, attempt int, opts ...ports.RequeueOption) error {
 	return s.port.Requeue(ctx, id, attempt, opts...)
+}
+
+// textPolicyFrom builds the one blocked-words policy Init shares between services.
+func textPolicyFrom(settings Settings) domain.TextPolicy {
+	return domain.NewTextPolicy(settings.BlockedWords)
+}
+
+// applyTextPolicy gives the design and generate services the same policy, so create,
+// patch and generate refuse the same words.
+func (p *Plugin) applyTextPolicy(policy domain.TextPolicy) {
+	if p.designs != nil {
+		p.designs.TextPolicy = policy
+	}
+	if p.generate != nil {
+		p.generate.TextPolicy = policy
+	}
 }

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/application"
-	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
 )
 
@@ -20,9 +19,12 @@ type PublicPhotoRequirements struct {
 }
 
 type PublicEditableText struct {
-	Key            string `json:"key"`
-	MaxLength      int    `json:"max_length"`
-	AllowedCharset string `json:"allowed_charset"`
+	Key            string   `json:"key"`
+	Role           string   `json:"role"`
+	MaxLength      int      `json:"max_length"`
+	AllowedCharset string   `json:"allowed_charset"`
+	Options        []string `json:"options"` // always an array; [] when the field has none
+	AllowCustom    bool     `json:"allow_custom"`
 }
 
 type PublicFixedText struct {
@@ -67,11 +69,9 @@ type PublicTemplate struct {
 func toPublicTemplate(t ports.PublishedTemplate) PublicTemplate {
 	editable := make([]PublicEditableText, 0, len(t.TextFields.Editable))
 	for _, e := range t.TextFields.Editable {
-		if e.Role == domain.RoleBottomTitle {
-			continue // C8 shows it with its options
-		}
 		editable = append(editable, PublicEditableText{
-			Key: e.Key, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
+			Key: e.Key, Role: e.Role, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
+			Options: append([]string{}, e.Options...), AllowCustom: e.AllowCustom,
 		})
 	}
 	fixed := make([]PublicFixedText, 0, len(t.TextFields.Fixed))

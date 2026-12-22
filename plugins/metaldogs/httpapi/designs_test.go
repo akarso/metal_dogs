@@ -1388,3 +1388,22 @@ func TestDesigns_Approve_EnqueueFail503(t *testing.T) {
 		t.Fatalf("body=%+v", errBody)
 	}
 }
+
+// Text errors name the field and the reason; the body never repeats the text or the word.
+func TestDesigns_Create_InvalidTextBody(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+	body, _ := json.Marshal(map[string]any{
+		"template_id": tplID, "upload_id": uploadID, "texts": map[string]string{"dog_name": "Kurwa"},
+	})
+	rec := httptest.NewRecorder()
+	httpapi.CreateDesign(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"invalid_texts","field":"dog_name","reason":"blocked_word"}` {
+		t.Fatalf("body = %s", got)
+	}
+}

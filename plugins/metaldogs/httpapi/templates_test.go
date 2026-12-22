@@ -381,8 +381,8 @@ func TestGetTemplate_TitleFallsBackToSlug(t *testing.T) {
 	}
 }
 
-// Until C8 the public DTO shows only the dog's name field, and neither ink's prompt.
-func TestListTemplates_HidesBottomTitleUntilC8(t *testing.T) {
+// The public DTO shows both design texts with role, options and allow_custom; never a prompt.
+func TestListTemplates_ShowsBottomTitleOptions(t *testing.T) {
 	t.Parallel()
 	id := "11111111-1111-4111-8111-11111111b2b0"
 	tpl := samplePublished(id, "head-front-blackmetal", "black_metal")
@@ -399,19 +399,17 @@ func TestListTemplates_HidesBottomTitleUntilC8(t *testing.T) {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	raw := rec.Body.String()
-	for _, leak := range []string{"SECRET WHITE", "SECRET BLACK", "bottom_title", "Kult Ciemnej Budy"} {
+	for _, leak := range []string{"SECRET WHITE", "SECRET BLACK"} {
 		if strings.Contains(raw, leak) {
-			t.Fatalf("DTO shows %q before C8: %s", leak, raw)
+			t.Fatalf("DTO leaked %q: %s", leak, raw)
 		}
 	}
-	var body struct {
-		Templates []httpapi.PublicTemplate `json:"templates"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
-		t.Fatal(err)
-	}
-	ed := body.Templates[0].TextFields.Editable
-	if len(ed) != 1 || ed[0].Key != "dog_name" {
-		t.Fatalf("editable = %+v, want dog_name only", ed)
+	for _, want := range []string{
+		`{"key":"dog_name","role":"top_name","max_length":12,"allowed_charset":"latin_polish","options":[],"allow_custom":false}`,
+		`{"key":"bottom_title","role":"bottom_title","max_length":30,"allowed_charset":"latin_polish","options":["Kult Ciemnej Budy"],"allow_custom":true}`,
+	} {
+		if !strings.Contains(raw, want) {
+			t.Fatalf("body lacks %s: %s", want, raw)
+		}
 	}
 }

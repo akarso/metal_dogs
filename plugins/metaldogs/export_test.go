@@ -9,6 +9,7 @@ import (
 
 	"github.com/akarso/shopanda/pkg/extapi"
 	"github.com/akarso/shopanda/pkg/pluginsdk"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
 	"github.com/akarso/shopanda/plugins/metaldogs/production"
 )
@@ -152,4 +153,13 @@ type catalogFindError struct {
 
 func (c catalogFindError) FindVariants(context.Context, []string) (map[string]*extapi.CatalogVariant, error) {
 	return nil, c.err
+}
+
+// TextPoliciesForTest returns the blocked-words policy each text-checking service got
+// at Init; ok is false when a service was not built (no DB).
+func (p *Plugin) TextPoliciesForTest() (design, generate domain.TextPolicy, ok bool) {
+	if p == nil || p.designs == nil || p.generate == nil {
+		return domain.TextPolicy{}, domain.TextPolicy{}, false
+	}
+	return p.designs.TextPolicy, p.generate.TextPolicy, true
 }

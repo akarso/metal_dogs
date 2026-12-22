@@ -12,7 +12,7 @@ prompt_instructions:
     Solid black ink only on a transparent background for a white tee, no panel or
     backdrop. Preserve breed and markings. Typography must render Polish
     diacritics correctly.
-  prompt_version: g2b-v1
+  prompt_version: c8-v1
 model_parameters:
   model: gpt-image-2.5-sunburst
   width: 1024

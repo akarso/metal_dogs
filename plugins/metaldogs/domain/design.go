@@ -62,8 +62,22 @@ func (e *ErrInvalidTransition) Error() string {
 	return fmt.Sprintf("invalid_transition: cannot %s from %s", e.Command, e.From)
 }
 
-// ErrInvalidTexts classifies customer text validation failures.
+// Reasons a design text is refused (C8); clients show a message per reason.
+const (
+	TextReasonMissing     = "missing"
+	TextReasonTooLong     = "too_long"
+	TextReasonCharset     = "charset"
+	TextReasonBlockedWord = "blocked_word"
+	TextReasonNotAnOption = "not_an_option"
+	TextReasonUnknownKey  = "unknown_key"
+	TextReasonFixedKey    = "fixed_key"
+)
+
+// ErrInvalidTexts classifies customer text validation failures: which field and why.
+// Message is for logs and tests; it never contains a blocked word.
 type ErrInvalidTexts struct {
+	Field   string
+	Reason  string
 	Message string
 }
 
@@ -244,13 +258,22 @@ func (d Design) CloneDraft(newID, newSourceAssetID string, ownerTokenHash []byte
 // TextFieldSpec describes one editable template field for runtime validation.
 type TextFieldSpec struct {
 	Key            string
+	Role           string
 	MaxLength      int
 	AllowedCharset string
+	Options        []string
+	AllowCustom    bool
+}
+
+func invalidText(field, reason, format string, args ...any) error {
+	return &ErrInvalidTexts{Field: field, Reason: reason, Message: fmt.Sprintf(format, args...)}
 }
 
 // ValidateDesignTexts checks customer input against editable specs and merges fixed copy.
-// Unknown keys rejected; all editable keys required; fixed keys filled from fixed map.
-func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, input map[string]string) (map[string]string, error) {
+// Every value is normalised (NormalizeText). A bottom_title that matches an option (case
+// and spacing ignored) is stored as the option is written; other text is custom text and
+// must fit max_length, the charset and policy. Options are exempt from policy.
+func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, input map[string]string, policy TextPolicy) (map[string]string, error) {
 	if input == nil {
 		input = map[string]string{}
 	}
@@ -260,47 +283,37 @@ func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, inpu
 		if key == "" {
 			continue
 		}
-		allowed[key] = TextFieldSpec{Key: key, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset}
+		e.Key = key
+		allowed[key] = e
 	}
-	for k := range input {
+	trimmed := make(map[string]string, len(input))
+	for k, v := range input {
 		key := strings.TrimSpace(k)
 		if _, ok := allowed[key]; !ok {
 			// fixed keys must not be client-supplied either
 			if _, isFixed := fixed[key]; isFixed {
-				return nil, &ErrInvalidTexts{Message: fmt.Sprintf("text key %q is fixed", key)}
+				return nil, invalidText(key, TextReasonFixedKey, "text key %q is fixed", key)
 			}
-			return nil, &ErrInvalidTexts{Message: fmt.Sprintf("unknown text key %q", key)}
+			// Field stays empty: the key is the client's, not the template's, and is not echoed
+			// in the body. Message (logs only) keeps a short quoted copy for debugging.
+			return nil, invalidText("", TextReasonUnknownKey, "unknown text key %.32q", key)
 		}
+		trimmed[key] = v
 	}
 	for key := range allowed {
 		if _, isFixed := fixed[key]; isFixed {
-			return nil, &ErrInvalidTexts{Message: fmt.Sprintf("text key %q is both editable and fixed", key)}
+			return nil, invalidText(key, TextReasonFixedKey, "text key %q is both editable and fixed", key)
 		}
 	}
 	out := make(map[string]string, len(allowed)+len(fixed))
 	for key, spec := range allowed {
-		raw, ok := input[key]
+		raw, ok := trimmed[key]
 		if !ok {
-			// also accept trimmed lookup
-			for ik, iv := range input {
-				if strings.TrimSpace(ik) == key {
-					raw, ok = iv, true
-					break
-				}
-			}
+			return nil, invalidText(key, TextReasonMissing, "missing text key %q", key)
 		}
-		if !ok {
-			return nil, &ErrInvalidTexts{Message: fmt.Sprintf("missing text key %q", key)}
-		}
-		val := strings.TrimSpace(raw)
-		if val == "" {
-			return nil, &ErrInvalidTexts{Message: fmt.Sprintf("text key %q is empty", key)}
-		}
-		if spec.MaxLength > 0 && len([]rune(val)) > spec.MaxLength {
-			return nil, &ErrInvalidTexts{Message: fmt.Sprintf("text key %q exceeds max length %d", key, spec.MaxLength)}
-		}
-		if err := validateCharset(val, spec.AllowedCharset); err != nil {
-			return nil, &ErrInvalidTexts{Message: fmt.Sprintf("text key %q: %v", key, err)}
+		val, err := validateOneText(spec, NormalizeText(raw), policy)
+		if err != nil {
+			return nil, err
 		}
 		out[key] = val
 	}
@@ -308,6 +321,31 @@ func ValidateDesignTexts(editable []TextFieldSpec, fixed map[string]string, inpu
 		out[strings.TrimSpace(k)] = v
 	}
 	return out, nil
+}
+
+func validateOneText(spec TextFieldSpec, val string, policy TextPolicy) (string, error) {
+	key := spec.Key
+	if val == "" {
+		return "", invalidText(key, TextReasonMissing, "text key %q is empty", key)
+	}
+	for _, o := range spec.Options {
+		if strings.EqualFold(NormalizeText(o), val) {
+			return o, nil // the owner's words, printed as written
+		}
+	}
+	if spec.Role == RoleBottomTitle && !spec.AllowCustom {
+		return "", invalidText(key, TextReasonNotAnOption, "text key %q must be one of the template's titles", key)
+	}
+	if spec.MaxLength > 0 && len([]rune(val)) > spec.MaxLength {
+		return "", invalidText(key, TextReasonTooLong, "text key %q exceeds max length %d", key, spec.MaxLength)
+	}
+	if err := validateCharset(val, spec.AllowedCharset); err != nil {
+		return "", invalidText(key, TextReasonCharset, "text key %q: %v", key, err)
+	}
+	if policy.BlockedWordIn(val) {
+		return "", invalidText(key, TextReasonBlockedWord, "text key %q contains a blocked word", key)
+	}
+	return val, nil
 }
 
 // ValidateTextCharset reports whether s uses only the runes charset allows (templates check
@@ -354,7 +392,23 @@ func isLatinNameRune(r rune) bool {
 	if _, polishOnly := polishOnlyRunes[r]; polishOnly {
 		return false
 	}
-	return unicode.Is(unicode.Latin, r) && unicode.IsLetter(r)
+	return isPrintableLatinLetter(r)
+}
+
+// isPrintableLatinLetter is a letter from Latin-1 Supplement or Latin Extended-A: the
+// accented letters of European names that a print font has. Wider unicode.Latin (small
+// capitals, hooked letters, fullwidth forms) is refused: it looks like plain letters and
+// would get past the blocked-words check (C8 review).
+func isPrintableLatinLetter(r rune) bool {
+	switch {
+	case r >= 0x00C0 && r <= 0x00FF:
+		return r != 0x00D7 && r != 0x00F7 // × ÷
+	case r >= 0x0100 && r <= 0x017F:
+		// ĸ ŉ ſ, and Ŀ ŀ: they decompose to l + middle dot, which would split a word.
+		return r != 0x0138 && r != 0x0149 && r != 0x017F && r != 0x013F && r != 0x0140
+	default:
+		return false
+	}
 }
 
 // polishOnlyRunes are Polish diacritics beyond generic Western European Latin (ó).

@@ -2216,9 +2216,8 @@ func TestDesignService_Clone_OwnerRefMismatch(t *testing.T) {
 	}
 }
 
-// Until C8 the design API takes the dog's name only; the bottom title is refused as unknown.
-func TestDesignService_Texts_BottomTitleRefusedUntilC8(t *testing.T) {
-	t.Parallel()
+func bottomTitleDesignSvc(t *testing.T, policy domain.TextPolicy) (*application.DesignService, string, string) {
+	t.Helper()
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	tplID := "11111111-1111-4111-8111-11111111b2b0"
 	uploadID := "22222222-2222-4222-8222-22222222b2b0"
@@ -2236,25 +2235,48 @@ func TestDesignService_Texts_BottomTitleRefusedUntilC8(t *testing.T) {
 			DeleteAfter: now.Add(time.Hour),
 		},
 	}}
-	svc := &application.DesignService{
-		Designs:   &bindingDesignRepo{designs: &designMemRepo{}, assets: assets},
-		Assets:    assets,
-		Templates: &application.TemplateCatalog{Store: &designTplStore{rows: map[string]domain.Template{tplID: tpl}}},
-		Store:     &designBlobStore{objects: map[string][]byte{key: {1}}},
-		IDs:       testutil.NewSeqGenerator("des"),
-		Clock:     testutil.NewFakeClock(now),
-	}
-	created, err := svc.Create(context.Background(), application.CreateInput{
-		TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Burek"},
-	})
-	if err != nil {
-		t.Fatalf("dog_name only: %v", err)
-	}
-	_, err = svc.Patch(context.Background(), created.ID, created.OwnerToken, application.PatchInput{
-		Texts: map[string]string{"dog_name": "Burek", "bottom_title": "Kult Ciemnej Budy"},
-	})
+	return &application.DesignService{
+		Designs:    &bindingDesignRepo{designs: &designMemRepo{}, assets: assets},
+		Assets:     assets,
+		Templates:  &application.TemplateCatalog{Store: &designTplStore{rows: map[string]domain.Template{tplID: tpl}}},
+		Store:      &designBlobStore{objects: map[string][]byte{key: {1}}},
+		IDs:        testutil.NewSeqGenerator("des"),
+		Clock:      testutil.NewFakeClock(now),
+		TextPolicy: policy,
+	}, tplID, uploadID
+}
+
+func assertDesignTextErr(t *testing.T, err error, field, reason string) {
+	t.Helper()
 	var de *application.DesignError
-	if err == nil || !errors.As(err, &de) || de.Code != application.DesignErrInvalidTexts {
-		t.Fatalf("bottom_title: err = %v, want invalid_texts", err)
+	if err == nil || !errors.As(err, &de) || de.Code != application.DesignErrInvalidTexts || de.Field != field || de.Reason != reason {
+		t.Fatalf("err = %#v, want invalid_texts %s/%s", err, field, reason)
 	}
+}
+
+func TestDesignService_Texts_BottomTitle(t *testing.T) {
+	t.Parallel()
+	svc, tplID, uploadID := bottomTitleDesignSvc(t, domain.TextPolicy{})
+	ctx := context.Background()
+	_, err := svc.Create(ctx, application.CreateInput{TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Burek"}})
+	assertDesignTextErr(t, err, "bottom_title", domain.TextReasonMissing)
+	created, err := svc.Create(ctx, application.CreateInput{
+		TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Burek", "bottom_title": "kult ciemnej budy"},
+	})
+	if err != nil || created.Texts["bottom_title"] != "Kult Ciemnej Budy" {
+		t.Fatalf("created %+v err=%v", created, err)
+	}
+	_, err = svc.Patch(ctx, created.ID, created.OwnerToken, application.PatchInput{
+		Texts: map[string]string{"dog_name": "Burek", "bottom_title": "ty kurwa"},
+	})
+	assertDesignTextErr(t, err, "bottom_title", domain.TextReasonBlockedWord)
+}
+
+func TestDesignService_Texts_ConfigBlockedWords(t *testing.T) {
+	t.Parallel()
+	svc, tplID, uploadID := bottomTitleDesignSvc(t, domain.NewTextPolicy([]string{"azor"}))
+	_, err := svc.Create(context.Background(), application.CreateInput{
+		TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Azor", "bottom_title": "Kult Ciemnej Budy"},
+	})
+	assertDesignTextErr(t, err, "dog_name", domain.TextReasonBlockedWord)
 }
