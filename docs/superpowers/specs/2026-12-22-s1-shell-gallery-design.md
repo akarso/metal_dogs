@@ -92,7 +92,7 @@ Gallery content (owner's choice B, 2026-12-22): a display title in the template,
   - Otherwise, `?preview=<token>` equal to the configured token (constant-time compare): serve, and set cookie `md_customizer_preview` = SHA-256 hex of the token, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` when the request is https.
   - Otherwise, that cookie equal to the hash of the configured token: serve.
   - Otherwise `404` with the same body as an unknown path. A configured-but-wrong token and no token look the same.
-- Every `/customize` response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data: https:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'` and `X-Content-Type-Options: nosniff`. `img-src https:` admits future signed image URLs from object storage.
+- Every `/customize` response carries `Content-Security-Policy: default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'` and `X-Content-Type-Options: nosniff`. (As shipped after review: `form-action` added in PR #73; `img-src https:` dropped in PR #74 because the S1 page loads no images. C1b widens `img-src` to the storage host.)
 - `/api/customizer/*` keeps its current access (plugin enabled). The gate hides the page, not the API; the API is already dark behind the plugin switch.
 - `.github/scripts/check-upstream-deviations.sh` adds `storefront` to its ignored trees and drops the two `storefront/` rows. `docs/architecture/overview.md` matches (ignored-trees sentence and deviation table).
 

@@ -13,6 +13,7 @@ test("listTemplates calls the same-origin list and maps the DTO", async () => {
   const fetchFn = async (url, init) => {
     calledWith = url;
     assert.equal(init.credentials, "same-origin");
+    assert.ok(init.signal instanceof AbortSignal, "fetch must carry a timeout signal");
     return respond(200, {
       templates: [
         {
@@ -63,3 +64,40 @@ for (const [name, fn] of [
     await assert.rejects(listTemplates(fn), (err) => err instanceof ApiError && err.kind === "server");
   });
 }
+
+test("a timed-out or aborted fetch is a network error", async () => {
+  for (const name of ["TimeoutError", "AbortError"]) {
+    await assert.rejects(
+      listTemplates(async () => {
+        throw new DOMException("stalled", name);
+      }),
+      (err) => err instanceof ApiError && err.kind === "network",
+    );
+  }
+});
+
+test("the timeout signal fires on a stalled request", async () => {
+  const stalled = (url, init) =>
+    new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  await assert.rejects(
+    listTemplates(stalled, { timeoutMs: 20 }),
+    (err) => err instanceof ApiError && err.kind === "network" && err.cause?.name === "TimeoutError",
+  );
+});
+
+test("rows without a string id or genre are dropped", async () => {
+  const got = await listTemplates(
+    respond(200, {
+      templates: [
+        { id: "", slug: "a", genre: "punk" },
+        { slug: "b", genre: "punk" },
+        { id: "c", slug: "c", genre: "" },
+        { id: "d", slug: "d", genre: 7 },
+        null,
+        "x",
+        { id: "e", slug: "e", title: "E", genre: "punk" },
+      ],
+    }),
+  );
+  assert.deepEqual(got.map((t) => t.id), ["e"]);
+});

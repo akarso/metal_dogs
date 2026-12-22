@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { STATE_KEY, loadState, saveState, reconcile } from "../js/state.js";
+import { STATE_KEY, loadState, saveState, reconcile, selectGenre, selectTemplate, clearTemplate } from "../js/state.js";
 
 const memoryStorage = () => {
   const m = new Map();
@@ -47,10 +47,29 @@ test("reconcile drops what is no longer published", () => {
     { id: "a", genre: "punk" },
     { id: "b", genre: "thrash" },
   ];
+  // Unknown template: selection cleared, genre kept while it still exists.
   assert.deepEqual(reconcile({ genre: "punk", templateId: "gone" }, list), { genre: "punk", templateId: null });
+  // Genre gone, nothing selected: both empty.
   assert.deepEqual(reconcile({ genre: "doom_metal", templateId: null }, list), empty);
   assert.deepEqual(reconcile({ genre: "doom_metal", templateId: "gone" }, list), empty);
-  assert.deepEqual(reconcile({ genre: "punk", templateId: "b" }, list), { genre: "thrash", templateId: "b" });
+  // A selection from another genre is kept; the open genre stays as it was.
+  assert.deepEqual(reconcile({ genre: "punk", templateId: "b" }, list), { genre: "punk", templateId: "b" });
   assert.deepEqual(reconcile({ genre: "punk", templateId: "a" }, list), { genre: "punk", templateId: "a" });
+  // Genre gone but the selection still published: open the selection's genre.
+  assert.deepEqual(reconcile({ genre: "doom_metal", templateId: "b" }, list), { genre: "thrash", templateId: "b" });
+  assert.deepEqual(reconcile({ genre: null, templateId: "b" }, list), { genre: "thrash", templateId: "b" });
   assert.deepEqual(reconcile(empty, []), empty);
+});
+
+test("browsing another genre keeps the chosen design", () => {
+  assert.deepEqual(selectGenre({ genre: "punk", templateId: "a" }, "thrash"), { genre: "thrash", templateId: "a" });
+  assert.deepEqual(selectGenre(empty, "punk"), { genre: "punk", templateId: null });
+});
+
+test("choosing a design opens its genre; Zmień clears only the design", () => {
+  assert.deepEqual(selectTemplate({ genre: "punk", templateId: null }, { id: "b", genre: "thrash" }), {
+    genre: "thrash",
+    templateId: "b",
+  });
+  assert.deepEqual(clearTemplate({ genre: "thrash", templateId: "b" }), { genre: "thrash", templateId: null });
 });

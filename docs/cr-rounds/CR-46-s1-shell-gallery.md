@@ -14,10 +14,12 @@ Three PRs, all dark by default:
    - Otherwise `?preview=<customizer_preview_token>` (at least 32 URL-safe characters): sets `md_customizer_preview` (SHA-256 hex, `Path=/customize`, `HttpOnly`, `SameSite=Lax`, `Secure` from the platform's proxy-aware check) and answers `303` without the token. In public mode the parameter is stripped the same way, without a cookie.
    - A valid cookie also passes; a stale link with a valid cookie still loads.
    - Everything else, including directories, traversal and missing files, is `404` `{"error":"not_found"}`.
-   - Every response carries the page CSP (`default-src 'self'` … `form-action 'self'`) and `nosniff`.
+   - Every response carries the page CSP (`default-src 'self'; img-src 'self' data:` … `form-action 'self'`) and `nosniff`. The spec's `img-src https:` was dropped in PR #74: the page loads no images yet, and C1b adds only the storage host.
    - A bad preview setting closes the page only and logs `metaldogs.customizer_page.disabled`; the plugin keeps its API, cart hooks and jobs.
    - The deviation checker ignores `storefront/` and fails if the pin ever gains one.
-3. **The page** (PR #74). Mobile-first dark page: genres sorted by Polish label, gallery of placeholder cards with title and photo badges, one selection with "Zmień", loading / error with retry / empty states, `sessionStorage` state reconciled with the list. All strings in `js/copy.pl.js`. ADR-0002 Accepted.
+3. **The page** (PR #74). Mobile-first dark page: genres sorted by Polish label, gallery of placeholder cards with title and photo badges, one selection with "Zmień", loading / error with retry / empty states, `sessionStorage` state reconciled with the list. The template request times out after 10 s into the error state. Rows without an `id` or `genre` are dropped. All strings in `js/copy.pl.js`. ADR-0002 Accepted.
+
+**Ruling (builder call, spec silent):** browsing another genre keeps the chosen design; the "Wybrano: …" box stays and "Zmień" is the only way to clear it. On reload the open genre is restored as it was; if that genre is gone, the chosen design's genre opens. Pure functions `selectGenre`, `selectTemplate`, `clearTemplate` and `reconcile` in `js/state.js` hold these rules and are unit-tested.
 
 ## Verification results (verify-items resolved)
 
@@ -25,7 +27,7 @@ Three PRs, all dark by default:
 | --- | --- |
 | How `/customize` is served (ADR-0002 decision 1) | Plugin public route, files embedded from `storefront/` |
 | Frontend test tooling (ROADMAP §testing) | Node built-in runner, no npm; `go test ./storefront/` runs it (reads the node test files so the Go result cache cannot skip an edit under `test/`); needs Node 22.7+; CI `unit` job has latest Node 22 |
-| Manual page check | 2026-12-22, headless Chrome over CDP at 390×844, five templates loaded and published locally, `?preview=<token>`: token stripped by `303`; genres Black metal, Death metal, Punk, Thrash metal; gallery empty until a genre; badges as specified; choosing marks the card and shows "Wybrano: …"; reload restores; "Zmień" clears; only same-origin requests; no console errors. The error and retry state was checked by node tests only, not in a browser |
+| Manual page check | 2026-12-22, headless Chrome over CDP at 390×844, five templates loaded and published locally, `?preview=<token>`: token stripped by `303`; genres Black metal, Death metal, Punk, Thrash metal; gallery empty until a genre; badges as specified; choosing marks the card and shows "Wybrano: …"; reload restores; "Zmień" clears; only same-origin requests; no console errors. Second run (same setup, first templates request failed through CDP `Fetch.failRequest`): "Brak połączenia…" with retry shown and genres hidden; retry loads the four genres; a Punk design stays chosen with Thrash metal open, and both survive reload; served CSP has `img-src 'self' data:` |
 | Manual gate check | 2026-12-22, `./app serve`: no token `404`; token `303` + cookie; cookie `200`; wrong token `404`; `no-store`, CSP, `nosniff` present; bad token: page `404`, API `200`, warning logged, token not in the log |
 | Behind a real https proxy | Not checked |
 | Check list (each PR) | `scripts/ci/unit.sh`, ImportBoundary, DSN suite, deviation check (14 paths), product-docs links, docs-policy: exit 0 |
@@ -38,7 +40,9 @@ Three PRs, all dark by default:
 - Plugin: routes with and without files and when disabled; NoCache prefix covers `/customize`; a bad setting closes the page only.
 - Settings: `customizer_public`, token length and URL-safe characters, no value in errors.
 - Storefront Go: embedded files include page assets and exclude tests.
-- Storefront node: `api`, `catalog`, `state` (throwing storage), no external URLs, render safety (`main.js` never builds HTML; `index.html` has no inline script, style or handlers).
+- Storefront node: `api` (timeout signal, stalled request, dropped rows), `catalog`, `state` (throwing storage, genre switch keeps the design, reconcile), no external URLs including `//host` (recursive over `js/` and `css/`), render safety (no HTML or code sinks in any `js/` module; `index.html` has no inline script, style, handlers or `javascript:`).
+- Storefront Go: Node 22.7+ guard (`nodeAtLeast` table); the node test re-runs when a file under `test/`, `js/` or `css/` changes or is added (checked by hand: a broken and a new failing file both FAIL instead of `(cached)`).
+- Not covered by automated tests: `main.js` DOM wiring (rendering, focus, section visibility). It was checked by the two browser runs above; a DOM test needs a browser or jsdom, which the no-npm rule excludes. The S2 page smoke E2E covers it.
 - No E2E: moved to S2.
 
 ## Flags / migrations / rollback
@@ -64,8 +68,10 @@ Three PRs, all dark by default:
 
 - C1b template thumbnails, required before `customizer_public` is on in production.
 - S2 page smoke E2E (headless browser, fake provider).
-- PR 3 kept `img-src https:` in the CSP; narrow it to the storage host when C1b serves real images.
+- C1b adds the storage host to `img-src` (not all of `https:`).
+- Before `customizer_public` goes on: `/customize` assets are `no-store` (the NoCache prefix covers the subtree), so every visit downloads the page files again. Decide on cache headers for `js/` and `css/` (with versioned names) at launch.
+- S6 (from the second PR 3 review): every click rebuilds all genre and card buttons, so focus is restored by hand and screen readers may re-read the group; update `aria-pressed` and classes in place.
+- Minor duplication: `<title>` lives in `index.html` (no-JS fallback) and `copy.pageTitle`; the slug fallback for a missing title is in both the API and `api.js`.
 - Deferred review minors: duplicate title keys after trimming hash at random (malformed file only); no test pins an HTML title through store and API; one redundant trim in the API; `Validate` does not require trimmed titles on directly built templates; the plugin-disabled route test depends on the registry counting a disabled plugin as failed; a bad preview setting is only a startup warning, not shown in admin health.
 - For S6 (from the PR 3 review): retry moves focus to `<body>`; the status live region is `display:none` while empty, so the first "loading" message may not be announced; `#selection` has an unused `tabindex="-1"`; the card button changes both its label and `aria-pressed`.
-- The external-URL test misses protocol-relative `//host` URLs (the CSP still blocks them); the render-safety scan does not list `innerText` or `setHTMLUnsafe`.
 - Upstream Shopanda: `TestCacheAdminUI_Node` and the other admin node tests have the same `go test` result-cache gap that this round fixed in `storefront/node_test.go`.

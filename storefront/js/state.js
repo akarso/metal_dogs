@@ -30,16 +30,28 @@ export function saveState(storage, state) {
   }
 }
 
-// reconcile keeps only what the fetched list still publishes.
+// reconcile keeps only what the fetched list still publishes. A chosen design is kept even when
+// another genre is open; if the open genre is gone, the chosen design's genre opens instead.
 export function reconcile(state, templates) {
-  let { genre, templateId } = state;
-  if (templateId !== null) {
-    const t = templates.find((x) => x.id === templateId);
-    if (!t) templateId = null;
-    else genre = t.genre;
-  }
-  if (genre !== null && !templates.some((x) => x.genre === genre)) {
-    return emptyState();
-  }
+  const chosen = state.templateId === null ? undefined : templates.find((x) => x.id === state.templateId);
+  const templateId = chosen ? chosen.id : null;
+  let genre = state.genre;
+  if (genre !== null && !templates.some((x) => x.genre === genre)) genre = null;
+  if (genre === null && chosen) genre = chosen.genre;
   return { genre, templateId };
+}
+
+// Browsing another genre keeps the chosen design.
+export function selectGenre(state, code) {
+  return { genre: code, templateId: state.templateId };
+}
+
+// Choosing a design opens its genre.
+export function selectTemplate(state, template) {
+  return { genre: template.genre, templateId: template.id };
+}
+
+// "Zmień" clears the design and keeps the open genre.
+export function clearTemplate(state) {
+  return { genre: state.genre, templateId: null };
 }

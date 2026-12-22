@@ -2,25 +2,31 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { join } from "node:path";
+import { join, relative } from "node:path";
 
 // ADR-0002: the page never loads anything from another origin.
 const root = fileURLToPath(new URL("..", import.meta.url));
+// http://, https:// and protocol-relative //host.tld
+const external = /(?:https?:)?\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+/i;
 
-test("index.html, css and js hold no absolute http(s) URL", () => {
-  const files = ["index.html"];
-  for (const dir of ["js", "css"]) {
-    let names = [];
-    try {
-      names = readdirSync(join(root, dir));
-    } catch {
-      continue;
-    }
-    for (const n of names) files.push(join(dir, n));
-  }
-  assert.ok(files.some((f) => f.startsWith("js")), "js/ must exist");
+function walk(dir) {
+  return readdirSync(dir, { withFileTypes: true }).flatMap((e) =>
+    e.isDirectory() ? walk(join(dir, e.name)) : [join(dir, e.name)],
+  );
+}
+
+test("index.html, css and js hold no external URL", () => {
+  const files = [join(root, "index.html"), ...walk(join(root, "js")), ...walk(join(root, "css"))];
+  assert.ok(files.some((f) => f.endsWith(".css")), "css/ must hold the stylesheet");
   for (const f of files) {
-    const text = readFileSync(join(root, f), "utf8");
-    assert.doesNotMatch(text, /https?:\/\//i, `${f} has an absolute URL`);
+    const text = readFileSync(f, "utf8");
+    assert.doesNotMatch(text, /https?:\/\//i, `${relative(root, f)} has an absolute URL`);
+    assert.doesNotMatch(text, external, `${relative(root, f)} has an external URL`);
   }
+});
+
+test("the pattern catches protocol-relative URLs", () => {
+  assert.match("fetch('//cdn.example.com/x.js')", external);
+  assert.match("@import url(//fonts.example.org/a.css);", external);
+  assert.doesNotMatch("// Pure catalog helpers. No DOM.", external);
 });

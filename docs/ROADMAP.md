@@ -385,7 +385,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 - **Goal:** Ingest one preview image per template version (operator CLI, private storage); `thumbnail_url` in the templates API becomes a short-TTL signed URL instead of `null`; the S1 gallery shows it in place of the placeholder block.
 - **Tests:** Ingest validation (type, size, dimensions), signed URL TTL, `null` when absent, DTO contract.
-- **Safe delivery:** Gallery keeps the placeholder while `thumbnail_url` is null. Required before `customizer_public` is turned on in production.
+- **Safe delivery:** Gallery keeps the placeholder while `thumbnail_url` is null. Required before `customizer_public` is turned on in production. The `/customize` CSP allows images only from `'self'` and `data:`; C1b adds the storage host to `img-src` (not all of `https:`).
 - **Docs:** `architecture/api.md`, template publishing runbook.
 
 #### C2 · Uploads — size M — **DONE** (CR-12 / PR #24)

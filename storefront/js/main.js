@@ -2,7 +2,7 @@
 import { copy } from "./copy.pl.js";
 import { listTemplates, ApiError } from "./api.js";
 import { listGenres, templatesForGenre, badgesFor } from "./catalog.js";
-import { loadState, saveState, reconcile } from "./state.js";
+import { loadState, saveState, reconcile, selectGenre, selectTemplate, clearTemplate } from "./state.js";
 
 // Reading window.sessionStorage itself can throw (storage disabled); then state is not kept.
 function sessionStore() {
@@ -66,8 +66,7 @@ function renderGenres() {
       b.dataset.genre = code;
       b.setAttribute("aria-pressed", String(code === state.genre));
       b.addEventListener("click", () => {
-        const keep = templates.some((t) => t.id === state.templateId && t.genre === code);
-        setState({ genre: code, templateId: keep ? state.templateId : null });
+        setState(selectGenre(state, code));
         focusWhere(ui.genres, "genre", code);
       });
       return b;
@@ -88,7 +87,7 @@ function renderCard(t) {
   choose.dataset.template = t.id;
   choose.setAttribute("aria-pressed", String(selected));
   choose.addEventListener("click", () => {
-    setState({ genre: t.genre, templateId: t.id });
+    setState(selectTemplate(state, t));
     focusWhere(ui.gallery, "template", t.id);
   });
   li.append(ph, el("h3", "card-title", t.title), badges, choose);
@@ -143,7 +142,7 @@ function init() {
   }
   ui.retry.addEventListener("click", () => load());
   ui.change.addEventListener("click", () => {
-    setState({ genre: state.genre, templateId: null });
+    setState(clearTemplate(state));
     const first = ui.gallery.querySelector("button");
     if (first) first.focus();
   });

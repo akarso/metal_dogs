@@ -36,5 +36,5 @@ Building our own cart, checkout, address, payment, and order-confirmation pages 
 
 ## Compliance
 
-- No absolute `http://` or `https://` URL in `storefront/index.html`, `css/` or `js/`: `storefront/test/no_external_urls.test.js`, run by `go test ./storefront/` in `scripts/ci/unit.sh`. The page CSP (`default-src 'self'`) blocks other origins at runtime.
+- No `http://`, `https://` or protocol-relative `//host` URL in `storefront/index.html`, `css/` or `js/`: `storefront/test/no_external_urls.test.js`, run by `go test ./storefront/` in `scripts/ci/unit.sh`. The page CSP (`default-src 'self'; img-src 'self' data:`) blocks other origins at runtime.
 - No framework dependency in `storefront/` without a superseding ADR.
