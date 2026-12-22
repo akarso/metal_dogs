@@ -594,6 +594,9 @@ func (s *DesignService) attachGenerationPreviews(ctx context.Context, view *Desi
 func validateTextsFromPublished(tpl ports.PublishedTemplate, input map[string]string) (map[string]string, error) {
 	editable := make([]domain.TextFieldSpec, 0, len(tpl.TextFields.Editable))
 	for _, e := range tpl.TextFields.Editable {
+		if !takesDesignTextBeforeC8(e) {
+			continue
+		}
 		editable = append(editable, domain.TextFieldSpec{
 			Key: e.Key, MaxLength: e.MaxLength, AllowedCharset: e.AllowedCharset,
 		})
@@ -611,6 +614,12 @@ func validateTextsFromPublished(tpl ports.PublishedTemplate, input map[string]st
 		return nil, err
 	}
 	return out, nil
+}
+
+// takesDesignTextBeforeC8 reports whether the design API accepts this field yet: the dog's
+// name (or a pre-G2b field with no role). C8 adds the bottom title and the ink.
+func takesDesignTextBeforeC8(e ports.PublishedEditableText) bool {
+	return e.Role == "" || e.Role == domain.RoleTopName
 }
 
 func mapTransition(err error) error {

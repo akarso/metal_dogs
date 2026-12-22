@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -502,7 +503,7 @@ func TestLoadTemplate_V1YAML(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if def.ID != "head-front-blackmetal" || def.PromptVersion != "g2-v1" || def.Model == "" {
+	if def.ID != "head-front-blackmetal" || def.PromptVersion != "g2b-v1" || def.Model == "" {
 		t.Fatalf("def = %+v", def)
 	}
 	if def.Parameters.Width != 1024 || def.DogName != "" {
@@ -555,5 +556,64 @@ func tinyPNG(t *testing.T) []byte {
 		0x0c, 0x49, 0x44, 0x41, 0x54, 0x08, 0xd7, 0x63, 0xf8, 0xcf, 0xc0, 0x00,
 		0x00, 0x00, 0x03, 0x00, 0x01, 0x00, 0x05, 0xfe, 0xd4, 0xef, 0x00, 0x00,
 		0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+	}
+}
+
+func TestLoadTemplate_PromptForInk(t *testing.T) {
+	t.Parallel()
+	def, err := eval.LoadTemplate(filepath.Join("..", "..", "templates", "head-front-blackmetal.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	white, err := def.PromptForInk("white")
+	if err != nil || !strings.Contains(white, "ink on black") {
+		t.Fatalf("white = %q err=%v", white, err)
+	}
+	black, err := def.PromptForInk("black")
+	if err != nil || !strings.Contains(black, "transparent background") || black == white {
+		t.Fatalf("black = %q err=%v", black, err)
+	}
+	if _, err := def.PromptForInk("red"); err == nil {
+		t.Fatal("red: want error")
+	}
+}
+
+func TestRun_Ink(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ ink, want string }{{"", "white"}, {"white", "white"}, {"black", "black"}, {"red", ""}} {
+		root := t.TempDir()
+		photosDir := filepath.Join(root, "photos")
+		if err := os.MkdirAll(photosDir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(photosDir, "dog.png"), tinyPNG(t), 0o640); err != nil {
+			t.Fatal(err)
+		}
+		report, err := eval.Run(context.Background(), eval.Options{
+			TemplatePath: filepath.Join("..", "..", "templates", "short-name-punk.yaml"),
+			PhotosDir:    photosDir, OutDir: filepath.Join(root, "out"),
+			ProviderName: "fake", DogName: "Rex", Ink: tc.ink,
+		})
+		if tc.want == "" {
+			if err == nil || !strings.Contains(err.Error(), "ink") {
+				t.Fatalf("ink %q: err = %v, want ink error", tc.ink, err)
+			}
+			continue
+		}
+		if err != nil || report.Ink != tc.want || report.Samples[0].Error != "" {
+			t.Fatalf("ink %q: report ink %q err=%v sample=%+v", tc.ink, report.Ink, err, report.Samples)
+		}
+	}
+}
+
+func TestParseArgs_InkDefaultWhite(t *testing.T) {
+	t.Parallel()
+	opts, err := eval.ParseArgs([]string{"-template", "t.yaml", "-photos", "p", "-out", "o"})
+	if err != nil || opts.Ink != "white" {
+		t.Fatalf("ink = %q err=%v", opts.Ink, err)
+	}
+	opts, err = eval.ParseArgs([]string{"-template", "t.yaml", "-photos", "p", "-out", "o", "-ink", "black"})
+	if err != nil || opts.Ink != "black" {
+		t.Fatalf("ink = %q err=%v", opts.Ink, err)
 	}
 }

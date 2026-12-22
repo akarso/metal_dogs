@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -549,5 +550,36 @@ func TestCatalog_AllowsDotDotPrefixedFilename(t *testing.T) {
 	}
 	if _, err := application.ValidatePath(path); err != nil {
 		t.Fatalf("..assets.png under template dir must be allowed: %v", err)
+	}
+}
+
+// A draft stored before G2b (single prompt, no roles) must not be published.
+func TestTemplateCatalog_Publish_RevalidatesStoredRow(t *testing.T) {
+	t.Parallel()
+	store := newMemStore()
+	cat := &application.TemplateCatalog{Store: store, IDs: &seqIDs{}}
+	ctx := context.Background()
+	old := domain.Template{
+		ID: "old-1", Slug: "old", Version: 1, Genre: "g", StyleCategory: "s", ContentHash: "h",
+		PromptInstructions: domain.PromptInstructions{Text: "x", PromptVersion: "g2-v1"},
+		ModelParameters:    domain.ModelParameters{Model: "m"},
+		PhotoRequirements:  domain.PhotoRequirements{Pose: "head_front"},
+		TextFields: domain.TextFields{
+			Editable: []domain.EditableText{{Key: "dog_name", MaxLength: 8, AllowedCharset: "latin_polish"}},
+			Fixed:    []domain.FixedText{},
+		},
+		OutputConfig: domain.OutputConfig{CanvasWidth: 64, CanvasHeight: 64, Monochrome: true,
+			PrintArea: domain.PrintArea{Width: 64, Height: 64}},
+	}
+	if err := store.InsertDraft(ctx, old); err != nil {
+		t.Fatal(err)
+	}
+	_, err := cat.Publish(ctx, "old", 0)
+	if err == nil || !strings.Contains(err.Error(), "reload the template file") {
+		t.Fatalf("err = %v, want refusal naming reload", err)
+	}
+	row, ok, err := store.GetBySlugVersion(ctx, "old", 1)
+	if err != nil || !ok || row.Status != domain.TemplateDraft {
+		t.Fatalf("row = %+v ok=%v err=%v, want still draft", row, ok, err)
 	}
 }
