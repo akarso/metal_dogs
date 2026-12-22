@@ -45,8 +45,12 @@ type OrderArtworkLine struct {
 	Provider        string            `json:"provider"`
 	Model           string            `json:"model"`
 	PromptVersion   string            `json:"prompt_version"`
-	Approved        OrderArtworkFile  `json:"approved"`
-	Production      *OrderArtworkFile `json:"production"`
+	// TeeColour and Ink tell staff which tee the artwork is printed on.
+	// A snapshot written before C8 reads as a black tee with white ink.
+	TeeColour  string            `json:"tee_colour"`
+	Ink        string            `json:"ink"`
+	Approved   OrderArtworkFile  `json:"approved"`
+	Production *OrderArtworkFile `json:"production"`
 }
 
 // OrderArtworkFile is a short-lived signed URL and the snapshot checksum.
@@ -134,6 +138,8 @@ func (s *OrderArtworkAccess) signLine(ctx context.Context, snap domain.OrderDesi
 		Provider:        snap.Provider,
 		Model:           snap.Model,
 		PromptVersion:   snap.PromptVersion,
+		TeeColour:       domain.EffectiveTeeColour(snap.TeeColour),
+		Ink:             domain.InkForStoredTee(snap.TeeColour),
 		Approved: OrderArtworkFile{
 			URL:       approvedURL,
 			ExpiresAt: expires,

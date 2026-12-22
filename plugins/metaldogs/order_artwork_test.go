@@ -133,7 +133,7 @@ func TestOrderArtworkCLI(t *testing.T) {
 	insertArtworkAsset(t, db, artFull, domain.AssetTypeArtwork, artKey, start)
 	insertArtworkAsset(t, db, prodFull, domain.AssetTypeProduction, prodKey, start)
 	insertArtworkAsset(t, db, artPrev, domain.AssetTypeArtwork, prevKey, start)
-	insertArtworkSnapshot(t, db, orderFull, variantFull, designFull, versionFull, artFull, "sha256:approved", prodFull, "sha256:production", start)
+	insertArtworkSnapshotTee(t, db, orderFull, variantFull, designFull, versionFull, artFull, "sha256:approved", prodFull, "sha256:production", domain.TeeWhite, start)
 	insertArtworkSnapshot(t, db, orderPreview, variantPrev, designPrev, versionPrev, artPrev, "sha256:preview", "", "", start)
 
 	orders := &artworkOrders{ids: map[string]struct{}{
@@ -174,6 +174,10 @@ func TestOrderArtworkCLI(t *testing.T) {
 		line.Texts["dog_name"] != "Burek" || line.Provider != "openai" || line.Model != "gpt-image" || line.PromptVersion != "prompt-v7" ||
 		line.Approved.Checksum != "sha256:approved" || line.Production == nil || line.Production.Checksum != "sha256:production" {
 		t.Fatalf("line %+v", line)
+	}
+	// Staff print from this view: it must say which tee the artwork goes on (C8 review).
+	if line.TeeColour != domain.TeeWhite || line.Ink != domain.InkBlack {
+		t.Fatalf("tee=%q ink=%q, want white tee / black ink", line.TeeColour, line.Ink)
 	}
 	if !line.Approved.ExpiresAt.Equal(start.Add(application.OrderArtworkTTL)) || !line.Production.ExpiresAt.Equal(start.Add(application.OrderArtworkTTL)) {
 		t.Fatalf("expires approved=%s production=%s", line.Approved.ExpiresAt, line.Production.ExpiresAt)
@@ -305,11 +309,16 @@ func insertArtworkAsset(t *testing.T, db *sql.DB, id, kind, key string, at time.
 
 func insertArtworkSnapshot(t *testing.T, db *sql.DB, orderID, variantID, designID, versionID, artID, artSum, prodID, prodSum string, at time.Time) {
 	t.Helper()
+	insertArtworkSnapshotTee(t, db, orderID, variantID, designID, versionID, artID, artSum, prodID, prodSum, "", at)
+}
+
+func insertArtworkSnapshotTee(t *testing.T, db *sql.DB, orderID, variantID, designID, versionID, artID, artSum, prodID, prodSum, tee string, at time.Time) {
+	t.Helper()
 	snap, err := domain.NewOrderDesignSnapshot(
 		orderID, variantID, designID, versionID, "TEE-BLK-M",
 		"black-tee", 3, map[string]string{"dog_name": "Burek"},
 		"openai", "gpt-image", "prompt-v7",
-		artID, artSum, prodID, prodSum, "", at,
+		artID, artSum, prodID, prodSum, tee, at,
 	)
 	if err != nil {
 		t.Fatal(err)

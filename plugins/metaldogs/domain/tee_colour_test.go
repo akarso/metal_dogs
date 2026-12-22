@@ -121,3 +121,18 @@ func TestDesignVersionAndSnapshotCarryTeeColour(t *testing.T) {
 		t.Fatalf("pre-C8 snapshot: %+v %v", old, err)
 	}
 }
+
+// One rule for "which ink goes with this stored tee": approve, replay and the
+// artwork export all use it, so they cannot drift (C8 review).
+func TestInkForStoredTee(t *testing.T) {
+	cases := map[string]string{
+		"":              domain.InkWhite, // written before C8: black tee
+		domain.TeeBlack: domain.InkWhite,
+		domain.TeeWhite: domain.InkBlack,
+	}
+	for tee, want := range cases {
+		if got := domain.InkForStoredTee(tee); got != want {
+			t.Fatalf("InkForStoredTee(%q) = %q, want %q", tee, got, want)
+		}
+	}
+}

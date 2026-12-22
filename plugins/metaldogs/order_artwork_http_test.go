@@ -136,6 +136,10 @@ func TestOrderArtworkAdminRoute(t *testing.T) {
 		line.Approved.URL == "" || line.Production.URL == "" {
 		t.Fatalf("line %+v", line)
 	}
+	// A snapshot written before C8 has no tee colour: the export says black / white ink.
+	if line.TeeColour != domain.TeeBlack || line.Ink != domain.InkWhite {
+		t.Fatalf("pre-C8 tee=%q ink=%q", line.TeeColour, line.Ink)
+	}
 	if !line.Approved.ExpiresAt.Equal(start.Add(application.OrderArtworkTTL)) || !line.Production.ExpiresAt.Equal(start.Add(application.OrderArtworkTTL)) {
 		t.Fatalf("expires approved=%s production=%s", line.Approved.ExpiresAt, line.Production.ExpiresAt)
 	}
