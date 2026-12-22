@@ -154,7 +154,15 @@ const publicTemplateColumns = `
 
 // hasBlackPromptColumn tells guest reads whether the row offers a white tee (C8) as a
 // yes/no computed in SQL, so the prompt text itself never leaves the database.
-const hasBlackPromptColumn = `(btrim(COALESCE(prompt_instructions->>'black', '')) <> '') AS has_black_prompt`
+// A prompt of only spaces counts as none, by the worker's rule (strings.TrimSpace).
+const hasBlackPromptColumn = `(btrim(COALESCE(prompt_instructions->>'black', ''), '` + blackPromptSpaceChars + `') <> '') AS has_black_prompt`
+
+// blackPromptSpaceChars is every rune unicode.IsSpace reports, in order, so SQL
+// trims what Go trims. None of them is a quote or a backslash, so the list is
+// safe inside a plain SQL string literal. A test pins it to unicode.IsSpace.
+const blackPromptSpaceChars = "\t\n\v\f\r \u0085\u00a0\u1680" +
+	"\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a" +
+	"\u2028\u2029\u202f\u205f\u3000"
 
 // publicTemplateSelect is what guest list/get paths select.
 const publicTemplateSelect = publicTemplateColumns + `, ` + hasBlackPromptColumn

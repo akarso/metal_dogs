@@ -1,8 +1,10 @@
 package postgres
 
 import (
+	"reflect"
 	"strings"
 	"testing"
+	"unicode"
 )
 
 func TestPublicTemplateColumns_OmitSecrets(t *testing.T) {
@@ -31,5 +33,21 @@ func TestHasBlackPromptColumn_IsBooleanOnly(t *testing.T) {
 	t.Parallel()
 	if !strings.HasSuffix(strings.TrimSpace(hasBlackPromptColumn), "<> '') AS has_black_prompt") {
 		t.Fatalf("hasBlackPromptColumn must be a boolean expression:\n%s", hasBlackPromptColumn)
+	}
+}
+
+// The SQL "is the black prompt blank" test trims exactly what strings.TrimSpace
+// trims in the worker, or a prompt the worker refuses would offer a white tee.
+func TestBlackPromptSpaceChars_MatchUnicodeIsSpace(t *testing.T) {
+	t.Parallel()
+	var want []rune
+	for r := rune(0); r <= unicode.MaxRune; r++ {
+		if unicode.IsSpace(r) {
+			want = append(want, r)
+		}
+	}
+	got := []rune(blackPromptSpaceChars)
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("space chars %U, want %U", got, want)
 	}
 }

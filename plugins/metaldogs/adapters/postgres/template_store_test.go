@@ -2,6 +2,7 @@ package postgres_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -335,6 +336,20 @@ func TestTemplateStore_RoundTrip_TextsAndInks(t *testing.T) {
 	}
 	if pub, _, err := store.GetPublicByID(ctx, tpl.ID); err != nil || !reflect.DeepEqual(pub.TeeColours, []string{"black"}) {
 		t.Fatalf("blank black prompt tee colours = %v err=%v", pub.TeeColours, err)
+	}
+	// Same rule as the worker (strings.TrimSpace): newlines, tabs and Unicode spaces
+	// are blank too, so the white tee is not offered (C8 review).
+	for _, blank := range []string{"\n", "\t\r\n", "\u00a0", "\u3000 \u2028"} {
+		raw, err := json.Marshal(map[string]string{"white": "W", "black": blank, "prompt_version": "v"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.ExecContext(ctx, `UPDATE metaldogs_templates SET prompt_instructions = $2::jsonb WHERE id = $1`, tpl.ID, string(raw)); err != nil {
+			t.Fatal(err)
+		}
+		if pub, _, err := store.GetPublicByID(ctx, tpl.ID); err != nil || !reflect.DeepEqual(pub.TeeColours, []string{"black"}) {
+			t.Fatalf("black prompt %q: tee colours = %v err=%v", blank, pub.TeeColours, err)
+		}
 	}
 	// A row written before G2b keeps generating: its single prompt reads as white.
 	if _, err := db.ExecContext(ctx, `UPDATE metaldogs_templates SET prompt_instructions = '{"text":"L","prompt_version":"v"}'::jsonb WHERE id = $1`, tpl.ID); err != nil {
