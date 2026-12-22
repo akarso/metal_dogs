@@ -45,6 +45,8 @@ func TestCustomizerPage_Gate(t *testing.T) {
 		{name: "public asset", gate: public, target: "/customize/js/main.js", wantStatus: 200, wantType: "text/javascript"},
 		{name: "public range", gate: public, target: "/customize/js/main.js", rangeHdr: "bytes=0-3", wantStatus: 206, wantBody: "cons"},
 		{name: "index.html redirects to dir", gate: public, target: "/customize/index.html", wantStatus: 301, wantLocation: "./"},
+		// Public mode still strips a token from the address bar (it stays valid if the page goes private again).
+		{name: "public preview redirects without cookie", gate: httpapi.CustomizerGate{Public: true, PreviewToken: token}, target: "/customize?preview=" + token, wantStatus: 303, wantLocation: "/customize"},
 		{name: "gated no token", gate: gated, target: "/customize", wantStatus: 404},
 		// A valid link sets the cookie and drops the token from the address bar.
 		{name: "gated preview redirects", gate: gated, target: "/customize?preview=" + token, wantStatus: 303, wantLocation: "/customize", wantCookie: true},

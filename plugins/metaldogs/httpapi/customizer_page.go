@@ -30,7 +30,8 @@ type CustomizerGate struct {
 
 // CustomizerPage serves the embedded page files under /customize behind the gate.
 // Every response, 404 included, carries the CSP and nosniff headers.
-// A valid ?preview= sets the cookie and answers 303 to the same URL without the token,
+// A valid ?preview= sets the cookie and answers 303 to the same URL without the token
+// (in public mode any preview parameter is just stripped, without a cookie),
 // so it does not stay in the address bar, history or proxy logs of later requests.
 // The preview cookie is Secure when the platform marks the request https (proxy-aware).
 func CustomizerPage(files fs.FS, gate CustomizerGate) http.Handler {
@@ -46,7 +47,13 @@ func CustomizerPage(files fs.FS, gate CustomizerGate) http.Handler {
 			customizerNotFound(w)
 			return
 		}
-		if !gate.Public {
+		if gate.Public {
+			// Open page: no cookie needed, but never leave a token in the address bar.
+			if r.URL.Query().Has("preview") {
+				http.Redirect(w, r, withoutPreview(r.URL), http.StatusSeeOther)
+				return
+			}
+		} else {
 			switch previewDecision(r, tokenHash) {
 			case previewLink:
 				http.SetCookie(w, &http.Cookie{
@@ -59,6 +66,8 @@ func CustomizerPage(files fs.FS, gate CustomizerGate) http.Handler {
 				})
 				http.Redirect(w, r, withoutPreview(r.URL), http.StatusSeeOther)
 				return
+			case previewCookie:
+				// Valid cookie: fall through to serving the file.
 			case previewDenied:
 				customizerNotFound(w)
 				return
@@ -105,7 +114,8 @@ func sameHash(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
 }
 
-// withoutPreview is the request URL minus the preview parameter. The handler has already
+// withoutPreview is the request URL minus every preview parameter. The query is re-encoded
+// (sorted keys; malformed pairs are dropped). The handler has already
 // checked that the path starts with /customize, so the redirect stays on this site.
 func withoutPreview(u *url.URL) string {
 	q := u.Query()
