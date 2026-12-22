@@ -25,6 +25,18 @@ Two PRs. The customizer is still hidden, so there are no customer designs to pro
 - **Generate.** Refuses a design without a tee colour or with one the template does not offer, after replay and status, before the texts and the limit. The job records the ink (`InkFor(tee_colour)`) and both idempotency call sites (replay and insert race) compare it; a job written before C8 has no ink and matches a black (or unset) tee. The worker uses the prompt for the job's ink. From the branch review: starting the job refuses when the tee colour changed after generate read the design (a concurrent PATCH), and approve refuses a job whose ink does not match the design's tee, so a version can never pair one tee with the other ink.
 - **Copy chain.** Approve copies the tee colour into the version; the order snapshot copies it from the version. The approved-version DTO shows it (`null` before C8).
 
+**PR 2 review fixes:**
+
+- **A white tee is not on sale until E7.** Every tee variant on sale is black, so add-to-cart refuses a white-tee design (`422`, before the cart is touched) and the sale rule used by `cart.validate` and checkout blocks it as `metaldogs.design_mismatch`. E7 maps tee colours to variants and lifts this.
+- **Staff see the tee.** The artwork export (admin route and `metaldogs:order-artwork`) shows `tee_colour` and `ink` per line; a pre-C8 snapshot shows black / white. The shopper-facing order line shows nothing new: the variant will carry the colour after E7.
+- **One ink rule.** `InkForStoredTee` is used by approve, the idempotent replay and the export.
+- **Exact values.** No trimming (`" black "` is `unknown`). PATCH `"tee_colour": null` is `422` `missing`, and nothing in that PATCH is applied. Create still reads `null` as not chosen.
+- **Colour back discards the preview.** Black → white → black is `draft`; the old artwork is not restored (one more generation). Restoring would mean keeping one artwork per colour.
+- **Blank black prompt, same rule in SQL and Go.** The SQL yes/no trims every character `unicode.IsSpace` reports, so a prompt of only newlines or Unicode spaces offers no white tee, as the worker would refuse it.
+- **Tests:** a `design_versions` column test from `information_schema` (every column but `production_*` frozen, like the snapshot one); the worker draws with the job's ink when the design's tee changed behind the guard; a tee change during `BeginGenerating` is `409`; colour back; the export tee and ink.
+- **Fixture fix (not C8):** the checkout snapshot fixture's design expired 30 days after its fixed date (2026-11-22), which broke the DSN suite on 2026-12-22. Its expiry now follows the real clock.
+- **Local media** (`public/media/`) is in the product `.gitignore` block.
+
 **Records before C8:** null tee colour reads as black, null ink as white. A design saved before C8 without a tee colour or a `bottom_title`, or with a letter the narrower charset now refuses, cannot generate until it is patched. No default is invented (closes the CR-47 follow-up).
 
 **Owner may edit:** the starter word list (`plugins/metaldogs/domain/blocked_words.txt`) is a builder draft and short; adding more forms is the owner's call.

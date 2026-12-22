@@ -561,7 +561,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### E7 · Tee colour variants — size S
 
-- **Goal:** The tee product gets a second variant attribute, tee colour (`black`, `white`), so colour × size ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). The E1 seed's black-only size variants are replaced; the product is still `draft` with stock 0, so nothing live changes. The SKU scheme is decided here. Add-to-cart accepts only a variant whose tee colour matches the design's `tee_colour`. `cart.validate` and the E3 checkout step block a mismatch with `metaldogs.design_mismatch`.
+- **Goal:** The tee product gets a second variant attribute, tee colour (`black`, `white`), so colour × size ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). The E1 seed's black-only size variants are replaced; the product is still `draft` with stock 0, so nothing live changes. The SKU scheme is decided here. Add-to-cart accepts only a variant whose tee colour matches the design's `tee_colour`. `cart.validate` and the E3 checkout step block a mismatch with `metaldogs.design_mismatch`. Until E7, C8 refuses every white-tee design that way (all variants are black); E7 replaces that blanket refusal with the colour match ([CR-48](cr-rounds/CR-48-c8-colour-pair-bottom-title.md)).
 - **Depends on:** E1, E2, C8.
 - **Tests:** Seed idempotent with ten variants. Add-to-cart with the other colour is `409` `metaldogs.design_mismatch`. A mismatched line in the cart blocks `cart.validate` and checkout.
 - **Safe delivery:** Draft product; plugin flag.
