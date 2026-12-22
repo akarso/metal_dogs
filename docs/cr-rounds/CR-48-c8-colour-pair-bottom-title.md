@@ -37,6 +37,15 @@ Two PRs. The customizer is still hidden, so there are no customer designs to pro
 - **Fixture fix (not C8):** the checkout snapshot fixture's design expired 30 days after its fixed date (2026-11-22), which broke the DSN suite on 2026-12-22. Its expiry now follows the real clock.
 - **Local media** (`public/media/`) is in the product `.gitignore` block.
 
+**PR 2 second review:**
+
+- **White hidden until E7.** `plugins.metaldogs.white_tee_enabled` (default off) controls the template catalog: off, `tee_colours` is `["black"]` and create, PATCH and generate refuse white as `unavailable`, so nobody spends generations on a tee they cannot buy. Turn it on locally for G6. The cart refusal stays as a second guard for a design made while it was on.
+- **One code for the white-tee refusal.** Add-to-cart is `409` `design_mismatch`; the checkout step's `details.lines` code is `design_mismatch` under the usual `Design no longer available`; `cart.validate` is `metaldogs.design_mismatch`. E7 keeps these codes.
+- **`ink` in the export is derived** from the snapshot's tee colour (documented); an unknown stored value now fails instead of showing `""`, in approve, generate and the export.
+- **The space list is ASCII escapes** (`U&'\0009…'`) in the query text, so logs and `pg_stat_statements` stay readable; a test still ties it to `unicode.IsSpace`. Not a bind parameter: the fragment sits in several queries with different placeholder numbering.
+- **The frozen-column test** names the four production columns exactly.
+- **Fixed test dates:** only design expiry (30 days) and attached-source retention (7 days) compare with the clock. Fixtures dated after 2026-11-22 can still cross a window in the coming weeks; checked by hand, the one in the prepare-production test does not assert on it. Making fixture dates follow the clock is a separate ticket.
+
 **Records before C8:** null tee colour reads as black, null ink as white. A design saved before C8 without a tee colour or a `bottom_title`, or with a letter the narrower charset now refuses, cannot generate until it is patched. No default is invented (closes the CR-47 follow-up).
 
 **Owner may edit:** the starter word list (`plugins/metaldogs/domain/blocked_words.txt`) is a builder draft and short; adding more forms is the owner's call.
