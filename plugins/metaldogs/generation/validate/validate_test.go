@@ -222,10 +222,10 @@ func TestValidate_LowAlphaEdgesIgnored(t *testing.T) {
 	t.Parallel()
 	img := inkArt(32, 32, domain.InkWhite, true)
 	for x := 0; x < 32; x++ {
-		img.SetNRGBA(x, 0, color.NRGBA{R: 128, G: 128, B: 128, A: 15})
+		img.SetNRGBA(x, 0, color.NRGBA{R: 128, G: 128, B: 128, A: 127})
 	}
 	if got := validate.Validate(encodePNG(t, img), cfg(32, 32), domain.InkWhite); got.Failed() {
-		t.Fatalf("grey below the alpha floor should pass: %+v", got)
+		t.Fatalf("grey below InkAlphaFloor should pass: %+v", got)
 	}
 }
 
@@ -321,4 +321,19 @@ func writeTestPNGChunk(out *bytes.Buffer, typ string, body func(*bytes.Buffer)) 
 	out.Write(payload.Bytes())
 	crc := crc32.ChecksumIEEE(payload.Bytes())
 	_ = binary.Write(out, binary.BigEndian, crc)
+}
+
+// Real antialiasing: a ring of grey at alpha 64 around the ink is an edge with a
+// dark matte, not off-ink artwork; with thin line art it can exceed 1% of pixels.
+func TestValidate_GreyAntialiasRingPasses(t *testing.T) {
+	t.Parallel()
+	img := inkArt(32, 32, domain.InkWhite, false)
+	for i := 7; i <= 24; i++ {
+		for _, p := range [][2]int{{i, 7}, {i, 24}, {7, i}, {24, i}} {
+			img.SetNRGBA(p[0], p[1], color.NRGBA{R: 128, G: 128, B: 128, A: 64})
+		}
+	}
+	if got := validate.Validate(encodePNG(t, img), cfg(32, 32), domain.InkWhite); got.Failed() {
+		t.Fatalf("grey edge ring at alpha 64 should pass: %+v", got)
+	}
 }

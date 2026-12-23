@@ -8,7 +8,7 @@
 
 One PR, no migration, no new flag. The ink already reached the job in C8 (`job.Ink`); G6 uses it in the three places that ignored it ([ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md) decisions 2 and 3).
 
-- **Validation checks the job's ink.** `validate.Validate(png, cfg, ink)`. Pixels with 8-bit alpha ≥ 16 are ink pixels. A white-ink pixel is on-ink when un-premultiplied `min(r,g,b) ≥ 191`, a black-ink pixel when `max(r,g,b) ≤ 64` (`InkTolerance` 64). More than 1% off-ink (`InkMismatchMaxFraction`) fails `ink_mismatch`; an ink other than `white` / `black` fails too. Jobs from before C8 have no ink and are checked as white.
+- **Validation checks the job's ink.** `validate.Validate(png, cfg, ink)`. Pixels with 8-bit alpha ≥ 128 (`InkAlphaFloor`) are ink pixels: fainter antialiased edges often carry a dark matte, and counting them would fail thin line art that looks right (final review). A white-ink pixel is on-ink when un-premultiplied `min(r,g,b) ≥ 191`, a black-ink pixel when `max(r,g,b) ≤ 64` (`InkTolerance` 64). More than 1% off-ink (`InkMismatchMaxFraction`) fails `ink_mismatch`; an ink other than `white` / `black` fails too. Jobs from before C8 have no ink and are checked as white.
 - **`no_transparency` is a hard failure** (a warning since G3). Same rule: no pixel with alpha below full.
 - **Blank is checked over the tee.** Single-ink art has one colour, so the G3 rule (≤4 colours and low variance, on the opaque pixels) would reject every good image. The artwork is now composited over its tee (black for white ink, white for black ink) and the same thresholds run over the whole canvas. Fully transparent and solid fills are blank; a silhouette passes.
 - **Order of codes:** `dimensions_mismatch`, `not_monochrome`, `no_transparency`, `ink_mismatch`, `blank_or_low_detail`; the first is the job's `error_code`. `Result.Warnings` stays in the JSON and is always empty.
@@ -28,7 +28,7 @@ Not changed: production prepare (G5a) keeps its own `transparency_required` chec
 
 ## Tests added
 
-- Validate: both inks pass; opaque black background with white ink fails `no_transparency` and `ink_mismatch` (no warning); wrong ink both ways; 4 of 400 off-ink pass, 5 fail; grey below the alpha floor ignored; unknown ink fails closed; fully transparent and solid fills of each ink are blank; a solid ink square passes; `not_monochrome` tests moved onto white-ink art.
+- Validate: both inks pass; opaque black background with white ink fails `no_transparency` and `ink_mismatch` (no warning); wrong ink both ways; 4 of 400 off-ink pass, 5 fail; grey below alpha 128 ignored, and a grey antialias ring at alpha 64 passes; unknown ink fails closed; fully transparent and solid fills of each ink are blank; a solid ink square passes; `not_monochrome` tests moved onto white-ink art.
 - Fake: draws exactly the ink on transparency for both inks; the ink changes the output and `ProviderReqID`.
 - Mockup: `BasePNGFor` for both inks and an unknown one.
 - Worker: the mockup follows the ink for white, black and a pre-C8 job with no ink; the resume path after a failed mockup Put uses the white tee for black ink.

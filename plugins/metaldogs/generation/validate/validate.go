@@ -33,7 +33,7 @@ const (
 // calibrates both on real output.
 const InkTolerance = 64
 
-// InkMismatchMaxFraction is the share of ink pixels (alpha >= AlphaChromaFloor)
+// InkMismatchMaxFraction is the share of ink pixels (alpha >= InkAlphaFloor)
 // that may be off-ink before the image fails ink_mismatch.
 const InkMismatchMaxFraction = 0.01
 
@@ -42,14 +42,10 @@ const InkMismatchMaxFraction = 0.01
 // low-alpha fringe near the edge does not false-pass after round-trip.
 const MonochromeTolerance = 16
 
-// AlphaChromaFloor is the minimum 8-bit alpha for a pixel to count for the ink
-// check (near-transparent leftover RGB under cutouts is ignored).
-//
-// Monochrome intentionally uses a stricter gate (any a16 > 0, un-premultiplied)
-// so low-alpha chromatic fringe cannot hide colour. Before C4 job wiring,
-// decide whether live provider fringe false-fails warrant aligning mono to this
-// floor (tunable); document the choice in generation-pipeline.md.
-const AlphaChromaFloor = 16
+// InkAlphaFloor is the minimum 8-bit alpha for a pixel to count for the ink check.
+// Antialiased edges below it often carry a dark or noisy matte; counted, they
+// would fail thin line art that looks right. Monochrome still checks any a16 > 0.
+const InkAlphaFloor = 128
 
 // BlankMaxUniqueColors: after 4-bit-per-channel quantize of the artwork composited
 // over its tee colour, ≤ this many colors is a blank candidate (also requires low
@@ -121,7 +117,7 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 					monoFail = true
 				}
 			}
-			if a8 >= AlphaChromaFloor {
+			if a8 >= InkAlphaFloor {
 				inkN++
 				if !onInk(r8, g8, b8, inkV) {
 					offInk++
