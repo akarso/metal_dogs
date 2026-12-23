@@ -59,8 +59,8 @@ flowchart LR
 | --- | --- | --- | --- | --- |
 | Prepare input | source bytes, template, texts | `GenerationRequest` (normalized photo, reference, prompt text with version, parameters) | Yes (given bytes) | Unit with fixtures |
 | Provider call | `GenerationRequest`, context with timeout | image bytes + provider metadata (cost, latency, model) or classified error | No | Contract tests with recorded fixtures; fake adapter |
-| Validate output | image bytes, template output config | `ValidationResult` (codes, warnings) | Yes | Unit with fixture images |
-| Compose mockup | artwork bytes, mockup base, print area | preview PNG | Yes | Unit + worker (`generation/mockup.Compose`; embedded **80×100 placeholder** base + `DefaultPrintArea()`; contain-scale, center, IHDR cap; `MaxPreviewEdge` 1024 when base is larger). Not production art (G5). Template print_area wiring still open. |
+| Validate output | image bytes, template output config, the job's ink | `ValidationResult` (codes) | Yes | Unit with fixture images per ink |
+| Compose mockup | artwork bytes, mockup base for the job's ink, print area | preview PNG | Yes | Unit + worker (`generation/mockup.Compose`; `BasePNGFor(ink)`: white ink on the black tee, black ink on the white tee (G6), both embedded **80×100 placeholders** + `DefaultPrintArea()`; contain-scale, center, IHDR cap; `MaxPreviewEdge` 1024 when base is larger). Not production art (G5). Template print_area wiring still open. |
 | Persist | assets, job, design | DB rows + storage objects | No | Feature tests on PostgreSQL + local storage |
 
 ## Error classification
@@ -82,10 +82,13 @@ Retries of the provider call are **internal to one `GenerationJob` attempt count
 | --- | --- | --- |
 | `dimensions_mismatch` | error | Output does not match template canvas, or `OutputConfig` canvas edges are not both &gt; 0 (fail closed for partial cfg) |
 | `not_monochrome` | error | Colour content above tolerance (max−min on **un-premultiplied 16-bit** RGB &gt; 16×0x101) when `OutputConfig.Monochrome`; any pixel with alpha &gt; 0. Blank uses `AlphaChromaFloor` (16); mono does not — decide before C4 whether live fringe warrants aligning floors |
-| `no_transparency` | **warning** (G3) | No pixel with alpha &lt; 0xffff (incl. tRNS). Emitted only in `Warnings` (not `Codes`) until ADR-0008 Accept |
-| `blank_or_low_detail` | error | Near-uniform among pixels with alpha ≥ floor: ≤4 unique 4-bit-quantized colours **and** luminance variance below floor; fully transparent → blank |
+| `no_transparency` | error (G6; a warning in G3) | No pixel with alpha &lt; 0xffff (incl. tRNS). ADR-0010: the artwork is one ink on full transparency |
+| `ink_mismatch` | error (G6) | More than 1% (`InkMismatchMaxFraction`) of ink pixels (8-bit alpha ≥ `AlphaChromaFloor` 16) are off the job's ink: white ink needs un-premultiplied `min(r,g,b) ≥ 191`, black ink `max(r,g,b) ≤ 64` (`InkTolerance` 64). An ink other than `white` / `black` also fails. Both constants are guesses until G1 calibrates them on real output |
+| `blank_or_low_detail` | error | The artwork composited over its tee (black for white ink, white for black ink) is near-uniform over the whole canvas: ≤4 unique 4-bit-quantized colours **and** luminance variance below 80. Single-ink art has one colour, so detail only shows against the tee. Fully transparent and solid-fill images are blank |
 | `decode_failed` | error | Not a valid / decodable PNG, or IHDR width/height ≤0 or &gt; `MaxCanvasDimension` (decode-bomb guard) |
 | `name_ocr_mismatch` | warning (not emitted in G3) | Reserved for byte-reading OCR; G3 keeps `generation/ocr.NameHeuristic` on `name_check` only |
+
+Codes are listed in this order: `dimensions_mismatch`, `not_monochrome`, `no_transparency`, `ink_mismatch`, `blank_or_low_detail`; the first one is the job's `error_code`. No check is a warning since G6.
 
 Eval maps hard validation failure to sample `error_class=validation_failed` (aligned with job `terminal_reason`); do not reuse `rejected_input` (photo/prompt rejection). Generate request size is coupled to `output_config` canvas: domain rejects model WxH ≠ canvas when both are set; omitted model size / legacy parameters inherit canvas so Fake and OpenAI request the same dimensions Validate checks. File YAML omitted `monochrome` defaults to `true` (explicit `false` kept).
 

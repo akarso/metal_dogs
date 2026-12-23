@@ -26,7 +26,7 @@ Customers cannot reach preview or approval; each failed attempt may have cost mo
 5. Classify by `terminal_reason`:
    - `provider_timeout` / `provider_error` / `provider_rate_limited` across many jobs → provider incident; go to [`ai-provider-outage-and-cost-cap.md`](ai-provider-outage-and-cost-cap.md).
    - `cost_cap_reached` → same runbook, cost section.
-   - `validation_failed` clustered on one `template_slug` → template or prompt regression; go to [`template-publishing.md`](template-publishing.md).
+   - `validation_failed` clustered on one `template_slug` → template or prompt regression; go to [`template-publishing.md`](template-publishing.md). `error_code` names the first failed check: `no_transparency` (the model drew a background) or `ink_mismatch` (the artwork is not the job's ink: check the template's prompt for that ink, and the job's `ink`) point at the prompt; on one ink only, compare that ink's prompt with the other's.
    - `storage_error` → object storage credentials/availability.
    - `attempts_exhausted` → product job is terminal; follow remediation 2 (do not expect self-heal).
 6. Jobs in `processing` longer than the stage lease (~2 minutes): worker crash or hung `Read`/`Put`/provider call. Check worker logs by `job_id` / `request_id`. A `processing` row does **not** resume on worker restart — only `pending` rows are dequeued.
