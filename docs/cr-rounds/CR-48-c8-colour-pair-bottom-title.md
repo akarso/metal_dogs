@@ -39,12 +39,19 @@ Two PRs. The customizer is still hidden, so there are no customer designs to pro
 
 **PR 2 second review:**
 
-- **White hidden until E7.** `plugins.metaldogs.white_tee_enabled` (default off) controls the template catalog: off, `tee_colours` is `["black"]` and create, PATCH and generate refuse white as `unavailable`, so nobody spends generations on a tee they cannot buy. Turn it on locally for G6. The cart refusal stays as a second guard for a design made while it was on.
+- **White hidden until E7.** `plugins.metaldogs.white_tee_enabled` (default off) controls the template catalog: off, `tee_colours` is `["black"]` and create, PATCH and generate refuse white as `disabled` (third review; `unavailable` stays for a template without a black-ink prompt), so nobody spends generations on a tee they cannot buy. Turn it on locally for G6. The cart refusal stays as a second guard for a design made while it was on.
 - **One code for the white-tee refusal.** Add-to-cart is `409` `design_mismatch`; the checkout step's `details.lines` code is `design_mismatch` under the usual `Design no longer available`; `cart.validate` is `metaldogs.design_mismatch`. E7 keeps these codes.
 - **`ink` in the export is derived** from the snapshot's tee colour (documented); an unknown stored value now fails instead of showing `""`, in approve, generate and the export.
 - **The space list is ASCII escapes** (`U&'\0009…'`) in the query text, so logs and `pg_stat_statements` stay readable; a test still ties it to `unicode.IsSpace`. Not a bind parameter: the fragment sits in several queries with different placeholder numbering.
 - **The frozen-column test** names the four production columns exactly.
 - **Fixed test dates:** only design expiry (30 days) and attached-source retention (7 days) compare with the clock. Fixtures dated after 2026-11-22 can still cross a window in the coming weeks; checked by hand, the one in the prepare-production test does not assert on it. Making fixture dates follow the clock is a separate ticket.
+
+**PR 2 third review:**
+
+- **`disabled` reason.** With the setting off, a white tee is refused as `invalid_tee_colour`/`disabled`, so a client or support can tell "not on sale until E7" from "this template cannot do white" (`unavailable`).
+- **Docs:** the setting's accepted values (true/yes/1, false/no/0/empty, any case); turning it off strands white drafts until they PATCH to black (local-development runbook, API docs); the worker reads templates without the setting on purpose; the key is product-only, so it is not in `configs/config.example.yaml`.
+- **Template tests:** the white-tee fix is folded into the commit that turned the setting off, so every commit passes; `tee_colours` has its own HTTP test with the setting off and on, and the legacy test turns the setting on so it checks the missing black prompt.
+- **Not changed:** the `U&'…'` space list still needs `standard_conforming_strings` on (the Postgres default since 9.1, documented next to it); the error names differ by surface as the prefix rule says.
 
 **Records before C8:** null tee colour reads as black, null ink as white. A design saved before C8 without a tee colour or a `bottom_title`, or with a letter the narrower charset now refuses, cannot generate until it is patched. No default is invented (closes the CR-47 follow-up).
 

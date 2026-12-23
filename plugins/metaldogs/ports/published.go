@@ -63,6 +63,9 @@ type PublishedTemplate struct {
 	// TeeColours the template offers (C8): black always (white ink is required), white
 	// only when the row has a black-ink prompt. Prompts themselves never leave the server.
 	TeeColours []string
+	// TeeColoursDisabled the template could offer but a setting hides
+	// (white_tee_enabled off); refused as "disabled", not "unavailable".
+	TeeColoursDisabled []string
 }
 
 // TeeColoursFor lists the tee colours a template row offers from whether it has a

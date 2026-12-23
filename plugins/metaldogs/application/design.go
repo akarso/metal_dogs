@@ -669,6 +669,10 @@ func checkTeeColour(tpl ports.PublishedTemplate, teeColour string) error {
 		}
 		return err
 	}
+	if slices.Contains(tpl.TeeColoursDisabled, teeColour) {
+		return &DesignError{Code: DesignErrInvalidTeeColour, Reason: domain.TeeReasonDisabled,
+			Message: "tee colour not on sale yet"}
+	}
 	if !slices.Contains(tpl.TeeColours, teeColour) {
 		return &DesignError{Code: DesignErrInvalidTeeColour, Reason: domain.TeeReasonUnavailable,
 			Message: "tee colour not offered by the template"}

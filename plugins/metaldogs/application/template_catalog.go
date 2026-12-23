@@ -24,8 +24,10 @@ type TemplateCatalog struct {
 	Store ports.TemplateStore
 	IDs   ports.IDGenerator
 	// WhiteTee offers the white tee (plugins.metaldogs.white_tee_enabled). Off, every
-	// read drops "white" from TeeColours, so create, PATCH and generate refuse it as
-	// unavailable: nobody can buy a white tee until E7 maps colours to variants.
+	// read moves "white" to TeeColoursDisabled, so create, PATCH and generate refuse it
+	// as disabled: nobody can buy a white tee until E7 maps colours to variants.
+	// The worker reads the store directly on purpose: a white job queued before the
+	// setting went off still draws; cart and checkout refuse the design anyway.
 	WhiteTee bool
 }
 
@@ -35,12 +37,16 @@ func (c *TemplateCatalog) offered(p ports.PublishedTemplate) ports.PublishedTemp
 		return p
 	}
 	kept := make([]string, 0, len(p.TeeColours))
+	var disabled []string
 	for _, tee := range p.TeeColours {
-		if tee != domain.TeeWhite {
-			kept = append(kept, tee)
+		if tee == domain.TeeWhite {
+			disabled = append(disabled, tee)
+			continue
 		}
+		kept = append(kept, tee)
 	}
 	p.TeeColours = kept
+	p.TeeColoursDisabled = disabled
 	return p
 }
 

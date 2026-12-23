@@ -33,15 +33,17 @@ func TestTemplateCatalog_HidesWhiteTeeUnlessEnabled(t *testing.T) {
 		PromptInstructions: domain.PromptInstructions{White: "W", Black: "B", PromptVersion: "c8-v1"},
 	}}}}
 	for _, tc := range []struct {
-		white bool
-		want  []string
+		white        bool
+		want         []string
+		wantDisabled []string
 	}{
-		{false, []string{domain.TeeBlack}},
-		{true, []string{domain.TeeBlack, domain.TeeWhite}},
+		{false, []string{domain.TeeBlack}, []string{domain.TeeWhite}},
+		{true, []string{domain.TeeBlack, domain.TeeWhite}, nil},
 	} {
 		cat := &application.TemplateCatalog{Store: store, WhiteTee: tc.white}
 		list, err := cat.ListPublished(ctx, "")
-		if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0].TeeColours, tc.want) {
+		if err != nil || len(list) != 1 || !reflect.DeepEqual(list[0].TeeColours, tc.want) ||
+			!reflect.DeepEqual(list[0].TeeColoursDisabled, tc.wantDisabled) {
 			t.Fatalf("white=%v list: %+v err=%v", tc.white, list, err)
 		}
 		pub, ok, err := cat.GetPublishedByID(ctx, id)
@@ -56,7 +58,8 @@ func TestTemplateCatalog_HidesWhiteTeeUnlessEnabled(t *testing.T) {
 }
 
 // Setting off (the default): a template with a black-ink prompt still offers no
-// white tee, so create refuses it and a white design saved earlier cannot generate.
+// white tee, so create refuses it and a white design saved earlier cannot generate,
+// both as "disabled" so the refusal is told apart from a template that cannot.
 func TestWhiteTeeOff_CreateAndGenerateRefuse(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -64,14 +67,24 @@ func TestWhiteTeeOff_CreateAndGenerateRefuse(t *testing.T) {
 	withBlackPrompt(svc)
 	svc.Templates.WhiteTee = false
 	_, err := svc.Create(ctx, application.CreateInput{TemplateID: tplID, UploadID: uploadID, Texts: validTexts, TeeColour: tee("white")})
-	assertDesignTeeErr(t, err, domain.TeeReasonUnavailable)
+	assertDesignTeeErr(t, err, domain.TeeReasonDisabled)
 
 	gen, _, designs, jobs, designID, token := teeGenFixture(t, domain.TeeWhite)
 	gen.Templates.WhiteTee = false
 	_, err = gen.RequestGenerate(ctx, designID, token, "k", "")
-	assertGenerateTeeErr(t, err, domain.TeeReasonUnavailable)
+	assertGenerateTeeErr(t, err, domain.TeeReasonDisabled)
 	d, _, _ := designs.GetByID(ctx, designID)
 	if len(jobs.byID) != 0 || d.GenerationAttempts != 0 {
 		t.Fatalf("no job, no attempt: jobs=%d design=%+v", len(jobs.byID), d)
 	}
+}
+
+// Setting off and no black-ink prompt: the template cannot do white at all, so the
+// reason stays "unavailable", not "disabled".
+func TestWhiteTeeOff_TemplateWithoutBlackPromptStaysUnavailable(t *testing.T) {
+	t.Parallel()
+	svc, tplID, uploadID := bottomTitleDesignSvc(t, domain.TextPolicy{})
+	svc.Templates.WhiteTee = false
+	_, err := svc.Create(context.Background(), application.CreateInput{TemplateID: tplID, UploadID: uploadID, Texts: validTexts, TeeColour: tee("white")})
+	assertDesignTeeErr(t, err, domain.TeeReasonUnavailable)
 }

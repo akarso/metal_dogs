@@ -17,6 +17,7 @@ const (
 	TeeReasonMissing     = "missing"
 	TeeReasonUnknown     = "unknown"
 	TeeReasonUnavailable = "unavailable" // the template has no prompt for that ink
+	TeeReasonDisabled    = "disabled"    // the template can, but white_tee_enabled is off (until E7)
 )
 
 // ErrInvalidTeeColour says why a tee colour cannot be used.
