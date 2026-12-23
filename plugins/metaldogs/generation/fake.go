@@ -9,6 +9,7 @@ import (
 	"image/png"
 	"time"
 
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation/validate"
 )
 
@@ -64,30 +65,24 @@ func (fakeProvider) Generate(ctx context.Context, req GenerationRequest) (Genera
 func renderFakePNG(req GenerationRequest, params Parameters) ([]byte, bool, []byte, error) {
 	digest := requestDigest(req, params)
 
-	// Monochrome + spatial gray levels so G3 blank/mono checks pass on fake eval
-	// for canvases large enough to keep interior detail (≥4×4 typical).
-	img := image.NewRGBA(image.Rect(0, 0, params.Width, params.Height))
+	// One ink on full transparency (ADR-0010), so G6 ink and blank checks pass;
+	// a few pixels at alpha 200 stand in for antialiased edges.
+	var ink uint8 = 255
+	if req.Ink == domain.InkBlack {
+		ink = 0
+	}
+	img := image.NewNRGBA(image.Rect(0, 0, params.Width, params.Height))
 	for y := 0; y < params.Height; y++ {
 		for x := 0; x < params.Width; x++ {
-			level := (int(digest[0]) + x*7 + y*11 + int(digest[(x+y)%len(digest)])) % 16
-			g := uint8(level << 4)
-			a := uint8(255)
-			if digest[3] < 240 && (x+y)%7 == 0 {
-				a = 200 + digest[3]%40
+			if (int(digest[0])+x*7+y*11+int(digest[(x+y)%len(digest)]))%3 != 0 {
+				continue
 			}
-			img.SetRGBA(x, y, color.RGBA{R: g, G: g, B: g, A: a})
+			a := uint8(255)
+			if (x+y)%7 == 0 {
+				a = 200
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: ink, G: ink, B: ink, A: a})
 		}
-	}
-	// Deterministic 1px border from digest so golden checks can assert structure.
-	borderGray := digest[4]
-	border := color.RGBA{R: borderGray, G: borderGray, B: borderGray, A: 255}
-	for x := 0; x < params.Width; x++ {
-		img.SetRGBA(x, 0, border)
-		img.SetRGBA(x, params.Height-1, border)
-	}
-	for y := 0; y < params.Height; y++ {
-		img.SetRGBA(0, y, border)
-		img.SetRGBA(params.Width-1, y, border)
 	}
 
 	var buf bytes.Buffer

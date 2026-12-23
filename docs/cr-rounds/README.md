@@ -100,3 +100,4 @@ Run at the close of every round; paste the completed checklist into the round re
 | CR-46 | S1 shell and gallery: template title, `/customize` gate, page; ADR-0002 Accepted; C1b proposed | M2 → S1 done | [`CR-46-s1-shell-gallery.md`](CR-46-s1-shell-gallery.md) |
 | CR-47 | G2b per-ink prompts and typed design texts (top name, bottom title with options) in the template format; publish re-validates | M2 → G2b done | [`CR-47-g2b-design-texts.md`](CR-47-g2b-design-texts.md) |
 | CR-48 | C8 design tee colour (migration `020`, ink on jobs, frozen on versions and snapshots) and checked bottom title with blocked words | M2 → C8 done | [`CR-48-c8-colour-pair-bottom-title.md`](CR-48-c8-colour-pair-bottom-title.md) |
+| CR-49 | G6 validation per ink (`ink_mismatch`, `no_transparency` hard, blank over the tee), per-ink fake, mockup on the matching tee | M2 → G6 done | [`CR-49-g6-per-ink-generation.md`](CR-49-g6-per-ink-generation.md) |

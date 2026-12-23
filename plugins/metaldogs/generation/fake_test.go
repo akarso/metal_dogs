@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"image/color"
 	"image/png"
 	"testing"
 
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation"
 	"github.com/akarso/shopanda/plugins/metaldogs/generation/validate"
 )
@@ -195,5 +197,63 @@ func TestFake_ProviderReqID_DistinguishesBottomTitle(t *testing.T) {
 	}
 	if a.ProviderReqID == b.ProviderReqID {
 		t.Fatal("bottom title must change the request fingerprint")
+	}
+}
+
+func TestFake_DrawsInkOnTransparency(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ink  string
+		want uint8
+	}{{domain.InkWhite, 255}, {domain.InkBlack, 0}} {
+		res, err := generation.Fake().Generate(context.Background(), generation.GenerationRequest{
+			PhotoBytes: []byte{1, 2, 3}, Prompt: "p", Ink: tc.ink,
+			Parameters: generation.Parameters{Width: 32, Height: 32, Seed: 3},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(res.ImagePNG))
+		if err != nil {
+			t.Fatal(err)
+		}
+		clear, solid := false, false
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 32; x++ {
+				c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				switch {
+				case c.A == 0:
+					clear = true
+				case c.A == 255:
+					solid = true
+				}
+				if c.A >= 16 && (c.R != tc.want || c.G != tc.want || c.B != tc.want) {
+					t.Fatalf("ink %s: pixel (%d,%d) = %+v, want RGB %d", tc.ink, x, y, c, tc.want)
+				}
+			}
+		}
+		if !clear || !solid {
+			t.Fatalf("ink %s: transparent=%v opaque=%v, want both", tc.ink, clear, solid)
+		}
+	}
+}
+
+func TestFake_InkChangesOutput(t *testing.T) {
+	t.Parallel()
+	req := generation.GenerationRequest{
+		PhotoBytes: []byte{1, 2, 3}, Prompt: "p", Ink: domain.InkWhite,
+		Parameters: generation.Parameters{Width: 16, Height: 16, Seed: 1},
+	}
+	white, err := generation.Fake().Generate(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Ink = domain.InkBlack
+	black, err := generation.Fake().Generate(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if white.ProviderReqID == black.ProviderReqID || bytes.Equal(white.ImagePNG, black.ImagePNG) {
+		t.Fatalf("white and black ink gave the same output: %s", white.ProviderReqID)
 	}
 }

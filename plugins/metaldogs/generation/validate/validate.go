@@ -1,4 +1,4 @@
-// Package validate implements G3 deterministic checks on provider PNG output.
+// Package validate implements the G3/G6 deterministic checks on provider PNG output.
 package validate
 
 import (
@@ -24,24 +24,33 @@ const (
 	CodeNotMonochrome      = "not_monochrome"
 	CodeNoTransparency     = "no_transparency"
 	CodeBlankOrLowDetail   = "blank_or_low_detail"
+	CodeInkMismatch        = "ink_mismatch"
 )
+
+// InkTolerance is how far (8-bit, per channel) an ink pixel may sit from the
+// ink: white ink needs min(r,g,b) >= 255-InkTolerance, black ink max(r,g,b) <=
+// InkTolerance. With InkMismatchMaxFraction it allows for model noise; G1
+// calibrates both on real output.
+const InkTolerance = 64
+
+// InkMismatchMaxFraction is the share of ink pixels (alpha >= InkAlphaFloor)
+// that may be off-ink before the image fails ink_mismatch.
+const InkMismatchMaxFraction = 0.01
 
 // MonochromeTolerance is the max (maxRGB−minRGB) on 8-bit non-premultiplied
 // channels for monochrome pass. Compared in 16-bit as Tolerance×0x101 so
 // low-alpha fringe near the edge does not false-pass after round-trip.
 const MonochromeTolerance = 16
 
-// AlphaChromaFloor is the minimum 8-bit alpha for a pixel to contribute to
-// blank detection (near-transparent leftover RGB under cutouts is ignored).
-//
-// Monochrome intentionally uses a stricter gate (any a16 > 0, un-premultiplied)
-// so low-alpha chromatic fringe cannot hide colour. Before C4 job wiring,
-// decide whether live provider fringe false-fails warrant aligning mono to this
-// floor (tunable); document the choice in generation-pipeline.md.
-const AlphaChromaFloor = 16
+// InkAlphaFloor is the minimum 8-bit alpha for a pixel to count for the ink check.
+// Antialiased edges below it often carry a dark or noisy matte; counted, they
+// would fail thin line art that looks right. Monochrome still checks any a16 > 0.
+const InkAlphaFloor = 128
 
-// BlankMaxUniqueColors: after 4-bit-per-channel quantize, ≤ this many colors is
-// a blank candidate (also requires low luminance variance — see BlankVarianceFloor).
+// BlankMaxUniqueColors: after 4-bit-per-channel quantize of the artwork composited
+// over its tee colour, ≤ this many colors is a blank candidate (also requires low
+// luminance variance — see BlankVarianceFloor). Single-ink art has one colour, so
+// detail is only visible against the tee.
 const BlankMaxUniqueColors = 4
 
 // BlankVarianceFloor is the minimum population luminance variance (8-bit Y) required
@@ -49,7 +58,8 @@ const BlankMaxUniqueColors = 4
 const BlankVarianceFloor = 80.0
 
 // Result is the outcome of Validate.
-// Codes holds hard-fail codes only; Warnings holds soft codes (e.g. no_transparency).
+// Codes holds hard-fail codes; since G6 no check is soft, so Warnings stays empty
+// (kept for the stored validation JSON and the eval report).
 type Result struct {
 	Status   string   `json:"status"` // pass | fail
 	Codes    []string `json:"codes,omitempty"`
@@ -60,8 +70,9 @@ type Result struct {
 // Failed reports hard validation failure.
 func (r Result) Failed() bool { return r.Status == StatusFail }
 
-// Validate runs G3 checks against PNG bytes and template output config.
-func Validate(pngBytes []byte, cfg domain.OutputConfig) Result {
+// Validate runs the checks against PNG bytes, the template output config and the
+// job's ink (domain.InkWhite / domain.InkBlack); any other ink fails ink_mismatch.
+func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 	img, err := decodePNGBounded(pngBytes)
 	if err != nil {
 		return Result{
@@ -71,7 +82,7 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig) Result {
 		}
 	}
 
-	var codes, warnings []string
+	var codes []string
 
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
@@ -80,11 +91,12 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig) Result {
 		codes = append(codes, CodeDimensionsMismatch)
 	}
 
+	inkV, teeV, inkKnown := inkAndTee(ink)
 	hasAlpha := false
 	unique := map[uint32]struct{}{}
 	monoFail := false
 	var sumY, sumY2 float64
-	opaqueN := 0
+	inkN, offInk := 0, 0
 
 	for y := b.Min.Y; y < b.Max.Y; y++ {
 		for x := b.Min.X; x < b.Max.X; x++ {
@@ -105,15 +117,17 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig) Result {
 					monoFail = true
 				}
 			}
-			// Blank: ignore near-transparent leftover RGB under cutouts.
-			if a8 >= AlphaChromaFloor {
-				q := uint32(r8>>4)<<8 | uint32(g8>>4)<<4 | uint32(b8>>4)
-				unique[q] = struct{}{}
-				y8 := 0.299*float64(r8) + 0.587*float64(g8) + 0.114*float64(b8)
-				sumY += y8
-				sumY2 += y8 * y8
-				opaqueN++
+			if a8 >= InkAlphaFloor {
+				inkN++
+				if !onInk(r8, g8, b8, inkV) {
+					offInk++
+				}
 			}
+			cr, cg, cb := over(r8, a8, teeV), over(g8, a8, teeV), over(b8, a8, teeV)
+			unique[uint32(cr>>4)<<8|uint32(cg>>4)<<4|uint32(cb>>4)] = struct{}{}
+			y8 := 0.299*float64(cr) + 0.587*float64(cg) + 0.114*float64(cb)
+			sumY += y8
+			sumY2 += y8 * y8
 		}
 	}
 
@@ -121,37 +135,51 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig) Result {
 		codes = append(codes, CodeNotMonochrome)
 	}
 	if !hasAlpha {
-		warnings = append(warnings, CodeNoTransparency)
+		codes = append(codes, CodeNoTransparency)
 	}
-	if opaqueN == 0 {
-		// Fully transparent (or below chroma floor) → blank.
+	if !inkKnown || float64(offInk) > InkMismatchMaxFraction*float64(inkN) {
+		codes = append(codes, CodeInkMismatch)
+	}
+	// Fully transparent and solid fills are uniform against the tee.
+	n := float64(w * h)
+	mean := sumY / n
+	variance := sumY2/n - mean*mean
+	if len(unique) <= BlankMaxUniqueColors && variance < BlankVarianceFloor {
 		codes = append(codes, CodeBlankOrLowDetail)
-	} else {
-		mean := sumY / float64(opaqueN)
-		variance := sumY2/float64(opaqueN) - mean*mean
-		if len(unique) <= BlankMaxUniqueColors && variance < BlankVarianceFloor {
-			codes = append(codes, CodeBlankOrLowDetail)
-		}
 	}
 
 	if len(codes) > 0 {
 		return Result{
-			Status:   StatusFail,
-			Codes:    codes,
-			Warnings: warnings,
-			Message:  "validation failed: " + strings.Join(codes, ", "),
+			Status:  StatusFail,
+			Codes:   codes,
+			Message: "validation failed: " + strings.Join(codes, ", "),
 		}
 	}
-	msg := "validation passed"
-	if len(warnings) > 0 {
-		msg = "validation passed with warnings: " + strings.Join(warnings, ", ")
+	return Result{Status: StatusPass, Message: "validation passed"}
+}
+
+// inkAndTee returns the ink's 8-bit grey level and the tee it is printed on:
+// white ink on a black tee, black ink on a white tee.
+func inkAndTee(ink string) (inkV, teeV uint8, ok bool) {
+	switch ink {
+	case domain.InkWhite:
+		return 255, 0, true
+	case domain.InkBlack:
+		return 0, 255, true
 	}
-	return Result{
-		Status:   StatusPass,
-		Codes:    nil,
-		Warnings: warnings,
-		Message:  msg,
+	return 0, 0, false
+}
+
+func onInk(r, g, b, inkV uint8) bool {
+	if inkV == 255 {
+		return min(r, g, b) >= 255-InkTolerance
 	}
+	return max(r, g, b) <= InkTolerance
+}
+
+// over composites one straight-alpha 8-bit channel onto the tee grey level.
+func over(c, a, tee uint8) uint8 {
+	return uint8((uint32(c)*uint32(a) + uint32(tee)*(255-uint32(a))) / 255)
 }
 
 // decodePNGBounded rejects impossible/oversize IHDR before full decode.

@@ -1,0 +1,60 @@
+# CR-49: G6 per-ink generation, validation, and mockups
+
+- Closed: 2026-12-23
+- Slices: G6
+- Milestone progress: M2 → C1, C2, C3, C4, G3, S1, G2b, C8 and G6 done; C5 and G4 partial; S2, S3, S4, O1 open
+
+## What shipped
+
+One PR, no migration, no new flag. The ink already reached the job in C8 (`job.Ink`); G6 uses it in the three places that ignored it ([ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md) decisions 2 and 3).
+
+- **Validation checks the job's ink.** `validate.Validate(png, cfg, ink)`. Pixels with 8-bit alpha ≥ 128 (`InkAlphaFloor`) are ink pixels: fainter antialiased edges often carry a dark matte, and counting them would fail thin line art that looks right (final review). A white-ink pixel is on-ink when un-premultiplied `min(r,g,b) ≥ 191`, a black-ink pixel when `max(r,g,b) ≤ 64` (`InkTolerance` 64). More than 1% off-ink (`InkMismatchMaxFraction`) fails `ink_mismatch`; an ink other than `white` / `black` fails too. Jobs from before C8 have no ink and are checked as white.
+- **`no_transparency` is a hard failure** (a warning since G3). Same rule: no pixel with alpha below full.
+- **Blank is checked over the tee.** Single-ink art has one colour, so the G3 rule (≤4 colours and low variance, on the opaque pixels) would reject every good image. The artwork is now composited over its tee (black for white ink, white for black ink) and the same thresholds run over the whole canvas. Fully transparent and solid fills are blank; a silhouette passes.
+- **Order of codes:** `dimensions_mismatch`, `not_monochrome`, `no_transparency`, `ink_mismatch`, `blank_or_low_detail`; the first is the job's `error_code`. `Result.Warnings` stays in the JSON and is always empty.
+- **Fake provider per ink.** `GenerationRequest.Ink`; the fake draws white or black on full transparency, some pixels at alpha 200, and the ink is part of its digest (`ProviderReqID`). The OpenAI adapter ignores the field: its prompt is already the ink's.
+- **Mockup on the matching tee.** `mockup.BasePNGFor(ink)`: white ink on the black tee, black ink on a new white-tee placeholder (the black one with RGB inverted, alpha kept, same print area). The worker picks it by the job's ink on the fresh path and on the resume path (`finishAlreadyStored`). An unknown ink is a permanent `mockup_compose` failure.
+
+Not changed: production prepare (G5a) keeps its own `transparency_required` check; no code recolours artwork (ADR-0010 review item).
+
+## Verification results
+
+| Item | Result |
+| --- | --- |
+| Thresholds on real output | Not checked: no real provider output is stored locally and G1 is paid. `InkTolerance` 64 and 1% are guesses; real images may fail more often than the fake. G1 calibrates them |
+| Fake end to end | Worker tests: both inks generate, validate and mock up on the right tee (pixel at (40,15) outside the print area: 18 on the black tee, 237 on the white) |
+| Local flow (`./app dev`) | Not run; covered by the worker tests above |
+| Check list | 2026-12-23: `scripts/ci/unit.sh`, ImportBoundary, DSN suite (`plugins/metaldogs/...`, `storefront/`), deviation check (14 paths), product-docs links, docs-policy: exit 0 |
+
+## Tests added
+
+- Validate: both inks pass; opaque black background with white ink fails `no_transparency` and `ink_mismatch` (no warning); wrong ink both ways; 4 of 400 off-ink pass, 5 fail; grey below alpha 128 ignored, and a grey antialias ring at alpha 64 passes; unknown ink fails closed; fully transparent and solid fills of each ink are blank; a solid ink square passes; `not_monochrome` tests moved onto white-ink art.
+- Fake: draws exactly the ink on transparency for both inks; the ink changes the output and `ProviderReqID`.
+- Mockup: `BasePNGFor` for both inks and an unknown one.
+- Worker: the mockup follows the ink for white, black and a pre-C8 job with no ink; the resume path after a failed mockup Put uses the white tee for black ink.
+
+## Flags / migrations / rollback
+
+No flag and no migration. Rollback is a revert: artwork already stored stays valid, and a revert only loosens validation again.
+
+## Documentation updated (checklist pasted)
+
+- [x] `docs/ROADMAP.md`: G6 done; G4 note.
+- [x] Architecture: `flows/generation-pipeline.md` stage contracts and validation codes. No new boundary, so no overview or domain-model change.
+- [x] API: `architecture/api.md` generation-job failure codes and the mockup tee.
+- [x] ADRs: ADR-0010 compliance line for G6 (stays Proposed until E7 closes).
+- [x] Runbooks: `generation-job-stuck-or-failed.md` reads `error_code` for `no_transparency` / `ink_mismatch`.
+- [x] READMEs: `plugins/metaldogs/README.md` package tree and eval.
+- [x] Tests: listed above.
+- [x] Safe delivery: plugin flag off by default; fake provider by default.
+- [x] Privacy/cost: no new logging; no new provider calls.
+- [x] This record, linked from the table.
+
+## Follow-ups filed
+
+- G1: run both inks on real photos and calibrate `InkTolerance` / `InkMismatchMaxFraction`; record how often real output fails `no_transparency`.
+- G4: a real web-sized base for each tee.
+
+## Log
+
+- 2026-12-23: plan `docs/superpowers/plans/2026-12-23-g6-per-ink-generation.md`; implemented in one PR.
