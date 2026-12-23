@@ -153,7 +153,7 @@ func (w *GenerateWorker) Process(ctx context.Context, generationJobID, designIDH
 	job.ParametersJSON = paramsJSON
 
 	// Validate in-memory before any durable stage that forbids another provider call.
-	vr := validate.Validate(result.ImagePNG, tpl.OutputConfig)
+	vr := validate.Validate(result.ImagePNG, tpl.OutputConfig, domain.EffectiveInk(job.Ink))
 	vrJSON, err := json.Marshal(vr)
 	if err != nil {
 		vrJSON = []byte(`{"status":"fail"}`)
@@ -618,6 +618,7 @@ func buildGenerationRequest(d domain.Design, tpl domain.Template, ink string, ph
 		PromptVersion: tpl.PromptInstructions.PromptVersion,
 		DogName:       dogName,
 		BottomTitle:   domain.NormalizeText(d.Texts["bottom_title"]),
+		Ink:           domain.EffectiveInk(ink),
 		Provider:      providerName,
 		Model:         model,
 		Parameters:    params,

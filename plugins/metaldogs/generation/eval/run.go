@@ -95,7 +95,7 @@ func Run(ctx context.Context, opts Options) (Report, error) {
 
 	written := map[string]string{} // outName → photo that claimed it
 	for _, photoPath := range photos {
-		sample := runOne(ctx, provider, def, photoPath, opts.OutDir, written)
+		sample := runOne(ctx, provider, def, ink, photoPath, opts.OutDir, written)
 		report.Samples = append(report.Samples, sample)
 	}
 
@@ -144,7 +144,7 @@ func skippedValidation(msg string) ValidationResult {
 	}
 }
 
-func runOne(ctx context.Context, provider generation.ImageProvider, def TemplateDef, photoPath, outDir string, written map[string]string) SampleResult {
+func runOne(ctx context.Context, provider generation.ImageProvider, def TemplateDef, ink, photoPath, outDir string, written map[string]string) SampleResult {
 	base := filepath.Base(photoPath)
 	sample := SampleResult{
 		PhotoName:  base,
@@ -169,6 +169,7 @@ func runOne(ctx context.Context, provider generation.ImageProvider, def Template
 		Prompt:        def.Prompt,
 		PromptVersion: def.PromptVersion,
 		DogName:       def.DogName,
+		Ink:           ink,
 		Provider:      provider.Name(),
 		Model:         def.Model,
 		Parameters:    def.Parameters,
@@ -215,7 +216,7 @@ func runOne(ctx context.Context, provider generation.ImageProvider, def Template
 	sample.UsageTotalTokens = res.UsageTotalTokens
 	sample.HasAlpha = res.HasAlpha
 
-	vr := validate.Validate(res.ImagePNG, def.OutputConfig)
+	vr := validate.Validate(res.ImagePNG, def.OutputConfig, ink)
 	sample.Validation = ValidationResult{
 		Status:   vr.Status,
 		Codes:    vr.Codes,
