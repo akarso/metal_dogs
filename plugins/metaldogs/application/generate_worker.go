@@ -128,7 +128,7 @@ func (w *GenerateWorker) Process(ctx context.Context, generationJobID, designIDH
 		return w.transientOrFail(ctx, job, domain.TerminalStorageError, "storage_read", err, queueAttempts, maxAttempts)
 	}
 
-	req, err := buildGenerationRequest(design, tpl, photoBytes, w.Provider.Name())
+	req, err := buildGenerationRequest(design, tpl, job.Ink, photoBytes, w.Provider.Name())
 	if err != nil {
 		return w.failPermanent(ctx, job, domain.TerminalProviderRejectedInput, "prepare_failed")
 	}
@@ -588,7 +588,9 @@ func (w *GenerateWorker) forceFailPermanent(ctx context.Context, job domain.Gene
 	return err
 }
 
-func buildGenerationRequest(d domain.Design, tpl domain.Template, photo []byte, providerName string) (generation.GenerationRequest, error) {
+// buildGenerationRequest draws with the job's ink (C8); a job written before C8 has none and
+// is white, as it was generated then.
+func buildGenerationRequest(d domain.Design, tpl domain.Template, ink string, photo []byte, providerName string) (generation.GenerationRequest, error) {
 	dogName := domain.NormalizeText(d.Texts["dog_name"])
 	params := generation.Parameters{
 		Width:  tpl.ModelParameters.Width,
@@ -605,8 +607,7 @@ func buildGenerationRequest(d domain.Design, tpl domain.Template, photo []byte, 
 	if err := params.Validate(); err != nil {
 		return generation.GenerationRequest{}, err
 	}
-	// C8 takes the ink from the design; until then every design is white ink.
-	prompt, err := tpl.PromptInstructions.ForInk(domain.InkWhite)
+	prompt, err := tpl.PromptInstructions.ForInk(domain.EffectiveInk(ink))
 	if err != nil {
 		return generation.GenerationRequest{}, err
 	}

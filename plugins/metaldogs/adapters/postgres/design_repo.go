@@ -35,9 +35,13 @@ var _ ports.DesignRepository = (*DesignRepo)(nil)
 const designColumns = `
 	id, template_id, template_version, status, texts, source_asset_id, owner_token_hash,
 	customer_id, generation_attempts, latest_job_id, approved_version_id,
-	created_at, updated_at, expires_at
+	created_at, updated_at, expires_at, tee_colour
 `
 
+// editableStatusesSQL leaves out 'generating' on purpose. That is the PATCH half of
+// the tee-colour race guard (C8): once BeginGenerating has moved the design to
+// generating, a PATCH of the tee colour matches no row. The other half is
+// BeginGenerating's own "tee_colour IS NOT DISTINCT FROM" check.
 const editableStatusesSQL = `('draft', 'generation_failed', 'preview_ready')`
 
 // Insert persists a design row (no asset bind).
@@ -180,15 +184,15 @@ func insertDesign(ctx context.Context, db designExecer, d domain.Design) error {
 		INSERT INTO metaldogs_designs (
 			id, template_id, template_version, status, texts, source_asset_id, owner_token_hash,
 			customer_id, generation_attempts, latest_job_id, approved_version_id,
-			created_at, updated_at, expires_at
+			created_at, updated_at, expires_at, tee_colour
 		) VALUES (
 			$1,$2,$3,$4,$5::jsonb,$6,$7,
 			$8,$9,$10,$11,
-			COALESCE($12, now()), COALESCE($13, now()), $14
+			COALESCE($12, now()), COALESCE($13, now()), $14, $15
 		)
 	`, d.ID, d.TemplateID, d.TemplateVersion, d.Status, texts, d.SourceAssetID, d.OwnerTokenHash,
 		customer, d.GenerationAttempts, latestJob, approved,
-		nullTime(d.CreatedAt), nullTime(d.UpdatedAt), d.ExpiresAt.UTC(),
+		nullTime(d.CreatedAt), nullTime(d.UpdatedAt), d.ExpiresAt.UTC(), nullIfEmpty(d.TeeColour),
 	)
 	if err != nil {
 		return fmt.Errorf("metaldogs designs insert: %w", err)
@@ -203,13 +207,14 @@ func updateEditable(ctx context.Context, db designExecer, d domain.Design, expec
 	}
 	res, err := db.ExecContext(ctx, `
 		UPDATE metaldogs_designs
-		SET texts = $2::jsonb, source_asset_id = $3, status = $4, updated_at = $5, expires_at = $6
+		SET texts = $2::jsonb, source_asset_id = $3, status = $4, updated_at = $5, expires_at = $6,
+		    tee_colour = $9
 		WHERE id = $1
 		  AND status IN `+editableStatusesSQL+`
 		  AND source_asset_id = $7
 		  AND updated_at = $8
 	`, d.ID, texts, d.SourceAssetID, d.Status, d.UpdatedAt.UTC(), d.ExpiresAt.UTC(),
-		expectedSourceAssetID, expectedUpdatedAt.UTC())
+		expectedSourceAssetID, expectedUpdatedAt.UTC(), nullIfEmpty(d.TeeColour))
 	if err != nil {
 		return fmt.Errorf("metaldogs designs update: %w", err)
 	}
@@ -247,11 +252,11 @@ type designScanner interface {
 func scanDesign(row designScanner) (domain.Design, bool, error) {
 	var d domain.Design
 	var texts []byte
-	var customer, latestJob, approved sql.NullString
+	var customer, latestJob, approved, tee sql.NullString
 	err := row.Scan(
 		&d.ID, &d.TemplateID, &d.TemplateVersion, &d.Status, &texts, &d.SourceAssetID, &d.OwnerTokenHash,
 		&customer, &d.GenerationAttempts, &latestJob, &approved,
-		&d.CreatedAt, &d.UpdatedAt, &d.ExpiresAt,
+		&d.CreatedAt, &d.UpdatedAt, &d.ExpiresAt, &tee,
 	)
 	if err == sql.ErrNoRows {
 		return domain.Design{}, false, nil
@@ -268,6 +273,7 @@ func scanDesign(row designScanner) (domain.Design, bool, error) {
 	if customer.Valid {
 		d.CustomerID = customer.String
 	}
+	d.TeeColour = tee.String
 	if latestJob.Valid {
 		d.LatestJobID = latestJob.String
 	}

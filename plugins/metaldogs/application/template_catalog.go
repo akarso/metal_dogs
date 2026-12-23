@@ -23,6 +23,31 @@ const loadDraftMaxAttempts = 5
 type TemplateCatalog struct {
 	Store ports.TemplateStore
 	IDs   ports.IDGenerator
+	// WhiteTee offers the white tee (plugins.metaldogs.white_tee_enabled). Off, every
+	// read moves "white" to TeeColoursDisabled, so create, PATCH and generate refuse it
+	// as disabled: nobody can buy a white tee until E7 maps colours to variants.
+	// The worker reads the store directly on purpose: a white job queued before the
+	// setting went off still draws; cart and checkout refuse the design anyway.
+	WhiteTee bool
+}
+
+// offered drops the white tee unless it is enabled.
+func (c *TemplateCatalog) offered(p ports.PublishedTemplate) ports.PublishedTemplate {
+	if c.WhiteTee {
+		return p
+	}
+	kept := make([]string, 0, len(p.TeeColours))
+	var disabled []string
+	for _, tee := range p.TeeColours {
+		if tee == domain.TeeWhite {
+			disabled = append(disabled, tee)
+			continue
+		}
+		kept = append(kept, tee)
+	}
+	p.TeeColours = kept
+	p.TeeColoursDisabled = disabled
+	return p
 }
 
 // ParseFile reads a Template v1 YAML or JSON definition from path (unknown fields rejected).
@@ -232,7 +257,14 @@ func (c *TemplateCatalog) ListPublished(ctx context.Context, genre string) ([]po
 	if c == nil || c.Store == nil {
 		return nil, fmt.Errorf("template catalog: store required")
 	}
-	return c.Store.ListPublished(ctx, strings.TrimSpace(genre))
+	list, err := c.Store.ListPublished(ctx, strings.TrimSpace(genre))
+	if err != nil {
+		return nil, err
+	}
+	for i := range list {
+		list[i] = c.offered(list[i])
+	}
+	return list, nil
 }
 
 // GetPublishedByID returns a public-read projection by id when published.
@@ -244,7 +276,11 @@ func (c *TemplateCatalog) GetPublishedByID(ctx context.Context, id string) (port
 	if id == "" {
 		return ports.PublishedTemplate{}, false, nil
 	}
-	return c.Store.GetPublishedByID(ctx, id)
+	p, ok, err := c.Store.GetPublishedByID(ctx, id)
+	if err != nil || !ok {
+		return p, ok, err
+	}
+	return c.offered(p), true, nil
 }
 
 // GetPinnedByID returns public text-field projection for a template id at any status
@@ -257,5 +293,9 @@ func (c *TemplateCatalog) GetPinnedByID(ctx context.Context, id string) (ports.P
 	if id == "" {
 		return ports.PublishedTemplate{}, false, nil
 	}
-	return c.Store.GetPublicByID(ctx, id)
+	p, ok, err := c.Store.GetPublicByID(ctx, id)
+	if err != nil || !ok {
+		return p, ok, err
+	}
+	return c.offered(p), true, nil
 }

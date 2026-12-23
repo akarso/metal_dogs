@@ -64,6 +64,7 @@ type PublicTemplate struct {
 	TextFields        PublicTextFields        `json:"text_fields"`
 	OutputConfig      PublicOutputConfig      `json:"output_config"`
 	ThumbnailURL      *string                 `json:"thumbnail_url"` // null until asset ingest
+	TeeColours        []string                `json:"tee_colours"`   // ["black"] or ["black","white"] (C8)
 }
 
 func toPublicTemplate(t ports.PublishedTemplate) PublicTemplate {
@@ -100,6 +101,7 @@ func toPublicTemplate(t ports.PublishedTemplate) PublicTemplate {
 			},
 		},
 		ThumbnailURL: nil,
+		TeeColours:   append([]string{}, t.TeeColours...),
 	}
 }
 

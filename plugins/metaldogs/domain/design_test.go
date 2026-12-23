@@ -260,7 +260,7 @@ func TestNewDesignVersion(t *testing.T) {
 	texts := map[string]string{"dog_name": "Burek"}
 	v, err := domain.NewDesignVersion(
 		"ver-1", "des-1", "tpl-1", 1, texts, "art-1", "sha256:abc",
-		"fake", "fake-model", "pv1", []byte(`{"k":1}`), now,
+		"fake", "fake-model", "pv1", []byte(`{"k":1}`), "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -272,13 +272,13 @@ func TestNewDesignVersion(t *testing.T) {
 	if v.Texts["dog_name"] != "Burek" {
 		t.Fatal("texts copied")
 	}
-	if _, err := domain.NewDesignVersion("", "d", "t", 1, nil, "a", "c", "p", "m", "pv", nil, now); err == nil {
+	if _, err := domain.NewDesignVersion("", "d", "t", 1, nil, "a", "c", "p", "m", "pv", nil, "", now); err == nil {
 		t.Fatal("empty id")
 	}
-	if _, err := domain.NewDesignVersion("v", "d", "t", 0, nil, "a", "c", "p", "m", "pv", nil, now); err == nil {
+	if _, err := domain.NewDesignVersion("v", "d", "t", 0, nil, "a", "c", "p", "m", "pv", nil, "", now); err == nil {
 		t.Fatal("version < 1")
 	}
-	if _, err := domain.NewDesignVersion("v", "d", "t", 1, nil, "a", "c", "", "m", "pv", nil, now); err == nil {
+	if _, err := domain.NewDesignVersion("v", "d", "t", 1, nil, "a", "c", "", "m", "pv", nil, "", now); err == nil {
 		t.Fatal("empty provider")
 	}
 }

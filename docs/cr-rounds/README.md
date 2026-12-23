@@ -99,3 +99,4 @@ Run at the close of every round; paste the completed checklist into the round re
 | CR-45 | Colour pairs and design texts: ADR-0010, slices G2b, G6, C8, E7 (document only) | M2 / M3 planning | [`CR-45-colour-pairs-and-texts.md`](CR-45-colour-pairs-and-texts.md) |
 | CR-46 | S1 shell and gallery: template title, `/customize` gate, page; ADR-0002 Accepted; C1b proposed | M2 → S1 done | [`CR-46-s1-shell-gallery.md`](CR-46-s1-shell-gallery.md) |
 | CR-47 | G2b per-ink prompts and typed design texts (top name, bottom title with options) in the template format; publish re-validates | M2 → G2b done | [`CR-47-g2b-design-texts.md`](CR-47-g2b-design-texts.md) |
+| CR-48 | C8 design tee colour (migration `020`, ink on jobs, frozen on versions and snapshots) and checked bottom title with blocked words | M2 → C8 done | [`CR-48-c8-colour-pair-bottom-title.md`](CR-48-c8-colour-pair-bottom-title.md) |

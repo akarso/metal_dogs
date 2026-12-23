@@ -598,3 +598,26 @@ func TestSettingsFrom_BlockedWords(t *testing.T) {
 		t.Fatalf("absent: %#v err=%v", got.BlockedWords, err)
 	}
 }
+
+// plugins.metaldogs.white_tee_enabled: off by default until E7 (C8 review).
+func TestSettingsFrom_WhiteTeeEnabled(t *testing.T) {
+	for raw, want := range map[string]bool{"": false, "false": false, "true": true, "yes": true} {
+		got, err := SettingsFrom(func(key string) string {
+			if key == "plugins.metaldogs.white_tee_enabled" {
+				return raw
+			}
+			return ""
+		})
+		if err != nil || got.WhiteTeeEnabled != want {
+			t.Fatalf("%q: got %v err=%v", raw, got.WhiteTeeEnabled, err)
+		}
+	}
+	if _, err := SettingsFrom(func(key string) string {
+		if key == "plugins.metaldogs.white_tee_enabled" {
+			return "maybe"
+		}
+		return ""
+	}); err == nil {
+		t.Fatal("a non-bool must fail config load")
+	}
+}

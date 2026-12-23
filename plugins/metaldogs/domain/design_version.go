@@ -30,6 +30,7 @@ type DesignVersion struct {
 	TemplateID              string
 	TemplateVersion         int
 	Texts                   map[string]string
+	TeeColour               string // "" on versions approved before C8 (reads as black)
 	ArtworkAssetID          string
 	ArtworkChecksum         string
 	ProductionAssetID       string
@@ -51,6 +52,7 @@ func NewDesignVersion(
 	artworkAssetID, artworkChecksum string,
 	provider, model, promptVersion string,
 	parametersJSON []byte,
+	teeColour string,
 	at time.Time,
 ) (DesignVersion, error) {
 	id = strings.TrimSpace(id)
@@ -73,6 +75,10 @@ func NewDesignVersion(
 	if provider == "" || model == "" || promptVersion == "" {
 		return DesignVersion{}, fmt.Errorf("design version: provider, model, and prompt_version required")
 	}
+	teeColour = strings.TrimSpace(teeColour)
+	if err := checkStoredTeeColour("design version", teeColour); err != nil {
+		return DesignVersion{}, err
+	}
 	copied := make(map[string]string, len(texts))
 	for k, v := range texts {
 		copied[k] = v
@@ -87,6 +93,7 @@ func NewDesignVersion(
 		TemplateID:       templateID,
 		TemplateVersion:  templateVersion,
 		Texts:            copied,
+		TeeColour:        teeColour,
 		ArtworkAssetID:   artworkAssetID,
 		ArtworkChecksum:  artworkChecksum,
 		ProductionStatus: ProductionPending,

@@ -157,7 +157,7 @@ func writeGenerateError(w http.ResponseWriter, err error) {
 			_ = json.NewEncoder(w).Encode(generateErrorBody{Error: ge.Code, JobID: ge.JobID, DesignID: ge.DesignID})
 			return
 		}
-		if ge.Code == application.GenerateErrInvalidTexts {
+		if ge.Code == application.GenerateErrInvalidTexts || ge.Code == application.GenerateErrInvalidTeeColour {
 			w.WriteHeader(status)
 			_ = json.NewEncoder(w).Encode(generateErrorBody{Error: ge.Code, Field: ge.Field, Reason: ge.Reason})
 			return
@@ -178,7 +178,7 @@ func generateStatus(code string) int {
 	case application.GenerateErrInvalidTransition, application.GenerateErrConflict:
 		return http.StatusConflict
 	case application.GenerateErrUploadUnavailable, application.GenerateErrInvalidTexts,
-		application.GenerateErrTemplateUnavailable:
+		application.GenerateErrInvalidTeeColour, application.GenerateErrTemplateUnavailable:
 		return http.StatusUnprocessableEntity
 	case application.GenerateErrLimitReached, application.GenerateErrCooldown:
 		return http.StatusTooManyRequests

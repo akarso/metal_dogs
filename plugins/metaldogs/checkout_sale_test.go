@@ -115,6 +115,20 @@ func TestCheckout_DesignSale(t *testing.T) {
 		refuseStatus(t, db, enabled, variantM, "preview_ready", "design_not_approved", 7)
 	})
 
+	// C8: no white tee variant is on sale until E7. A line whose design turned white
+	// (here behind the API) is refused; details.lines names the case.
+	t.Run("white tee", func(t *testing.T) {
+		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 60)
+		cartID := addDesignLine(t, enabled, design.ID, token, variantM)
+		if _, err := db.ExecContext(context.Background(), `UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, design.ID); err != nil {
+			t.Fatal(err)
+		}
+		before := takeSaleSnap(t, db, variantM)
+		status, body := postCheckout(t, enabled, cartID)
+		assertDesignRefused(t, status, body, refusedLine{VariantID: variantM, Code: "design_mismatch"})
+		assertSaleUnchanged(t, db, before, variantM)
+	})
+
 	t.Run("missing design id", func(t *testing.T) {
 		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 8)
 		cartID := addDesignLine(t, enabled, design.ID, token, variantM)

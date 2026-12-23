@@ -3,6 +3,7 @@ package application
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"time"
 
@@ -45,8 +46,12 @@ type OrderArtworkLine struct {
 	Provider        string            `json:"provider"`
 	Model           string            `json:"model"`
 	PromptVersion   string            `json:"prompt_version"`
-	Approved        OrderArtworkFile  `json:"approved"`
-	Production      *OrderArtworkFile `json:"production"`
+	// TeeColour and Ink tell staff which tee the artwork is printed on.
+	// A snapshot written before C8 reads as a black tee with white ink.
+	TeeColour  string            `json:"tee_colour"`
+	Ink        string            `json:"ink"`
+	Approved   OrderArtworkFile  `json:"approved"`
+	Production *OrderArtworkFile `json:"production"`
 }
 
 // OrderArtworkFile is a short-lived signed URL and the snapshot checksum.
@@ -121,6 +126,11 @@ func (s *OrderArtworkAccess) Access(ctx context.Context, orderID, actor, channel
 }
 
 func (s *OrderArtworkAccess) signLine(ctx context.Context, snap domain.OrderDesignSnapshot, actor, channel string, now, expires time.Time) (OrderArtworkLine, []ports.ArtworkAccessEvent, error) {
+	// Derived, not recorded: approve refuses a job whose ink does not match the tee.
+	ink, err := domain.InkForStoredTee(snap.TeeColour)
+	if err != nil {
+		return OrderArtworkLine{}, nil, fmt.Errorf("order artwork: snapshot tee colour: %w", err)
+	}
 	approvedURL, err := s.signAsset(ctx, snap.ArtworkAssetID, false)
 	if err != nil {
 		return OrderArtworkLine{}, nil, err
@@ -134,6 +144,8 @@ func (s *OrderArtworkAccess) signLine(ctx context.Context, snap domain.OrderDesi
 		Provider:        snap.Provider,
 		Model:           snap.Model,
 		PromptVersion:   snap.PromptVersion,
+		TeeColour:       domain.EffectiveTeeColour(snap.TeeColour),
+		Ink:             ink,
 		Approved: OrderArtworkFile{
 			URL:       approvedURL,
 			ExpiresAt: expires,

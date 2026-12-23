@@ -1,6 +1,7 @@
 package ports
 
 import (
+	"strings"
 	"time"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/domain"
@@ -59,6 +60,21 @@ type PublishedTemplate struct {
 	PhotoRequirements PublishedPhotoRequirements
 	TextFields        PublishedTextFields
 	OutputConfig      PublishedOutputConfig
+	// TeeColours the template offers (C8): black always (white ink is required), white
+	// only when the row has a black-ink prompt. Prompts themselves never leave the server.
+	TeeColours []string
+	// TeeColoursDisabled the template could offer but a setting hides
+	// (white_tee_enabled off); refused as "disabled", not "unavailable".
+	TeeColoursDisabled []string
+}
+
+// TeeColoursFor lists the tee colours a template row offers from whether it has a
+// black-ink prompt; adapters that do not load prompts pass that flag alone.
+func TeeColoursFor(hasBlackPrompt bool) []string {
+	if hasBlackPrompt {
+		return []string{domain.TeeBlack, domain.TeeWhite}
+	}
+	return []string{domain.TeeBlack}
 }
 
 // PublishedFromDomain copies only guest-safe fields from a full domain Template
@@ -83,6 +99,7 @@ func PublishedFromDomain(t domain.Template) PublishedTemplate {
 			LightingHint: t.PhotoRequirements.LightingHint,
 		},
 		TextFields: PublishedTextFields{Editable: editable, Fixed: fixed},
+		TeeColours: TeeColoursFor(strings.TrimSpace(t.PromptInstructions.Black) != ""),
 		OutputConfig: PublishedOutputConfig{
 			CanvasWidth: t.OutputConfig.CanvasWidth, CanvasHeight: t.OutputConfig.CanvasHeight,
 			Monochrome: t.OutputConfig.Monochrome,

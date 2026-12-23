@@ -1,6 +1,6 @@
 # ADR-0005: Approval freezes a `DesignVersion`; orders carry an `OrderDesignSnapshot`
 
-- **Status:** Accepted for `DesignVersion` / approve (`C6`, CR-16). `OrderDesignSnapshot` is implemented in E4a (CR-32, 2026-11-23). E4b (CR-34, 2026-11-23) binds `adapters/hostorders` to `Host.Orders()` when `plugins.metaldogs.order_snapshot.enabled` is true. That flag still defaults to false. E6a (CR-37, 2026-11-24) stores the approved mockup and a thumbnail on the snapshot: see amendment below
+- **Status:** Accepted for `DesignVersion` / approve (`C6`, CR-16). `OrderDesignSnapshot` is implemented in E4a (CR-32, 2026-11-23). E4b (CR-34, 2026-11-23) binds `adapters/hostorders` to `Host.Orders()` when `plugins.metaldogs.order_snapshot.enabled` is true. That flag still defaults to false. E6a (CR-37, 2026-11-24) stores the approved mockup and a thumbnail on the snapshot: see amendments below. C8 (CR-48, 2026-12-22) adds `tee_colour` to the version and the snapshot
 - **Date:** 2026-10-15 (Accepted C6 portion 2026-11-10; snapshot portion 2026-11-23; order source 2026-11-23; thumbnail columns 2026-11-24)
 - **Related slices:** `C6`, `G5`, `E2`, `E4a`, `E4b`, `E5`, `E6a`, `O2`
 - **Related ADRs:** [ADR-0006](0006-design-and-job-status-model.md), [ADR-0009](0009-pod-provider-and-catalog-modelling.md)
@@ -21,6 +21,10 @@ Project principle 4: every order is bound to an immutable version of the approve
 ## Amendment (E6a): mockup and thumbnail on the snapshot
 
 On insert the snapshot also stores `mockup_asset_id` and `thumbnail_asset_id` (migration `018`). Both are set or both are null. The append-only trigger refuses a later change. `AssetsReferencedBySnapshots` treats both ids as referenced assets. A missing mockup does not block the snapshot. [CR-37](../cr-rounds/CR-37-e6a-order-thumbnail.md).
+
+## Amendment (C8): tee colour on the version and the snapshot
+
+`DesignVersion` and `OrderDesignSnapshot` gain `tee_colour` (`black` | `white`, nullable; migration `020`). Approve copies it from the design, and the snapshot copies it from the version. Both append-only trigger functions are replaced in `020` so the column is frozen with the others. Rows written before C8 have null, which reads as a black tee (white ink). [CR-48](../cr-rounds/CR-48-c8-colour-pair-bottom-title.md).
 
 ## Alternatives considered
 

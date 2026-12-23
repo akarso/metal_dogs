@@ -4,6 +4,8 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -68,7 +70,7 @@ func TestDesignVersionRepo_ApproveBound_UniqueAndStatusRace(t *testing.T) {
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, art.Checksum, "fake", "fake", "pv1", []byte(`{}`), now,
+		artID, art.Checksum, "fake", "fake", "pv1", []byte(`{}`), "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +100,7 @@ func TestDesignVersionRepo_ApproveBound_UniqueAndStatusRace(t *testing.T) {
 	// Unique(design_id) conflict after approved.
 	v2, err := domain.NewDesignVersion(
 		verID2, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, art.Checksum, "fake", "fake", "pv1", nil, now,
+		artID, art.Checksum, "fake", "fake", "pv1", nil, "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -141,7 +143,7 @@ func TestDesignVersionRepo_ApproveBound_UniqueAndStatusRace(t *testing.T) {
 	d2.UpdatedAt = now
 	d2.ExpiresAt = now.Add(domain.DesignRetentionUnordered)
 	v3, err := domain.NewDesignVersion(
-		ver3, design2, d2.TemplateID, 1, d2.Texts, art2, artRow2.Checksum, "fake", "fake", "pv1", nil, now,
+		ver3, design2, d2.TemplateID, 1, d2.Texts, art2, artRow2.Checksum, "fake", "fake", "pv1", nil, "", now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -268,6 +270,12 @@ func TestDesignVersionRepo_ProductionTransitionAndAppendOnly(t *testing.T) {
 	`, ready.versionID); err == nil {
 		t.Fatal("texts must stay immutable after ready")
 	}
+	// C8: tee colour is frozen with the rest (a valid value, so only the trigger can refuse).
+	if _, err := db.ExecContext(ctx, `
+		UPDATE metaldogs_design_versions SET tee_colour = 'white' WHERE id = $1
+	`, ready.versionID); err == nil {
+		t.Fatal("tee_colour must stay immutable")
+	}
 
 	pending := seedApprovedVersion(t, db, "c")
 	direct := productionAsset(pending.designID, "33333333-3333-4333-8333-333333333333", now)
@@ -287,6 +295,12 @@ type seededVersion struct {
 }
 
 func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
+	t.Helper()
+	return seedApprovedVersionWithTee(t, db, tag, "")
+}
+
+// seedApprovedVersionWithTee seeds with tee as the design's and the version's tee colour.
+func seedApprovedVersionWithTee(t *testing.T, db *sql.DB, tag, tee string) seededVersion {
 	t.Helper()
 	ctx := context.Background()
 	assets := postgres.NewAssetRepo(db)
@@ -310,7 +324,7 @@ func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
 	d := domain.Design{
 		ID: designID, TemplateID: "ffffffff-ffff-4fff-8fff-ffffffffffff", TemplateVersion: 1,
 		Status: domain.DesignDraft, Texts: map[string]string{"dog_name": "Burek"},
-		SourceAssetID: sourceID, OwnerTokenHash: sum[:],
+		SourceAssetID: sourceID, OwnerTokenHash: sum[:], TeeColour: tee,
 		CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(domain.DesignRetentionUnordered),
 	}
 	if err := designs.CreateBound(ctx, d, now.Add(domain.SourceAttachedRetention)); err != nil {
@@ -336,7 +350,7 @@ func seedApprovedVersion(t *testing.T, db *sql.DB, tag string) seededVersion {
 	}
 	v, err := domain.NewDesignVersion(
 		verID, designID, d.TemplateID, d.TemplateVersion, d.Texts,
-		artID, checksum, "fake", "fake", "pv1", []byte(`{}`), now,
+		artID, checksum, "fake", "fake", "pv1", []byte(`{}`), tee, now,
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -365,4 +379,73 @@ func countProductionAssets(t *testing.T, db *sql.DB, designID string) int {
 		t.Fatal(err)
 	}
 	return n
+}
+
+// Every column but the four production ones is frozen by the append-only trigger, and a column
+// added later must be added there too: this test lists them from the catalogue
+// (C8 review: tee_colour was missed once).
+func TestDesignVersions_TriggerFreezesEveryNonProductionColumn(t *testing.T) {
+	db := testutil.OpenIsolated(t, "design_version_frozen_columns")
+	ctx := context.Background()
+	v := seedApprovedVersionWithTee(t, db, "f", domain.TeeBlack)
+	frozen := []struct {
+		column string
+		value  any
+		cast   string
+	}{
+		{"id", "99999999-9999-4999-8999-999999999991", "::uuid"},
+		{"design_id", "99999999-9999-4999-8999-999999999992", "::uuid"},
+		{"template_id", "99999999-9999-4999-8999-999999999993", "::uuid"},
+		{"template_version", 99, ""},
+		{"texts", `{"dog_name":"Azor"}`, "::jsonb"},
+		{"artwork_asset_id", "99999999-9999-4999-8999-999999999994", "::uuid"},
+		{"artwork_checksum", "sha256:tampered", ""},
+		{"provider", "tampered", ""},
+		{"model", "tampered-model", ""},
+		{"prompt_version", "tampered-prompt", ""},
+		{"parameters", `{"x":1}`, "::jsonb"},
+		{"approved_at", time.Date(2030, 1, 1, 0, 0, 0, 0, time.UTC), ""},
+		{"tee_colour", domain.TeeWhite, ""},
+	}
+	for _, u := range frozen {
+		q := fmt.Sprintf(`UPDATE metaldogs_design_versions SET %s = $2%s WHERE id = $1`, u.column, u.cast)
+		if _, err := db.ExecContext(ctx, q, v.versionID, u.value); err == nil || !strings.Contains(err.Error(), "append-only") {
+			t.Fatalf("%s update: %v", u.column, err)
+		}
+	}
+	// The production columns the trigger lets change, named exactly: a new frozen
+	// column whose name starts with production_ must still be listed above.
+	covered := map[string]struct{}{
+		"production_asset_id":       {},
+		"production_checksum":       {},
+		"production_status":         {},
+		"production_failure_reason": {},
+	}
+	for _, u := range frozen {
+		covered[u.column] = struct{}{}
+	}
+	rows, err := db.QueryContext(ctx, `
+		SELECT column_name FROM information_schema.columns
+		WHERE table_schema = current_schema() AND table_name = 'metaldogs_design_versions'
+	`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := covered[name]; !ok {
+			t.Fatalf("column %s is neither a listed production column nor checked as frozen", name)
+		}
+		delete(covered, name)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(covered) != 0 {
+		t.Fatalf("frozen list names columns the table lacks: %v", covered)
+	}
 }

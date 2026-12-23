@@ -152,6 +152,20 @@ const publicTemplateColumns = `
 	published_at, title
 `
 
+// hasBlackPromptColumn tells guest reads whether the row offers a white tee (C8) as a
+// yes/no computed in SQL, so the prompt text itself never leaves the database.
+// A prompt of only spaces counts as none, by the worker's rule (strings.TrimSpace).
+const hasBlackPromptColumn = `(btrim(COALESCE(prompt_instructions->>'black', ''), ` + blackPromptSpaceSQL + `) <> '') AS has_black_prompt`
+
+// blackPromptSpaceSQL is every rune unicode.IsSpace reports, in order, as a SQL
+// U& escape literal, so the query text stays printable ASCII. It needs
+// standard_conforming_strings on (the Postgres default) and a UTF-8 database for
+// the non-ASCII spaces. A test pins it to unicode.IsSpace.
+const blackPromptSpaceSQL = `U&'\0009\000A\000B\000C\000D\0020\0085\00A0\1680\2000\2001\2002\2003\2004\2005\2006\2007\2008\2009\200A\2028\2029\202F\205F\3000'`
+
+// publicTemplateSelect is what guest list/get paths select.
+const publicTemplateSelect = publicTemplateColumns + `, ` + hasBlackPromptColumn
+
 func (s *TemplateStore) ListPublished(ctx context.Context, genre string) ([]ports.PublishedTemplate, error) {
 	genre = strings.TrimSpace(genre)
 	var (
@@ -160,14 +174,14 @@ func (s *TemplateStore) ListPublished(ctx context.Context, genre string) ([]port
 	)
 	if genre == "" {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT `+publicTemplateColumns+`
+			SELECT `+publicTemplateSelect+`
 			FROM metaldogs_templates
 			WHERE status = $1
 			ORDER BY slug ASC
 		`, domain.TemplatePublished)
 	} else {
 		rows, err = s.db.QueryContext(ctx, `
-			SELECT `+publicTemplateColumns+`
+			SELECT `+publicTemplateSelect+`
 			FROM metaldogs_templates
 			WHERE status = $1 AND genre = $2
 			ORDER BY slug ASC
@@ -199,7 +213,7 @@ func (s *TemplateStore) GetPublishedByID(ctx context.Context, id string) (ports.
 		return ports.PublishedTemplate{}, false, nil
 	}
 	t, err := scanPublishedTemplate(s.db.QueryRowContext(ctx, `
-		SELECT `+publicTemplateColumns+`
+		SELECT `+publicTemplateSelect+`
 		FROM metaldogs_templates
 		WHERE id = $1 AND status = $2
 	`, id, domain.TemplatePublished))
@@ -218,7 +232,7 @@ func (s *TemplateStore) GetPublicByID(ctx context.Context, id string) (ports.Pub
 		return ports.PublishedTemplate{}, false, nil
 	}
 	t, err := scanPublishedTemplate(s.db.QueryRowContext(ctx, `
-		SELECT `+publicTemplateColumns+`
+		SELECT `+publicTemplateSelect+`
 		FROM metaldogs_templates
 		WHERE id = $1
 	`, id))
@@ -426,10 +440,11 @@ func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 	var version int
 	var photo, texts, out, title []byte
 	var publishedAt sql.NullTime
+	var hasBlackPrompt bool
 	err := row.Scan(
 		&id, &slug, &genre, &style, &version,
 		&photo, &texts, &out,
-		&publishedAt, &title,
+		&publishedAt, &title, &hasBlackPrompt,
 	)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
@@ -461,7 +476,9 @@ func scanPublishedTemplate(row scannable) (ports.PublishedTemplate, error) {
 		ts := publishedAt.Time.UTC()
 		rowT.PublishedAt = &ts
 	}
-	return ports.PublishedFromDomain(rowT), nil
+	pub := ports.PublishedFromDomain(rowT)
+	pub.TeeColours = ports.TeeColoursFor(hasBlackPrompt)
+	return pub, nil
 }
 
 func scanTemplate(row scannable) (domain.Template, error) {

@@ -23,7 +23,8 @@ const (
 	GenerateErrCooldown          = "cooldown"
 	GenerateErrUploadUnavailable = "upload_unavailable"
 	// GenerateErrInvalidTexts: stored texts no longer pass the pinned template's rules (C8).
-	GenerateErrInvalidTexts = "invalid_texts"
+	GenerateErrInvalidTexts     = "invalid_texts"
+	GenerateErrInvalidTeeColour = "invalid_tee_colour"
 	// GenerateErrTemplateUnavailable: the design's pinned template row is missing.
 	GenerateErrTemplateUnavailable = "template_unavailable"
 )
@@ -163,12 +164,18 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 	}
 
 	textsDigest := domain.TextsDigestFor(d.Texts)
+	// Replay compares ink before the new checks run: no tee colour reads as white ink there,
+	// like a job written before C8. The checks below refuse a missing colour for new jobs.
+	ink, err := domain.InkForStoredTee(d.TeeColour)
+	if err != nil {
+		return JobView{}, fmt.Errorf("generate: stored tee colour: %w", err)
+	}
 
 	// Idempotent replay (scoped to source + template version + texts).
 	if existing, found, err := s.Jobs.GetByIdempotency(ctx, designID, key); err != nil {
 		return JobView{}, fmt.Errorf("generate: idempotency lookup: %w", err)
 	} else if found {
-		if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest) {
+		if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest, ink) {
 			return JobView{}, &GenerateError{
 				Code: GenerateErrConflict, Message: "idempotency key reused with different inputs",
 				JobID: existing.ID, DesignID: designID,
@@ -201,7 +208,7 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 		}
 	}
 	// Input errors before the budget: tell the customer what to fix before telling them to wait.
-	if err := s.checkStoredTexts(ctx, d); err != nil {
+	if err := s.checkStoredInputs(ctx, d); err != nil {
 		return JobView{}, err
 	}
 	// Hard cap before cooldown so a spent budget is never advertised as "retry later".
@@ -233,14 +240,14 @@ func (s *GenerateService) RequestGenerate(ctx context.Context, designID, bearerT
 		return JobView{}, err
 	}
 
-	job := domain.NewQueuedJob(jobID, designID, key, provider, d.GenerationAttempts, now, correlationID, d.SourceAssetID, d.TemplateVersion, textsDigest)
+	job := domain.NewQueuedJob(jobID, designID, key, provider, d.GenerationAttempts, now, correlationID, d.SourceAssetID, d.TemplateVersion, textsDigest, ink)
 	sourceDeleteAfter := now.Add(domain.SourceAttachedRetention)
 	if err := s.Jobs.BeginGenerating(ctx, job, d, sourceDeleteAfter, expectedAttempts, expectedLatestJobID); err != nil {
 		if errors.Is(err, ports.ErrGenerationJobConflict) {
 			if existing, found, lookupErr := s.Jobs.GetByIdempotency(ctx, designID, key); lookupErr != nil {
 				return JobView{}, fmt.Errorf("generate: conflict idempotency: %w", lookupErr)
 			} else if found {
-				if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest) {
+				if !existing.InputMatches(d.SourceAssetID, d.TemplateVersion, textsDigest, ink) {
 					return JobView{}, &GenerateError{
 						Code: GenerateErrConflict, Message: "idempotency key reused with different inputs",
 						JobID: existing.ID, DesignID: designID,
@@ -371,15 +378,23 @@ func toJobView(j domain.GenerationJob) JobView {
 	}
 }
 
-// checkStoredTexts re-runs the create/patch text rules against the design's pinned template,
-// so designs from before a rule change (C8 bottom title, new blocked words) cannot generate.
-func (s *GenerateService) checkStoredTexts(ctx context.Context, d domain.Design) error {
+// checkStoredInputs re-checks a design against its pinned template before a new job: the
+// tee colour is set and offered, then the texts pass the create/patch rules again, so
+// designs from before a rule change (C8 bottom title, new blocked words) cannot generate.
+func (s *GenerateService) checkStoredInputs(ctx context.Context, d domain.Design) error {
 	tpl, ok, err := s.Templates.GetPinnedByID(ctx, d.TemplateID)
 	if err != nil {
 		return fmt.Errorf("generate: template: %w", err)
 	}
 	if !ok {
 		return &GenerateError{Code: GenerateErrTemplateUnavailable, Message: "pinned template missing", DesignID: d.ID}
+	}
+	if err := checkTeeColour(tpl, d.TeeColour); err != nil {
+		var de *DesignError
+		if errors.As(err, &de) && de.Code == DesignErrInvalidTeeColour {
+			return &GenerateError{Code: GenerateErrInvalidTeeColour, Message: de.Message, Reason: de.Reason, DesignID: d.ID}
+		}
+		return fmt.Errorf("generate: tee colour: %w", err)
 	}
 	if err := validateStoredTexts(tpl, d.Texts, s.TextPolicy); err != nil {
 		var de *DesignError

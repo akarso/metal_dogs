@@ -45,6 +45,7 @@ erDiagram
         int template_version
         enum status
         jsonb texts
+        string tee_colour "nullable: black | white (020); required before generate"
         uuid source_asset_id FK
         bytea owner_token_hash "capability token, hashed"
         uuid customer_id "nullable, when logged in"
@@ -75,6 +76,7 @@ erDiagram
         string cost_currency
         int latency_ms
         string correlation_id
+        string ink "nullable: white | black (020); null = before C8, reads white"
         timestamptz queued_at
         timestamptz started_at
         timestamptz finished_at
@@ -86,6 +88,7 @@ erDiagram
         uuid template_id FK
         int template_version
         jsonb texts
+        string tee_colour "nullable (020); frozen; null reads black"
         uuid artwork_asset_id FK
         string artwork_checksum
         uuid production_asset_id FK
@@ -123,6 +126,7 @@ erDiagram
         string template_slug
         int template_version
         jsonb texts
+        string tee_colour "nullable (020); copied from the version; frozen"
         string provider
         string model
         string prompt_version
@@ -169,7 +173,7 @@ Templates are declarative catalog rows in `metaldogs_templates`, authored as YAM
 | `status` | `draft` (invisible to customers) → `published` → `retired`. Publish retires any prior published version for the same slug (and leftover drafts). |
 | `published_at` | Set when a row **becomes** `published` from `draft` or `retired`. Re-running publish cleanup on an already-`published` row keeps the existing stamp (`CASE WHEN status = 'published' THEN published_at ELSE now() END`). Retire does not clear the column. |
 | `content_hash` | SHA-256 of the definition body (slug, title, genre, style, prompts, model params, photo requirements, text fields, output config, optional relative asset paths). Same hash on reload is a no-op; a changed hash inserts `version+1` as `draft`. |
-| `prompt_instructions` / `model_parameters` | Server-only. Never exposed on storefront list/detail DTOs (C1). Since G2b `prompt_instructions` has one prompt per ink: `white` (artwork for the black tee) and `black` (for the white tee), both required, plus `prompt_version`. The pre-G2b single `text` is refused on load; a stored row that still has it reads as the white prompt, so it keeps generating, but it cannot be published again ([ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md)). Until C8 generation always uses `white`. The shipped templates are `c8-v1` since C8 added the bottom title and the adapter's placement wording to the prompt. |
+| `prompt_instructions` / `model_parameters` | Server-only. Never exposed on storefront list/detail DTOs (C1). Since G2b `prompt_instructions` has one prompt per ink: `white` (artwork for the black tee) and `black` (for the white tee), both required, plus `prompt_version`. The pre-G2b single `text` is refused on load; a stored row that still has it reads as the white prompt, so it keeps generating, but it cannot be published again ([ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md)). Since C8 generation uses the prompt for the job's ink (`InkFor(tee_colour)`); a job written before C8 has no ink and used `white`. The shipped templates are `c8-v1` since C8 added the bottom title and the adapter's placement wording to the prompt. |
 | `photo_requirements` | Pose enum (`head_front`, `head_angle`, `full_body_profile`, …) plus background/lighting hints for the upload step. |
 | `text_fields` | Editable and fixed copy. Since G2b each editable field has a `role`, and there is exactly one of each: `top_name` (key `dog_name`, the dog's name at the top; no `options`, no `allow_custom`) and `bottom_title` (key `bottom_title`, the title at the bottom). A `bottom_title` has `max_length` 1–40 (default 30), the charset, up to 12 `options` (predefined titles, printed as written: each non-empty, unique, within `max_length` and the charset) and `allow_custom`; with `allow_custom: false` it needs at least one option. Keys, roles and options are trimmed on load, before validate/hash/persist; option order is part of the hash. Design texts (C8): values are normalised (NFC, trim, inner spaces collapsed); a `bottom_title` matching an option ignoring case and spacing is stored as the option; other text is custom, needs `allow_custom`, and is checked for `max_length`, charset and blocked words (`dog_name` too; options exempt). Generate re-checks stored texts against the pinned template. |
 | `output_config` | Canvas size, monochrome flag, print area in canvas pixels. |
@@ -182,14 +186,14 @@ Designs pin `template_id` + `template_version` at creation ([ADR-0005](../adr/00
 ```mermaid
 stateDiagram-v2
     [*] --> draft : CreateDesign
-    draft --> draft : UpdateTexts / ReplacePhoto
-    draft --> generating : RequestGeneration (photo + texts valid, attempts < limit)
+    draft --> draft : UpdateTexts / ReplacePhoto / SetTeeColour
+    draft --> generating : RequestGeneration (photo + texts + tee colour valid, attempts < limit)
     generating --> preview_ready : job succeeded
     generating --> generation_failed : job failed (terminal)
     generation_failed --> generating : RequestGeneration (attempts < limit)
-    generation_failed --> draft : ReplacePhoto / UpdateTexts
+    generation_failed --> draft : ReplacePhoto / UpdateTexts / SetTeeColour
     preview_ready --> generating : RequestGeneration (regenerate, attempts < limit)
-    preview_ready --> draft : ReplacePhoto / UpdateTexts
+    preview_ready --> draft : ReplacePhoto / UpdateTexts / SetTeeColour
     preview_ready --> approved : Approve (freezes DesignVersion)
     approved --> ordered : OrderDesignSnapshotted
     approved --> approved : Approve (idempotent, same version)
@@ -212,6 +216,8 @@ stateDiagram-v2
 ```
 
 Invalid transitions return a domain error (`invalid_transition`) which the HTTP layer maps to `409`.
+
+**Tee colour (C8, [ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md)).** `black` is printed with white ink, `white` with black ink (`InkFor`). A design may be created without one; generate refuses it until it is set and the pinned template offers it (`tee_colours`: white needs the black-ink prompt). It changes like texts (editable statuses; preview or failure back to `draft`). The job records the ink and its input check compares it, so a design and a job without one (written before C8) both read as white ink. Approve copies the tee colour into `DesignVersion`; the order snapshot copies it from the version. Both are frozen by the append-only triggers (replaced in `020`). Null on rows written before C8 reads as black.
 
 ## Cart line design (E2)
 

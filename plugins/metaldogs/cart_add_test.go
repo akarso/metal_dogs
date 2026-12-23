@@ -138,6 +138,10 @@ func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 		expired, expiredToken := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(-time.Hour), 2)
 		draft, draftToken := insertCartDesign(t, db, domain.DesignDraft, time.Now().UTC().Add(24*time.Hour), 3)
 		ordered, orderedToken := insertCartDesign(t, db, domain.DesignOrdered, time.Now().UTC().Add(24*time.Hour), 9)
+		white, whiteToken := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 10)
+		if _, err := db.Exec(`UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, white.ID); err != nil {
+			t.Fatal(err)
+		}
 		draftBefore := getDesign(t, srv, draft.ID, draftToken)
 
 		cases := []struct {
@@ -156,6 +160,8 @@ func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 			{name: "expired", id: expired.ID, token: expiredToken, variant: variantM, want: http.StatusNotFound, code: "not_found"},
 			{name: "not approved", id: draft.ID, token: draftToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
 			{name: "ordered", id: ordered.ID, token: orderedToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
+			// Every tee on sale is black until E7.
+			{name: "white tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusConflict, code: "design_mismatch"},
 			{name: "invalid variant", id: approved.ID, token: token, body: `{"variant_id":"nope"}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "missing variant", id: approved.ID, token: token, body: `{}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "bad json", id: approved.ID, token: token, body: `{`, want: http.StatusUnprocessableEntity, code: "unprocessable"},

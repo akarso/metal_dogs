@@ -1407,3 +1407,98 @@ func TestDesigns_Create_InvalidTextBody(t *testing.T) {
 		t.Fatalf("body = %s", got)
 	}
 }
+
+func TestDesigns_Create_InvalidTeeColourBody(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	for tee, want := range map[string]string{
+		"red":   `{"error":"invalid_tee_colour","reason":"unknown"}`,
+		"white": `{"error":"invalid_tee_colour","reason":"unavailable"}`, // no black prompt
+	} {
+		svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+		body, _ := json.Marshal(map[string]any{
+			"template_id": tplID, "upload_id": uploadID, "texts": map[string]string{"dog_name": "Burek"}, "tee_colour": tee,
+		})
+		rec := httptest.NewRecorder()
+		httpapi.CreateDesign(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+		if rec.Code != http.StatusUnprocessableEntity || strings.TrimSpace(rec.Body.String()) != want {
+			t.Fatalf("%s: %d %s", tee, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestDesigns_Create_ShowsTeeColour(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	for _, tc := range []struct {
+		body map[string]any
+		want string
+	}{
+		{map[string]any{"tee_colour": "black"}, `"tee_colour":"black"`},
+		{map[string]any{}, `"tee_colour":null`},
+	} {
+		svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+		tc.body["template_id"], tc.body["upload_id"], tc.body["texts"] = tplID, uploadID, map[string]string{"dog_name": "Burek"}
+		body, _ := json.Marshal(tc.body)
+		rec := httptest.NewRecorder()
+		httpapi.CreateDesign(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+		if rec.Code != http.StatusCreated || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Fatalf("%v: %d %s", tc.body, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+// Tee colour values are exact (C8 review): no trimming, so " black " is unknown.
+func TestDesigns_Create_TeeColourIsExact(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+	body, _ := json.Marshal(map[string]any{
+		"template_id": tplID, "upload_id": uploadID, "texts": map[string]string{"dog_name": "Burek"}, "tee_colour": " black ",
+	})
+	rec := httptest.NewRecorder()
+	httpapi.CreateDesign(svc).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+	if rec.Code != http.StatusUnprocessableEntity || strings.TrimSpace(rec.Body.String()) != `{"error":"invalid_tee_colour","reason":"unknown"}` {
+		t.Fatalf("%d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// PATCH has no way to unset the tee colour: an explicit null is refused, not ignored (C8 review).
+func TestDesigns_Patch_NullTeeColourRefused(t *testing.T) {
+	t.Parallel()
+	tplID := "aaaaaaaa-bbbb-4ccc-8ddd-555555555555"
+	uploadID := "aaaaaaaa-bbbb-4ccc-8ddd-666666666666"
+	svc, _ := designSvc(t, tplID, uploadID, domain.TemplatePublished)
+	mux := http.NewServeMux()
+	mux.Handle("POST /api/customizer/designs", httpapi.CreateDesign(svc))
+	mux.Handle("PATCH /api/customizer/designs/{id}", httpapi.PatchDesign(svc))
+	body, _ := json.Marshal(map[string]any{
+		"template_id": tplID, "upload_id": uploadID, "texts": map[string]string{"dog_name": "Burek"}, "tee_colour": "black",
+	})
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/api/customizer/designs", bytes.NewReader(body)))
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create %d %s", rec.Code, rec.Body.String())
+	}
+	var created httpapi.DesignResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	for _, patch := range []string{`{"tee_colour":null}`, `{"texts":{"dog_name":"Rex"},"tee_colour":null}`} {
+		rec = httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPatch, "/api/customizer/designs/"+created.ID, strings.NewReader(patch))
+		req.Header.Set("Authorization", "Bearer "+created.OwnerToken)
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnprocessableEntity || strings.TrimSpace(rec.Body.String()) != `{"error":"invalid_tee_colour","reason":"missing"}` {
+			t.Fatalf("%s: %d %s", patch, rec.Code, rec.Body.String())
+		}
+	}
+	// The design is untouched: texts and tee colour as created.
+	d := svc.Designs.(*dDesignRepo).byID[created.ID]
+	if d.TeeColour != domain.TeeBlack || d.Texts["dog_name"] != "Burek" {
+		t.Fatalf("design changed: %+v", d)
+	}
+}

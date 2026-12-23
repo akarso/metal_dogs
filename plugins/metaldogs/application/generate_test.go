@@ -29,6 +29,8 @@ type genJobRepo struct {
 	active  map[string]string
 	designs *designMemRepo
 	assets  *designAssetRepo
+	// raceInsert, when set, runs once inside BeginGenerating before the insert (lock held).
+	raceInsert func()
 }
 
 func newGenJobRepo(designs *designMemRepo, assets *designAssetRepo) *genJobRepo {
@@ -97,6 +99,10 @@ func (m *genJobRepo) GetActiveByDesign(_ context.Context, designID string) (doma
 func (m *genJobRepo) BeginGenerating(_ context.Context, j domain.GenerationJob, d domain.Design, sourceDeleteAfter time.Time, expectedAttempts int, expectedLatestJobID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if race := m.raceInsert; race != nil {
+		m.raceInsert = nil
+		race()
+	}
 	if err := m.insertLocked(j); err != nil {
 		return err
 	}
@@ -106,7 +112,7 @@ func (m *genJobRepo) BeginGenerating(_ context.Context, j domain.GenerationJob, 
 	if !ok || !cur.CanRequestGeneration() {
 		return ports.ErrDesignConflict
 	}
-	if cur.GenerationAttempts != expectedAttempts || cur.LatestJobID != expectedLatestJobID {
+	if cur.GenerationAttempts != expectedAttempts || cur.LatestJobID != expectedLatestJobID || cur.TeeColour != d.TeeColour {
 		return ports.ErrDesignConflict
 	}
 	cur.Status = d.Status
@@ -353,15 +359,17 @@ func (m *genJobRepo) FailActive(_ context.Context, id, designID, terminalReason,
 var _ ports.GenerationJobRepository = (*genJobRepo)(nil)
 
 type countingProvider struct {
-	inner generation.ImageProvider
-	mu    sync.Mutex
-	calls int
+	inner      generation.ImageProvider
+	mu         sync.Mutex
+	calls      int
+	lastPrompt string
 }
 
 func (c *countingProvider) Name() string { return c.inner.Name() }
 func (c *countingProvider) Generate(ctx context.Context, req generation.GenerationRequest) (generation.GenerationResult, error) {
 	c.mu.Lock()
 	c.calls++
+	c.lastPrompt = req.Prompt
 	c.mu.Unlock()
 	return c.inner.Generate(ctx, req)
 }
@@ -1247,7 +1255,7 @@ func TestGenJobRepo_CompleteSuccess_DesignConflictLeavesPriorMockup(t *testing.T
 		},
 	}}
 	jobs := newGenJobRepo(designs, assets)
-	job := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "src", 1, "dig")
+	job := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "src", 1, "dig", "")
 	_ = job.ClaimForWork(now, 0)
 	_ = jobs.Insert(context.Background(), job)
 	cost := 0.0
@@ -1302,7 +1310,7 @@ func genFixture(t *testing.T) (
 	designs := &designMemRepo{byID: map[string]domain.Design{
 		designID: {
 			ID: designID, TemplateID: tplID, TemplateVersion: 1, Status: domain.DesignDraft,
-			Texts: map[string]string{"dog_name": "Burek"}, SourceAssetID: uploadID,
+			Texts: map[string]string{"dog_name": "Burek"}, SourceAssetID: uploadID, TeeColour: domain.TeeBlack,
 			OwnerTokenHash: hash, CreatedAt: now, UpdatedAt: now, ExpiresAt: now.Add(30 * 24 * time.Hour),
 		},
 	}}

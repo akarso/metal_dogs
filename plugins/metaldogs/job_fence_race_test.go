@@ -55,7 +55,7 @@ func TestGenerateFence_StaleAttemptAndRequeueSameTx(t *testing.T) {
 	if err := stored.RequestGeneration(jobID, 3, now); err != nil {
 		t.Fatal(err)
 	}
-	product := domain.NewQueuedJob(jobID, designID, "idem-fence-race", "fake", stored.GenerationAttempts, now, "", stored.SourceAssetID, stored.TemplateVersion, domain.TextsDigestFor(stored.Texts))
+	product := domain.NewQueuedJob(jobID, designID, "idem-fence-race", "fake", stored.GenerationAttempts, now, "", stored.SourceAssetID, stored.TemplateVersion, domain.TextsDigestFor(stored.Texts), "")
 	if err := genJobs.BeginGenerating(ctx, product, stored, now.Add(domain.SourceAttachedRetention), stored.GenerationAttempts-1, ""); err != nil {
 		t.Fatal(err)
 	}

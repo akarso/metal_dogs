@@ -97,6 +97,10 @@ set_env SHOPANDA_PLUGINS_METALDOGS_ENABLED true
 
 For HA / multi-replica local media, follow Shopanda’s **Local signed URL rollout (HMAC v1)** section in [Shopanda DEPLOYMENT (upstream)](https://github.com/akarso/shopanda/blob/8072c0db6cf9ce78cf8977b3311dc608f355afeb/docs/guides/DEPLOYMENT.md): upgrade all `local-signed` handlers before mixed-fleet signers mint v1 tokens, or accept claim-then-403 grant burns until the fleet is uniform.
 
+## White tee (G6 local checks)
+
+`plugins.metaldogs.white_tee_enabled` (env `SHOPANDA_PLUGINS_METALDOGS_WHITE_TEE_ENABLED`, default off) offers the white tee so the black-ink artwork can be checked locally. It stays off in production until E7. Turning it off again strands white drafts: generate refuses them as `invalid_tee_colour`/`disabled`, and they generate again only after a PATCH to `"tee_colour": "black"`. A white job queued before the switch still draws; cart and checkout refuse the design either way.
+
 ## Order thumbnail on the email and the order pages
 
 `plugins.metaldogs.public_base_url` has to be https before Init registers `order.line.display` (E6b, [CR-42](../cr-rounds/CR-42-e6b-order-thumbnail-display.md)). `http://localhost` logs `metaldogs.order_line_display.public_base_url` once and leaves the hook unregistered. Even with https, the platform drops an image URL whose host is not public (`normalizeHTTPSImageURL` rejects `localhost`), so a local shop does not show the design picture on the confirmation email or the order pages. The thumbnail bytes route can still answer a direct `GET` when the snapshot flag and the signing key are set.

@@ -24,7 +24,7 @@ func TestGenerationJobStatuses_Golden(t *testing.T) {
 func TestGenerationJob_ClaimValidateSucceed(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	j := domain.NewQueuedJob("j1", "d1", "idem-1", "fake", 1, now, "corr", "src-1", 1, "digest")
+	j := domain.NewQueuedJob("j1", "d1", "idem-1", "fake", 1, now, "corr", "src-1", 1, "digest", "")
 	if err := j.ClaimForWork(now, domain.DefaultClaimLease); err != nil || j.Status != domain.JobRunning {
 		t.Fatalf("%v %+v", err, j)
 	}
@@ -55,7 +55,7 @@ func TestGenerationJob_ClaimValidateSucceed(t *testing.T) {
 func TestGenerationJob_FailAndRequeue(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	j := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "s", 1, "")
+	j := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "s", 1, "", "")
 	_ = j.ClaimForWork(now, 0)
 	if j.StartedAt == nil {
 		t.Fatal("started_at")
@@ -82,7 +82,7 @@ func TestGenerationJob_FailAndRequeue(t *testing.T) {
 func TestGenerationJob_SucceedRequiresMockup(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
-	j := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "s", 1, "")
+	j := domain.NewQueuedJob("j1", "d1", "k", "fake", 1, now, "", "s", 1, "", "")
 	_ = j.ClaimForWork(now, 0)
 	cost := 0.0
 	if err := j.Succeed("art-1", "", nil, 1, &cost, "USD", "m", "v", nil, now); err == nil {
@@ -94,14 +94,14 @@ func TestGenerationJob_InputMatches(t *testing.T) {
 	t.Parallel()
 	digest := domain.TextsDigestFor(map[string]string{"dog_name": "Burek"})
 	j := domain.GenerationJob{SourceAssetID: "a", TemplateVersion: 2, TextsDigest: digest}
-	if !j.InputMatches("a", 2, digest) || j.InputMatches("b", 2, digest) || j.InputMatches("a", 1, digest) {
+	if !j.InputMatches("a", 2, digest, "") || j.InputMatches("b", 2, digest, "") || j.InputMatches("a", 1, digest, "") {
 		t.Fatal("input match")
 	}
-	if j.InputMatches("a", 2, "other") {
+	if j.InputMatches("a", 2, "other", "") {
 		t.Fatal("texts digest must differ")
 	}
 	legacy := domain.GenerationJob{}
-	if legacy.InputMatches("x", 9, digest) {
+	if legacy.InputMatches("x", 9, digest, "") {
 		t.Fatal("empty scope must not match populated inputs")
 	}
 }

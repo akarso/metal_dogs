@@ -187,7 +187,7 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 	p.syncJobNames = nil
 	db, dbOK := h.BootstrapDB()
 	if dbOK && db != nil {
-		templates = &application.TemplateCatalog{Store: postgres.NewTemplateStore(db)}
+		templates = &application.TemplateCatalog{Store: postgres.NewTemplateStore(db), WhiteTee: settings.WhiteTeeEnabled}
 		p.uploads = newUploadService(store, db, log)
 		p.designs = newDesignService(store, db, templates, maxAttempts, cooldownSecs, log)
 	}

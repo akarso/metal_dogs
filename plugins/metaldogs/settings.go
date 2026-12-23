@@ -30,6 +30,9 @@ type Settings struct {
 	ProductionSpec *production.Spec
 	// BlockedWords is plugins.metaldogs.blocked_words (comma-separated), added to the starter list.
 	BlockedWords []string
+	// WhiteTeeEnabled is plugins.metaldogs.white_tee_enabled: offer the white tee in
+	// templates, create, PATCH and generate. Off by default until E7 (no white variant).
+	WhiteTeeEnabled bool
 }
 
 // Enabled reports whether plugins.metaldogs.enabled is on.
@@ -106,7 +109,12 @@ func SettingsFrom(get func(string) string) (Settings, error) {
 		return Settings{}, err
 	}
 	blocked := parseBlockedWords(get(metalDogsKey("blocked_words")))
+	whiteTee, err := parseSettingBool(get(metalDogsKey("white_tee_enabled")), "white_tee_enabled")
+	if err != nil {
+		return Settings{}, err
+	}
 	return Settings{
+		WhiteTeeEnabled:      whiteTee,
 		BlockedWords:         blocked,
 		Enabled:              enabled,
 		Provider:             provider,

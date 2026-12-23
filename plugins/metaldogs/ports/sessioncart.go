@@ -11,6 +11,8 @@ const (
 	DesignNotFoundCode    = "metaldogs.design_not_found"
 	// ProductUnavailableCode blocks a line whose parent is outside the catalog read scope.
 	ProductUnavailableCode = "metaldogs.product_unavailable"
-	// DesignMismatchCode is reserved for a template-to-product mapping (X2). It is not emitted yet.
+	// DesignMismatchCode blocks a design that does not fit the tee on the line.
+	// Today: a white-tee design, since every tee on sale is black until E7.
+	// X2 (template-to-product mapping) will use it too.
 	DesignMismatchCode = "metaldogs.design_mismatch"
 )

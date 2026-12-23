@@ -42,6 +42,7 @@ type Design struct {
 	TemplateVersion    int
 	Status             string
 	Texts              map[string]string
+	TeeColour          string // TeeBlack / TeeWhite; "" until chosen (C8)
 	SourceAssetID      string
 	OwnerTokenHash     []byte // SHA-256 of owner_token; never expose
 	CustomerID         string
@@ -246,6 +247,7 @@ func (d Design) CloneDraft(newID, newSourceAssetID string, ownerTokenHash []byte
 		TemplateVersion: d.TemplateVersion,
 		Status:          DesignDraft,
 		Texts:           texts,
+		TeeColour:       d.TeeColour,
 		SourceAssetID:   newSourceAssetID,
 		OwnerTokenHash:  hash,
 		CustomerID:      d.CustomerID,

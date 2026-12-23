@@ -204,7 +204,8 @@ func TestSnapshotOrder_Job(t *testing.T) {
 			got.Texts["dog_name"] != "Burek" || got.Provider != "openai" || got.Model != "gpt-image" ||
 			got.PromptVersion != "prompt-v7" || got.ArtworkAssetID != seed.ArtworkID ||
 			got.ArtworkChecksum != seed.ArtworkChecksum || got.ProductionAssetID != seed.ProductionID ||
-			got.ProductionChecksum != "sha256:production" || !got.CreatedAt.Equal(clock.Now()) {
+			got.ProductionChecksum != "sha256:production" || !got.CreatedAt.Equal(clock.Now()) ||
+			got.TeeColour != domain.TeeWhite {
 			t.Fatalf("%+v", got)
 		}
 		status, updated := designStatus(t, designs, seed.Design.ID)
@@ -728,7 +729,7 @@ func snapshotFromSeed(t *testing.T, orderID, variantID, sku string, seed seeded,
 		seed.Template.Slug, seed.Template.Version, seed.Version.Texts,
 		seed.Version.Provider, seed.Version.Model, seed.Version.PromptVersion,
 		seed.ArtworkID, seed.ArtworkChecksum,
-		"", "",
+		"", "", "",
 		at,
 	)
 	if err != nil {
@@ -1315,9 +1316,12 @@ func seedApprovedDesign(t *testing.T, db *sql.DB, cat *application.TemplateCatal
 	if err := d.Approve(verID, now); err != nil {
 		t.Fatal(err)
 	}
+	// Expiry follows the real clock: add-to-cart refuses an expired design, and
+	// the fixed date above stopped the checkout tests 30 days later.
+	d.ExpiresAt = time.Now().UTC().Add(domain.DesignRetentionUnordered)
 	v, err := domain.NewDesignVersion(
 		verID, designID, pub.ID, pub.Version, d.Texts,
-		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), now,
+		artID, artSum, "openai", "gpt-image", "prompt-v7", []byte(`{}`), domain.TeeWhite, now,
 	)
 	if err != nil {
 		t.Fatal(err)

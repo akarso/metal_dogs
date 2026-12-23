@@ -66,6 +66,7 @@ func (m *designMemRepo) UpdateEditable(_ context.Context, d domain.Design, expec
 		return ports.ErrDesignConflict
 	}
 	cur.Texts = copyTexts(d.Texts)
+	cur.TeeColour = d.TeeColour
 	cur.SourceAssetID = d.SourceAssetID
 	cur.Status = d.Status
 	cur.UpdatedAt = d.UpdatedAt
@@ -1356,8 +1357,9 @@ func TestDesignService_ApproveAndClone(t *testing.T) {
 			return nil
 		},
 	}
+	black := domain.TeeBlack
 	created, err := svc.Create(context.Background(), application.CreateInput{
-		TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Burek"},
+		TemplateID: tplID, UploadID: uploadID, Texts: map[string]string{"dog_name": "Burek"}, TeeColour: &black,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -1384,12 +1386,25 @@ func TestDesignService_ApproveAndClone(t *testing.T) {
 		ParametersJSON: []byte(`{"n":1}`),
 	}
 
+	// Review fix: a job drawn in black ink cannot be approved for a black tee.
+	mismatch := jobs.byID[jobID]
+	mismatch.Ink = domain.InkBlack
+	jobs.byID[jobID] = mismatch
+	if _, err := svc.Approve(context.Background(), created.ID, created.OwnerToken); err == nil || !errors.As(err, &de) || de.Code != application.DesignErrInvalidTransition {
+		t.Fatalf("approve with ink mismatch: %v", err)
+	}
+	mismatch.Ink = domain.InkWhite
+	jobs.byID[jobID] = mismatch
+
 	res, err := svc.Approve(context.Background(), created.ID, created.OwnerToken)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.Design.Status != domain.DesignApproved || res.Version.ID == "" || res.Version.ArtworkAssetID != artID {
 		t.Fatalf("%+v", res)
+	}
+	if res.Version.TeeColour != domain.TeeBlack {
+		t.Fatalf("approve must copy the tee colour: %q", res.Version.TeeColour)
 	}
 	if len(enqueued) != 1 || !strings.Contains(enqueued[0], created.ID) {
 		t.Fatalf("enqueue=%v", enqueued)
@@ -1416,6 +1431,9 @@ func TestDesignService_ApproveAndClone(t *testing.T) {
 	}
 	if cloned.Status != domain.DesignDraft || cloned.Texts["dog_name"] != "Burek" || cloned.UploadID == uploadID {
 		t.Fatalf("clone fields: %+v", cloned)
+	}
+	if cloned.TeeColour != domain.TeeBlack {
+		t.Fatalf("clone must keep the tee colour: %q", cloned.TeeColour)
 	}
 	newAsset, ok, _ := assets.GetByID(context.Background(), cloned.UploadID)
 	if !ok || newAsset.StorageKey == srcKey {

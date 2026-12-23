@@ -64,7 +64,7 @@ func TestGenerationJobRepo_BeginIdempotencyAndMutex(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := domain.TextsDigestFor(d.Texts)
-	job := domain.NewQueuedJob(jobID, designID, "idem-a", "fake", d.GenerationAttempts, now, "corr", d.SourceAssetID, d.TemplateVersion, digest)
+	job := domain.NewQueuedJob(jobID, designID, "idem-a", "fake", d.GenerationAttempts, now, "corr", d.SourceAssetID, d.TemplateVersion, digest, "")
 	if err := jobs.BeginGenerating(ctx, job, d, now.Add(domain.SourceAttachedRetention), d.GenerationAttempts-1, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -79,7 +79,7 @@ func TestGenerationJobRepo_BeginIdempotencyAndMutex(t *testing.T) {
 	}
 
 	// Idempotency unique conflict
-	job2 := domain.NewQueuedJob("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", designID, "idem-a", "fake", 2, now, "", d.SourceAssetID, d.TemplateVersion, digest)
+	job2 := domain.NewQueuedJob("eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", designID, "idem-a", "fake", 2, now, "", d.SourceAssetID, d.TemplateVersion, digest, "")
 	d2 := d
 	d2.GenerationAttempts = 2
 	d2.LatestJobID = job2.ID
@@ -88,7 +88,7 @@ func TestGenerationJobRepo_BeginIdempotencyAndMutex(t *testing.T) {
 	}
 
 	// Active mutex conflict (different key)
-	job3 := domain.NewQueuedJob("ffffffff-ffff-4fff-8fff-ffffffffffff", designID, "idem-b", "fake", 2, now, "", d.SourceAssetID, d.TemplateVersion, digest)
+	job3 := domain.NewQueuedJob("ffffffff-ffff-4fff-8fff-ffffffffffff", designID, "idem-b", "fake", 2, now, "", d.SourceAssetID, d.TemplateVersion, digest, "")
 	if err := jobs.BeginGenerating(ctx, job3, d2, now.Add(domain.SourceAttachedRetention), d2.GenerationAttempts-1, ""); !errors.Is(err, ports.ErrGenerationJobConflict) {
 		t.Fatalf("active mutex: %v", err)
 	}
@@ -113,7 +113,7 @@ func TestInvalidateClaimExec_BumpsActive(t *testing.T) {
 	d, _, _ := designs.GetByID(ctx, designID)
 	jobID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	_ = d.RequestGeneration(jobID, 3, now)
-	job := domain.NewQueuedJob(jobID, designID, "idem-inv", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts))
+	job := domain.NewQueuedJob(jobID, designID, "idem-inv", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts), "")
 	if err := jobs.BeginGenerating(ctx, job, d, now.Add(domain.SourceAttachedRetention), d.GenerationAttempts-1, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -164,7 +164,7 @@ func TestInvalidateClaimExec_ActiveUnmatchedErrors(t *testing.T) {
 	d, _, _ := designs.GetByID(ctx, designID)
 	jobID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	_ = d.RequestGeneration(jobID, 3, now)
-	job := domain.NewQueuedJob(jobID, designID, "idem-unmatched", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts))
+	job := domain.NewQueuedJob(jobID, designID, "idem-unmatched", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts), "")
 	if err := jobs.BeginGenerating(ctx, job, d, now.Add(domain.SourceAttachedRetention), d.GenerationAttempts-1, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -189,7 +189,7 @@ func TestGenerationJobRepo_PersistArtworkAndCompleteSuccessMockup(t *testing.T) 
 	d, _, _ := designs.GetByID(ctx, designID)
 	jobID := "dddddddd-dddd-4ddd-8ddd-dddddddddddd"
 	_ = d.RequestGeneration(jobID, 3, now)
-	job := domain.NewQueuedJob(jobID, designID, "idem-mock", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts))
+	job := domain.NewQueuedJob(jobID, designID, "idem-mock", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts), "")
 	if err := jobs.BeginGenerating(ctx, job, d, now.Add(domain.SourceAttachedRetention), d.GenerationAttempts-1, ""); err != nil {
 		t.Fatal(err)
 	}
@@ -269,7 +269,7 @@ func TestGenerationJobRepo_PersistArtworkAndCompleteSuccessMockup(t *testing.T) 
 		t.Fatalf("expected latest_job_id=%s got %s", jobID, priorLatest)
 	}
 	_ = d2.RequestGeneration(job2ID, 3, now.Add(time.Second))
-	job2 := domain.NewQueuedJob(job2ID, designID, "idem-mock-2", "fake", 2, now.Add(time.Second), "", d2.SourceAssetID, d2.TemplateVersion, domain.TextsDigestFor(d2.Texts))
+	job2 := domain.NewQueuedJob(job2ID, designID, "idem-mock-2", "fake", 2, now.Add(time.Second), "", d2.SourceAssetID, d2.TemplateVersion, domain.TextsDigestFor(d2.Texts), "")
 	if err := jobs.BeginGenerating(ctx, job2, d2, now.Add(domain.SourceAttachedRetention), priorAttempts, priorLatest); err != nil {
 		t.Fatal(err)
 	}
@@ -340,7 +340,7 @@ func TestGenerationJobRepo_BeginGeneratingStaleLatestFence(t *testing.T) {
 	priorAttempts := d.GenerationAttempts
 	priorLatest := d.LatestJobID
 	_ = d.RequestGeneration(jobID, 3, now)
-	job := domain.NewQueuedJob(jobID, designID, "idem-fence-1", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts))
+	job := domain.NewQueuedJob(jobID, designID, "idem-fence-1", "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts), "")
 	if err := jobs.BeginGenerating(ctx, job, d, now.Add(domain.SourceAttachedRetention), priorAttempts, priorLatest); err != nil {
 		t.Fatal(err)
 	}
@@ -366,7 +366,7 @@ func TestGenerationJobRepo_BeginGeneratingStaleLatestFence(t *testing.T) {
 	job2ID := "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"
 	stalePriorAttempts := d2.GenerationAttempts
 	_ = d2.RequestGeneration(job2ID, 3, finished.Add(time.Second))
-	job2 := domain.NewQueuedJob(job2ID, designID, "idem-fence-2", "fake", d2.GenerationAttempts, finished.Add(time.Second), "", d2.SourceAssetID, d2.TemplateVersion, domain.TextsDigestFor(d2.Texts))
+	job2 := domain.NewQueuedJob(job2ID, designID, "idem-fence-2", "fake", d2.GenerationAttempts, finished.Add(time.Second), "", d2.SourceAssetID, d2.TemplateVersion, domain.TextsDigestFor(d2.Texts), "")
 	if err := jobs.BeginGenerating(ctx, job2, d2, finished.Add(domain.SourceAttachedRetention), stalePriorAttempts, "ffffffff-ffff-4fff-8fff-ffffffffffff"); !errors.Is(err, ports.ErrDesignConflict) {
 		t.Fatalf("want ErrDesignConflict for stale latest, got %v", err)
 	}
@@ -401,7 +401,7 @@ func TestGenerationJobRepo_ReplaceLiveKeepsReferencedPreview(t *testing.T) {
 			seedDesignForJobs(t, designs, assets, designID, sourceID, now)
 			d, _, _ := designs.GetByID(ctx, designID)
 			_ = d.RequestGeneration(jobID, 3, now)
-			job := domain.NewQueuedJob(jobID, designID, "idem-keep-"+column, "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts))
+			job := domain.NewQueuedJob(jobID, designID, "idem-keep-"+column, "fake", 1, now, "", d.SourceAssetID, d.TemplateVersion, domain.TextsDigestFor(d.Texts), "")
 			if err := jobs.BeginGenerating(ctx, job, d, now.Add(domain.SourceAttachedRetention), d.GenerationAttempts-1, ""); err != nil {
 				t.Fatal(err)
 			}

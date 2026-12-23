@@ -104,7 +104,7 @@ func TestGenerateDesign_HTTP(t *testing.T) {
 			ID: designID, Status: domain.DesignDraft, SourceAssetID: uploadID,
 			OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
 			ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
-			TemplateID: "t1", TemplateVersion: 1,
+			TemplateID: "t1", TemplateVersion: 1, TeeColour: domain.TeeBlack,
 		},
 	}}
 	jobs := &gJobRepo{}
@@ -203,7 +203,7 @@ func TestGenerateDesign_LimitReached(t *testing.T) {
 				ID: designID, Status: domain.DesignPreviewReady, SourceAssetID: uploadID,
 				OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
 				ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
-				TemplateID: "t1", TemplateVersion: 1, GenerationAttempts: 3, LatestJobID: jobID,
+				TemplateID: "t1", TemplateVersion: 1, GenerationAttempts: 3, LatestJobID: jobID, TeeColour: domain.TeeBlack,
 			},
 		}},
 		Jobs: jobs,
@@ -270,7 +270,7 @@ func TestGenerateDesign_Cooldown(t *testing.T) {
 				ID: designID, Status: domain.DesignPreviewReady, SourceAssetID: uploadID,
 				OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
 				ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
-				TemplateID: "t1", TemplateVersion: 1, GenerationAttempts: 1, LatestJobID: jobID,
+				TemplateID: "t1", TemplateVersion: 1, GenerationAttempts: 1, LatestJobID: jobID, TeeColour: domain.TeeBlack,
 			},
 		}},
 		Jobs: jobs,
@@ -339,7 +339,7 @@ func TestGenerateDesign_InFlightCooldownIncludesJobID(t *testing.T) {
 				ID: designID, Status: domain.DesignPreviewReady, SourceAssetID: uploadID,
 				OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
 				ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
-				TemplateID: "t1", TemplateVersion: 1, GenerationAttempts: 1, LatestJobID: jobID,
+				TemplateID: "t1", TemplateVersion: 1, GenerationAttempts: 1, LatestJobID: jobID, TeeColour: domain.TeeBlack,
 			},
 		}},
 		Jobs: jobs,
@@ -396,7 +396,7 @@ func TestGenerateDesign_EnqueueUnavailableIncludesJobID(t *testing.T) {
 				ID: designID, Status: domain.DesignDraft, SourceAssetID: uploadID,
 				OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
 				ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
-				TemplateID: "t1", TemplateVersion: 1,
+				TemplateID: "t1", TemplateVersion: 1, TeeColour: domain.TeeBlack,
 			},
 		}},
 		Jobs: &gJobRepo{},
@@ -445,7 +445,7 @@ func TestGenerateDesign_InvalidTextsBody(t *testing.T) {
 		{Key: "dog_name", Role: domain.RoleTopName, MaxLength: 12, AllowedCharset: "latin_polish"},
 		{Key: "bottom_title", Role: domain.RoleBottomTitle, MaxLength: 30, AllowedCharset: "latin_polish", AllowCustom: true},
 	}
-	rec := postGenerateWithTemplates(t, map[string]domain.Template{"t1": tpl})
+	rec := postGenerateWithTemplates(t, map[string]domain.Template{"t1": tpl}, domain.TeeBlack)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -457,7 +457,7 @@ func TestGenerateDesign_InvalidTextsBody(t *testing.T) {
 // Same status as design create when the pinned template row is gone.
 func TestGenerateDesign_PinnedTemplateMissingIs422(t *testing.T) {
 	t.Parallel()
-	rec := postGenerateWithTemplates(t, map[string]domain.Template{})
+	rec := postGenerateWithTemplates(t, map[string]domain.Template{}, domain.TeeBlack)
 	if rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
 	}
@@ -466,8 +466,20 @@ func TestGenerateDesign_PinnedTemplateMissingIs422(t *testing.T) {
 	}
 }
 
-// postGenerateWithTemplates serves one owned draft pinned to template "t1" v1.
-func postGenerateWithTemplates(t *testing.T, rows map[string]domain.Template) *httptest.ResponseRecorder {
+// Generate checks the tee colour before the texts (C8).
+func TestGenerateDesign_InvalidTeeColourBody(t *testing.T) {
+	t.Parallel()
+	rec := postGenerateWithTemplates(t, map[string]domain.Template{"t1": samplePublished("t1", "t1", "black_metal")}, "")
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"error":"invalid_tee_colour","reason":"missing"}` {
+		t.Fatalf("body = %s", got)
+	}
+}
+
+// postGenerateWithTemplates serves one owned draft pinned to template "t1" v1, with tee.
+func postGenerateWithTemplates(t *testing.T, rows map[string]domain.Template, tee string) *httptest.ResponseRecorder {
 	t.Helper()
 	now := time.Date(2026, 11, 10, 12, 0, 0, 0, time.UTC)
 	designID := "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb2"
@@ -482,7 +494,7 @@ func postGenerateWithTemplates(t *testing.T, rows map[string]domain.Template) *h
 				ID: designID, Status: domain.DesignDraft, SourceAssetID: uploadID,
 				OwnerTokenHash: hash, Texts: map[string]string{"dog_name": "Burek"},
 				ExpiresAt: now.Add(time.Hour), UpdatedAt: now, CreatedAt: now,
-				TemplateID: "t1", TemplateVersion: 1,
+				TemplateID: "t1", TemplateVersion: 1, TeeColour: tee,
 			},
 		}},
 		Jobs: &gJobRepo{},

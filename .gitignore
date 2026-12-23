@@ -52,4 +52,5 @@ shopanda
 # >>> shopanda-product-gitignore
 /app
 .vscode/
+/public/media/
 # <<< shopanda-product-gitignore

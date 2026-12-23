@@ -27,6 +27,7 @@ type VersionView struct {
 	TemplateID       string
 	TemplateVersion  int
 	Texts            map[string]string
+	TeeColour        string // "" on versions approved before C8
 	ArtworkAssetID   string
 	ArtworkChecksum  string
 	ProductionStatus string
@@ -69,6 +70,14 @@ func (s *DesignService) Approve(ctx context.Context, designID, bearerToken strin
 	if !ok || job.Status != domain.JobSucceeded || job.DesignID != d.ID || job.ArtworkAssetID == "" {
 		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "latest job not succeeded with artwork"}
 	}
+	// The version copies the design's tee colour; the artwork was drawn in the job's ink.
+	wantInk, err := domain.InkForStoredTee(d.TeeColour)
+	if err != nil {
+		return ApproveResult{}, fmt.Errorf("approve: stored tee colour: %w", err)
+	}
+	if domain.EffectiveInk(job.Ink) != wantInk {
+		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "latest job ink does not match the tee colour"}
+	}
 	if strings.TrimSpace(job.Provider) == "" || strings.TrimSpace(job.Model) == "" || strings.TrimSpace(job.PromptVersion) == "" {
 		return ApproveResult{}, &DesignError{Code: DesignErrInvalidTransition, Message: "generation metadata incomplete"}
 	}
@@ -105,7 +114,7 @@ func (s *DesignService) Approve(ctx context.Context, designID, bearerToken strin
 	v, err := domain.NewDesignVersion(
 		versionID, d.ID, d.TemplateID, d.TemplateVersion, d.Texts,
 		art.ID, digest,
-		job.Provider, job.Model, job.PromptVersion, job.ParametersJSON, now,
+		job.Provider, job.Model, job.PromptVersion, job.ParametersJSON, d.TeeColour, now,
 	)
 	if err != nil {
 		return ApproveResult{}, fmt.Errorf("approve: version: %w", err)
@@ -342,7 +351,7 @@ func toVersionView(v domain.DesignVersion) VersionView {
 	}
 	return VersionView{
 		ID: v.ID, DesignID: v.DesignID, TemplateID: v.TemplateID, TemplateVersion: v.TemplateVersion,
-		Texts: texts, ArtworkAssetID: v.ArtworkAssetID, ArtworkChecksum: v.ArtworkChecksum,
+		Texts: texts, TeeColour: v.TeeColour, ArtworkAssetID: v.ArtworkAssetID, ArtworkChecksum: v.ArtworkChecksum,
 		ProductionStatus: v.ProductionStatus, Provider: v.Provider, Model: v.Model,
 		PromptVersion: v.PromptVersion, ApprovedAt: v.ApprovedAt,
 	}
