@@ -120,3 +120,29 @@ func solidPNG(t *testing.T, w, h int, c color.RGBA) []byte {
 	}
 	return buf.Bytes()
 }
+
+func TestBasePNGFor(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		ink  string
+		grey uint32
+	}{{domain.InkWhite, 18}, {domain.InkBlack, 237}} {
+		raw, err := mockup.BasePNGFor(tc.ink)
+		if err != nil {
+			t.Fatal(err)
+		}
+		img, err := png.Decode(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if b := img.Bounds(); b.Dx() != 80 || b.Dy() != 100 {
+			t.Fatalf("ink %s: size %v", tc.ink, b)
+		}
+		if r, g, b, _ := img.At(40, 15).RGBA(); r>>8 != tc.grey || g>>8 != tc.grey || b>>8 != tc.grey {
+			t.Fatalf("ink %s: pixel (40,15) = %d,%d,%d, want %d", tc.ink, r>>8, g>>8, b>>8, tc.grey)
+		}
+	}
+	if _, err := mockup.BasePNGFor("red"); err == nil {
+		t.Fatal("unknown ink must be an error")
+	}
+}

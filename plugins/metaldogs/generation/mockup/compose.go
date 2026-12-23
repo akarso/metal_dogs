@@ -15,10 +15,29 @@ import (
 //go:embed testdata/black-tee.png
 var defaultBasePNG []byte
 
+// whiteTeePNG is the black placeholder with RGB inverted (alpha kept), so both
+// bases share DefaultPrintArea. Recolouring a garment base is fine; recolouring
+// artwork is not (ADR-0010).
+//
+//go:embed testdata/white-tee.png
+var whiteTeePNG []byte
+
 // DefaultBasePNG is the embedded black-tee placeholder used when no override is configured.
 // Current fixture is 80×100 — a stand-in until a real web-sized garment base lands.
 func DefaultBasePNG() []byte {
 	return append([]byte(nil), defaultBasePNG...)
+}
+
+// BasePNGFor returns the placeholder tee the ink is printed on (G6): white ink on
+// the black tee, black ink on the white tee. Any other ink is an error.
+func BasePNGFor(ink string) ([]byte, error) {
+	switch ink {
+	case domain.InkWhite:
+		return DefaultBasePNG(), nil
+	case domain.InkBlack:
+		return append([]byte(nil), whiteTeePNG...), nil
+	}
+	return nil, fmt.Errorf("mockup: no tee base for ink %q", ink)
 }
 
 // DefaultPrintArea returns the artwork placement on DefaultBasePNG (80×100).
