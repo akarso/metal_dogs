@@ -96,6 +96,16 @@ function connect(url) {
 }
 
 const problems = [];
+// Requests held by Fetch.enable, in order (see fillAndSave's checkLocked).
+const heldRequests = [];
+async function held(ms = 10_000) {
+  const until = Date.now() + ms;
+  while (heldRequests.length === 0) {
+    if (Date.now() > until) throw new Error("timed out waiting for the upload request");
+    await sleep(50);
+  }
+  return heldRequests.shift();
+}
 let cdp;
 let session;
 const send = (method, params) => cdp.send(method, params, session);
@@ -112,7 +122,7 @@ async function waitFor(what, expression, ms = STEP_MS) {
     if (await evaluate(`Boolean(${expression})`)) return;
     await sleep(100);
   }
-  const status = await evaluate(`document.querySelector(".form-status")?.textContent ?? ""`);
+  const status = await evaluate(`[document.querySelector(".form-status")?.textContent ?? "", document.querySelector("#saved") ? "saved panel shown" : "", document.querySelector(".form-body")?.disabled ? "form locked" : ""].filter(Boolean).join("; ")`);
   throw new Error(`timed out waiting for ${what}${status ? ` (form status: ${status})` : ""}`);
 }
 
@@ -134,7 +144,7 @@ async function screenshot(name) {
 }
 
 // fillAndSave fills the form of the chosen template and saves it with the given photo.
-async function fillAndSave(photo, { name = "Burek", expectSaved = true } = {}) {
+async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLocked = false } = {}) {
   await waitFor("the design form", `document.querySelector("#design-form")`);
   await evaluate(`(() => {
     const set = (input, value) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
@@ -150,10 +160,27 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true } = {}) {
       if (t) set(t, "Kult Ciemnej Budy");
     }
   })()`);
+  // Remember the shown preview in the page, then wait for this photo's preview, not one left
+  // from an earlier step.
+  await evaluate(`window.mdSmokeBefore = document.querySelector(".photo-preview")?.getAttribute("src") ?? ""`);
   await setFile("#photo-gallery", photo);
-  await waitFor("the photo preview", `document.querySelector(".photo-preview:not([hidden])")?.src.startsWith("data:image/")`);
+  await waitFor(
+    "the photo preview",
+    `(() => { const src = document.querySelector(".photo-preview:not([hidden])")?.getAttribute("src") ?? ""; return src.startsWith("data:image/") && src !== window.mdSmokeBefore; })()`,
+  );
   await screenshot(expectSaved ? "form-filled" : "form-blocked-before");
+  if (checkLocked) {
+    // Hold the upload request: the form must stay locked until the save ends, or a photo or
+    // text changed meanwhile would not be the one saved.
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/customizer/uploads*", requestStage: "Request" }] });
+  }
   await click("#design-form button[type=submit]");
+  if (checkLocked) {
+    const requestId = await held();
+    await waitFor("the form locked while saving", `["#field-dog_name", "#photo-gallery", "#photo-camera"].every((q) => document.querySelector(q)?.matches(":disabled"))`, 5_000);
+    await send("Fetch.continueRequest", { requestId });
+    await send("Fetch.disable", {});
+  }
   if (!expectSaved) return null;
   await waitFor("the saved panel", `document.querySelector("#saved")`);
   const saved = await evaluate(`JSON.parse(sessionStorage.getItem("metaldogs.design.v1") ?? "null")`);
@@ -168,6 +195,7 @@ async function run() {
   ({ sessionId: session } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
   cdp.on((msg) => {
     if (msg.sessionId !== session) return;
+    if (msg.method === "Fetch.requestPaused") heldRequests.push(msg.params.requestId);
     if (msg.method === "Runtime.exceptionThrown") problems.push(`exception: ${msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text}`);
     if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
       problems.push(`console.error: ${msg.params.args.map((a) => a.value ?? a.description).join(" ")}`);
@@ -202,7 +230,7 @@ async function run() {
   await waitFor("the blocked-word error at the name", `document.querySelector("#field-dog_name[aria-invalid=true]") && !document.querySelector("#field-dog_name-error").hidden`);
   await screenshot("form-blocked-word");
 
-  const first = await fillAndSave(photos.big);
+  const first = await fillAndSave(photos.big, { checkLocked: true });
   console.log(`smoke: saved design ${first.designId} (3000×2000 photo, shrunk in the browser)`);
 
   // A reload keeps the saved panel for the chosen template. Wait first: one page load is about

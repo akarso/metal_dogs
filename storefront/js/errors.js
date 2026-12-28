@@ -16,6 +16,8 @@ const uploadKeys = {
 
 export function uploadErrorKey(err) {
   if (isNetwork(err)) return "errorNetwork";
+  // By status too: the platform rate limiter's 429 body has no plain "error" code.
+  if (err instanceof ApiError && err.status === 429) return "photoBusy";
   return uploadKeys[codeOf(err)] ?? "photoFailed";
 }
 

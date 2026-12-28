@@ -22,6 +22,24 @@ One PR, behind the same gate as S1 (`customizer_public` or the preview token). A
 - Two photo buttons instead of one input: `capture` alone opens only the camera on Android and iOS, and the roadmap asks for a gallery fallback.
 - A design created after the customer pressed "Zmień" mid-save is still stored (it exists on the server); the panel shows when they come back to that template.
 
+## Final review (fresh reviewer, 2026-12-28)
+
+No critical findings. Fixed, each with a test that failed first:
+
+- **The form stays locked during a save and while a photo is prepared.** Before, a photo picked or a text typed during a slow upload was not the one saved, and the panel still said "Projekt zapisany". The smoke holds the upload request and checks the controls are disabled.
+- **A 429 from the platform rate limiter shows "Dużo osób wysyła teraz zdjęcia…".** Its body has no plain `error` code, so it was mapped by status only.
+- **Status live regions stay rendered while empty**, so screen readers announce "Popraw zaznaczone pola" and errors. The upload progress bar has a label.
+
+Deferred (minor, listed for S3 / S6):
+
+- U+0085 (NEL) is trimmed by the server but refused by the page's charset check.
+- When `sessionStorage` throws but holds an older design, the page memory should win.
+- A panorama that shrinks under 256 px on the short edge gets the server's refusal; the page could check after the shrink.
+- A transparent PNG over 2048 px gets a black background when redrawn as JPEG.
+- The shrink encodes twice (`toBlob` and `toDataURL`), and two quick photo picks can finish in the wrong order (the form lock now covers most of this).
+- A network drop after the server created the design: retrying creates a second design (needs an idempotency key on the server).
+- `.click()` on the hidden file inputs is not exercised by the smoke (it sets the file through DevTools); check on real devices in S6.
+
 ## Verification
 
 | Item | Result |

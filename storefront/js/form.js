@@ -255,6 +255,7 @@ function renderForm(root, template, storage, isAlive, show) {
   progress.max = 1;
   progress.value = 0;
   progress.hidden = true;
+  progress.setAttribute("aria-label", copy.uploading);
   const save = el("button", "button", copy.save);
   save.type = "submit";
 
@@ -264,10 +265,19 @@ function renderForm(root, template, storage, isAlive, show) {
   let uploaded = null; // {photo, uploadId}: kept so fixing a text does not upload again
   let busy = false;
 
+  // The form is locked while a photo is prepared too: a save pressed meanwhile would send the
+  // previous photo.
   const photoUI = photoField(template, async (file) => {
+    if (busy) return;
     photoUI.setError("");
     status.textContent = copy.preparing;
-    const prepared = await preparePhoto(file);
+    setBusy(true);
+    let prepared;
+    try {
+      prepared = await preparePhoto(file);
+    } finally {
+      if (isAlive()) setBusy(false);
+    }
     if (!isAlive()) return;
     status.textContent = "";
     if (prepared.error) {
@@ -280,8 +290,12 @@ function renderForm(root, template, storage, isAlive, show) {
     photoUI.showPreview(prepared.dataUrl);
   });
 
+  // Every control sits in one fieldset, disabled for the whole save: a photo or text changed
+  // during a slow upload would not be the one saved.
+  const body = el("fieldset", "form-body");
   const setBusy = (on) => {
     busy = on;
+    body.disabled = on;
     save.disabled = on || !tee.available;
     form.setAttribute("aria-busy", String(on));
   };
@@ -370,7 +384,8 @@ function renderForm(root, template, storage, isAlive, show) {
     submit().catch(() => {});
   });
 
-  form.append(tee.node, ...texts.map((t) => t.node), photoUI.node, progress, status, save);
+  body.append(tee.node, ...texts.map((t) => t.node), photoUI.node);
+  form.append(body, progress, status, save);
   setBusy(false);
   root.replaceChildren(form);
 }

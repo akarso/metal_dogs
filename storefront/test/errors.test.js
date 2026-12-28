@@ -15,6 +15,7 @@ test("upload errors map to friendly message keys", () => {
     [server(422, "invalid_image"), "photoUnreadable"],
     [server(422, "dimensions_out_of_range"), "photoTooSmall"],
     [server(429, "too_many_requests"), "photoBusy"],
+    [server(429), "photoBusy"], // the platform limiter's body has no plain "error" string
     [server(503, "unavailable"), "photoFailed"],
     [server(500, "internal_error"), "photoFailed"],
     [server(502), "photoFailed"],

@@ -53,7 +53,7 @@ cd storefront && node --test      # Node 22.7+; runs test/*.test.js
 go test ./storefront/ -count=1    # runs the same node tests and checks the embedded files
 ```
 
-The `.js` files are ES modules without a `package.json`; Node finds that by syntax detection, on by default from 22.7 (earlier 22.x fails with "Cannot use import statement outside a module"). The Go test reads every file under `test/`, `js/` and `css/` before it starts node, so `go test`'s result cache re-runs it when any of them changes. `go test ./storefront/` fails when `node` is missing or older than 22.7, so `scripts/ci/unit.sh` runs the page tests in CI without a separate step. The DOM wiring (`main.js`, `form.js`, `preparePhoto`) is covered by the opt-in page smoke below, not by `node --test`.
+The `.js` files are ES modules without a `package.json`; Node finds that by syntax detection, on by default from 22.7 (earlier 22.x fails with "Cannot use import statement outside a module"). The Go test reads every file under `test/`, `js/`, `css/` and `e2e/` before it starts node, so `go test`'s result cache re-runs it when any of them changes. `go test ./storefront/` fails when `node` is missing or older than 22.7, so `scripts/ci/unit.sh` runs the page tests in CI without a separate step. The DOM wiring (`main.js`, `form.js`, `preparePhoto`) is covered by the opt-in page smoke below, not by `node --test`.
 
 ### Page smoke (opt-in)
 
@@ -62,7 +62,7 @@ The `.js` files are ES modules without a `package.json`; Node finds that by synt
 MD_E2E_BASE_URL=http://localhost:8080 MD_E2E_PREVIEW_TOKEN=<token> node storefront/e2e/smoke.mjs
 ```
 
-It starts headless Chrome (`MD_E2E_CHROME`, default `google-chrome`) at 390×844 and drives it over the DevTools protocol with Node's built-in `WebSocket`. It checks the empty-form errors, a blocked name, a save with a 3000×2000 photo (shrunk in the browser), the saved panel after reload, and a second save after "Zacznij od nowa". Any console error or CSP violation fails it. `MD_E2E_SCREENSHOTS=<dir>` keeps full-page screenshots. It creates real designs and uploads in the database it runs against. It is not in CI: it needs Chrome and a running app.
+It starts headless Chrome (`MD_E2E_CHROME`, default `google-chrome`) at 390×844 and drives it over the DevTools protocol with Node's built-in `WebSocket`. It checks the empty-form errors, a blocked name, a save with a 3000×2000 photo (shrunk in the browser; the upload is held to check the form stays locked), the saved panel after reload, and a second save after "Zacznij od nowa". Any console error or CSP violation fails it. `MD_E2E_SCREENSHOTS=<dir>` keeps full-page screenshots. It creates real designs and uploads in the database it runs against. It is not in CI: it needs Chrome and a running app.
 
 ## Local preview
 
