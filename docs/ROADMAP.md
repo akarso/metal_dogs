@@ -369,7 +369,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Depends on:** G2b, G3, G4, C8.
 - **Tests:** White-ink and black-ink transparent fixtures pass. An opaque background fails `no_transparency`. The wrong ink fails `ink_mismatch`. The mockup for each pair uses its base. The fake provider returns a per-ink fixture.
 - **Safe delivery:** Plugin flag; fake provider by default.
-- **Status:** `validate.Validate` takes the job's ink: `ink_mismatch` (over 1% of ink pixels more than 64 levels off the ink), `no_transparency` hard, blank checked over the tee and below 1% solid ink coverage, colour check from alpha 16. The fake draws the request's ink on transparency. The mockup base follows the job's ink (`BasePNGFor`); the white-tee base is a placeholder like the black one, so G4 stays partial. The thresholds are not calibrated on real output (G1 exit gate). [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md).
+- **Status:** `validate.Validate` takes the job's ink: `ink_mismatch` (over 1% of ink pixels more than 64 levels off the ink), `no_transparency` hard, blank when solid ink covers under 0.3% or over 90% of the canvas, colour check from alpha 16. The fake draws the request's ink on transparency. The mockup base follows the job's ink (`BasePNGFor`); the white-tee base is a placeholder like the black one, so G4 stays partial. The thresholds are not calibrated on real output (G1 exit gate). [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md).
 - **Docs:** `architecture/flows/generation-pipeline.md` validation codes; [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md).
 
 ### Track C — Customizer domain & API
