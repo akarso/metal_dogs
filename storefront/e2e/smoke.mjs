@@ -177,7 +177,9 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLoc
   await click("#design-form button[type=submit]");
   if (checkLocked) {
     const requestId = await held();
-    await waitFor("the form locked while saving", `["#field-dog_name", "#photo-gallery", "#photo-camera", "#change"].every((q) => document.querySelector(q)?.matches(":disabled")) && [...document.querySelectorAll("#gallery button")].every((b) => b.disabled)`, 5_000);
+    // Browsing another genre mid-save redraws the gallery: its buttons must come back disabled.
+    await evaluate(`[...document.querySelectorAll("#genres button")].find((b) => b.getAttribute("aria-pressed") !== "true")?.click()`);
+    await waitFor("the form locked while saving", `["#field-dog_name", "#photo-gallery", "#photo-camera", "#change"].every((q) => document.querySelector(q)?.matches(":disabled")) && ((g) => g.length > 0 && g.every((b) => b.disabled))([...document.querySelectorAll("#gallery button")])`, 5_000);
     await send("Fetch.continueRequest", { requestId });
     await send("Fetch.disable", {});
   }

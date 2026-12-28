@@ -193,3 +193,32 @@ test("a photo that fails to prepare leaves no stuck status", async () => {
   assert.equal(f.$("photo-error").textContent, copy.photoUnreadable);
   assert.ok(!isDisabled(f.$("field-dog_name")));
 });
+
+test("focus stays on the status during a save and comes back after a general error", async () => {
+  const f = await filled();
+  f.$("save-design").focus();
+  await f.submit();
+  assert.equal(document.activeElement, f.root.querySelector(".form-status"));
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(429));
+  assert.equal(document.activeElement, f.$("save-design"));
+});
+
+test("an upload refused for the photo puts focus on the photo buttons", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], server(415, "unsupported_media_type"));
+  assert.equal(f.$("photo-error").textContent, copy.photoUnsupported);
+  assert.equal(document.activeElement?.id, "photo-pick");
+});
+
+test("a late save that is thrown away is logged without ids", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  f.handle.destroy();
+  await f.settle(f.calls.create[0], { designId: "design-id-7", ownerToken: "secret-token-7" });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.doesNotMatch(String(warn.mock.calls[0].arguments.join(" ")), /design-id-7|secret-token-7/);
+});

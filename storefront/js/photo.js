@@ -62,9 +62,9 @@ export async function preparePhoto(file, { doc = document } = {}) {
   const plan = photoPlan({ width, height, bytes: file.size, type: file.type });
   if (plan === "too_small") return { error: "too_small" };
   if (plan === "send") return { blob: file, dataUrl, width, height };
+  const canvas = doc.createElement("canvas");
   try {
     const size = fitWithin(width, height);
-    const canvas = doc.createElement("canvas");
     canvas.width = size.width;
     canvas.height = size.height;
     const ctx = canvas.getContext("2d");
@@ -72,11 +72,12 @@ export async function preparePhoto(file, { doc = document } = {}) {
     ctx.fillRect(0, 0, size.width, size.height);
     ctx.drawImage(img, 0, 0, size.width, size.height);
     const blob = await canvasBlob(canvas);
-    // iOS Safari caps total canvas memory and frees it late: release this one now.
-    canvas.width = 0;
-    canvas.height = 0;
     return { blob, dataUrl: await readDataURL(blob), ...size };
   } catch {
     return { error: "unreadable" };
+  } finally {
+    // iOS Safari caps total canvas memory and frees it late: release this one now.
+    canvas.width = 0;
+    canvas.height = 0;
   }
 }

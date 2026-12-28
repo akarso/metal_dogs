@@ -43,6 +43,14 @@ No blockers. Fixed, each with a test that failed first (`test/form.test.js` driv
 - **Photo:** files over 5 MiB are shrunk too; the short edge is checked again after the shrink; transparent PNGs are drawn on white; the canvas is released after encoding and the photo is encoded once; a crash while preparing ends as "unreadable" instead of a stuck status.
 - `retryAfter` was read and never used: removed.
 
+Third review (same day): no blockers. Also done:
+
+- **Focus is kept during a save.** The status line takes focus before the controls are disabled. When the lock ends, focus goes to the field or photo at fault, or back to "Zapisz projekt" after a general error. Before, `focus()` on a field ran while the form was still disabled, which browsers ignore, so focus fell to `<body>` even for field errors. The fake DOM now refuses focus on disabled controls, as browsers do, and the old test failed until this was fixed.
+- A late save that is thrown away logs one `console.warn`, without ids.
+- The smoke switches genre during the held upload and checks that the redrawn design buttons are still disabled. It fails without the redraw lock in `main.js`.
+- The canvas is freed in `finally`; `saveDesign` no longer returns a value nobody used; `test/fakedom.js` says it covers `form.js` only.
+- **The idempotency-key PR before S3 must also reword `designMaybeSaved`**, which today says a new save creates a new design. The message and the server fix ship together.
+
 Deferred (minor, listed for S3 / S6):
 
 - Go also folds ſ with s and ς with σ when matching options; the page does not (the server decides).

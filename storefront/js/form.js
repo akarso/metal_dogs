@@ -228,7 +228,9 @@ function photoField(template, onPicked) {
   });
   const err = errorNode("photo");
   const take = el("button", "button button-secondary", copy.photoTake);
+  take.id = "photo-take";
   const pick = el("button", "button button-secondary", copy.photoPick);
+  pick.id = "photo-pick";
   for (const [b, input] of [
     [take, inputs[0]],
     [pick, inputs[1]],
@@ -267,6 +269,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
   const status = el("p", "form-status");
   status.setAttribute("role", "status");
   status.setAttribute("aria-live", "polite");
+  status.tabIndex = -1; // holds focus while the controls are disabled
   const progress = document.createElement("progress");
   progress.max = 1;
   progress.value = 0;
@@ -274,12 +277,14 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
   progress.setAttribute("aria-label", copy.uploading);
   const save = el("button", "button", copy.save);
   save.type = "submit";
+  save.id = "save-design";
 
   const tee = teeField(template);
   const texts = template.textFields.map(textField);
   let photo = null; // {blob, dataUrl, width, height} of the chosen photo
   let uploaded = null; // {photo, uploadId}: kept so fixing a text does not upload again
   let busy = false;
+  let focusAfter = null; // where focus goes when the lock ends: the field or photo at fault
 
   // The form is locked while a photo is prepared too: a save pressed meanwhile would send the
   // previous photo.
@@ -287,6 +292,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     if (busy) return;
     photoUI.setError("");
     status.textContent = copy.preparing;
+    status.focus();
     setBusy(true);
     let prepared;
     try {
@@ -296,6 +302,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     }
     if (!isAlive()) return;
     setBusy(false);
+    photoUI.focus();
     status.textContent = "";
     if (prepared.error) {
       photo = null;
@@ -330,6 +337,9 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
       return;
     }
     const values = Object.fromEntries(results.map(({ field, result }) => [field.key, result.value]));
+    // A disabled control loses focus (to <body>); the status line keeps the customer's place.
+    focusAfter = null;
+    status.focus();
     setBusy(true);
     try {
       await upload();
@@ -338,6 +348,8 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
       if (isAlive()) {
         setBusy(false);
         progress.hidden = true;
+        // Focusing waits for the unlock: a disabled control cannot take focus.
+        if (document.activeElement === status) (focusAfter ?? save).focus();
       }
     }
   }
@@ -361,7 +373,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
       if (photoFieldKeys.has(key)) {
         photoUI.setError(copy[key]);
         status.textContent = copy.fixErrors;
-        photoUI.focus();
+        focusAfter = photoUI;
       } else {
         status.textContent = copy[key];
       }
@@ -383,15 +395,18 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
       if (field) {
         field.showServer(out.reason);
         status.textContent = copy.fixErrors;
-        field.focus();
+        focusAfter = field;
       } else {
         status.textContent = copy[out.messageKey];
       }
       return;
     }
     // Closed meanwhile (cannot happen while the page honours onBusy): store nothing, so a newer
-    // design is never replaced.
-    if (!isAlive()) return;
+    // design is never replaced. The design stays on the server, unreachable: say so, without ids.
+    if (!isAlive()) {
+      console.warn("metaldogs customizer: a design saved after its form was closed was not kept");
+      return;
+    }
     memorySaved = { ...d, templateId: template.id };
     saveDesign(storage, memorySaved);
     show();

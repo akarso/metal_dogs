@@ -1,5 +1,7 @@
-// A small fake DOM for the form tests: only what form.js touches. Not a browser: no layout, no
-// default actions, querySelector takes "#id", "tag" and ".class" lists only.
+// A small fake DOM for test/form.test.js only: just what form.js touches. Not a browser: no
+// layout, no default actions, querySelector takes "#id", "tag" and ".class" lists only (no
+// attribute selectors, no :disabled). Disabled fieldsets and focus follow the browser: a
+// disabled control cannot take focus. Extend it here when form.js needs more.
 
 class FakeEvent {
   constructor(type) {
@@ -80,7 +82,7 @@ export class FakeElement {
     if (!isDisabled(this)) this.dispatch("click");
   }
   focus() {
-    this.ownerDocument.activeElement = this;
+    if (!isDisabled(this)) this.ownerDocument.activeElement = this;
   }
   *walk() {
     for (const c of this.children) {
