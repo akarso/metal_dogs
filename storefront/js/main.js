@@ -3,6 +3,7 @@ import { copy } from "./copy.pl.js";
 import { listTemplates, ApiError } from "./api.js";
 import { listGenres, templatesForGenre, badgesFor } from "./catalog.js";
 import { loadState, saveState, reconcile, selectGenre, selectTemplate, clearTemplate } from "./state.js";
+import { mountForm } from "./form.js";
 
 // Reading window.sessionStorage itself can throw (storage disabled); then state is not kept.
 function sessionStore() {
@@ -26,10 +27,12 @@ const ui = {
   selection: $("selection"),
   selectionTitle: $("selection-title"),
   change: $("change"),
+  designRoot: $("design-root"),
 };
 
 let templates = [];
 let state = loadState(storage);
+let mounted = { templateId: null, handle: null }; // the form of the chosen design
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -103,6 +106,11 @@ function renderSelection() {
   const t = templates.find((x) => x.id === state.templateId);
   ui.selection.hidden = !t;
   ui.selectionTitle.textContent = t ? `${copy.selectedPrefix} ${t.title}` : "";
+  // Re-rendering keeps the form (and what the customer typed) while the design stays chosen.
+  const id = t ? t.id : null;
+  if (mounted.templateId === id) return;
+  mounted.handle?.destroy();
+  mounted = { templateId: id, handle: t ? mountForm(ui.designRoot, t, { storage }) : null };
 }
 
 function render() {

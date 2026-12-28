@@ -1,0 +1,376 @@
+// The design form (S2): tee colour, texts, photo, then upload and create. DOM wiring only; the
+// rules live in texts.js, photo.js, errors.js and api.js. Every string is set with textContent.
+import { copy, teeLabels } from "./copy.pl.js";
+import { badgesFor } from "./catalog.js";
+import { validateText, textLength } from "./texts.js";
+import { preparePhoto } from "./photo.js";
+import { uploadPhoto, createDesign } from "./api.js";
+import { uploadErrorKey, designErrorOutcome, fieldMessage } from "./errors.js";
+import { loadDesign, saveDesign, clearDesign } from "./state.js";
+
+const OTHER = "__other__";
+const photoFieldKeys = new Set(["photoTooLarge", "photoUnsupported", "photoUnreadable", "photoTooSmall"]);
+
+// The design saved on this page: kept here too, so a tab whose storage throws still shows it.
+let memorySaved = null;
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+function savedFor(storage, templateId) {
+  const d = loadDesign(storage) ?? memorySaved;
+  return d && d.templateId === templateId ? d : null;
+}
+
+// mountForm renders the form, or the saved panel when this tab already saved a design for the
+// template. destroy() empties root; work still in flight then only saves its result.
+export function mountForm(root, template, { storage }) {
+  let alive = true;
+  const show = () => {
+    if (!alive) return;
+    if (savedFor(storage, template.id)) renderSaved(root, storage, show);
+    else renderForm(root, template, storage, () => alive, show);
+  };
+  show();
+  return {
+    destroy() {
+      alive = false;
+      root.replaceChildren();
+    },
+  };
+}
+
+function renderSaved(root, storage, show) {
+  const section = el("section", "saved");
+  section.id = "saved";
+  section.tabIndex = -1;
+  section.setAttribute("aria-labelledby", "saved-heading");
+  const h = el("h2", "", copy.savedHeading);
+  h.id = "saved-heading";
+  const again = el("button", "button button-secondary", copy.startOver);
+  again.type = "button";
+  again.id = "start-over";
+  again.addEventListener("click", () => {
+    clearDesign(storage);
+    memorySaved = null;
+    show();
+    root.querySelector("input, select, button")?.focus();
+  });
+  section.append(h, el("p", "hint", copy.savedLead), again);
+  root.replaceChildren(section);
+}
+
+// A field's error and counter nodes, linked to its control for screen readers.
+function describe(control, id, nodes) {
+  control.id = id;
+  control.setAttribute("aria-describedby", nodes.map((n) => n.id).join(" "));
+}
+
+function errorNode(id) {
+  const p = el("p", "field-error");
+  p.id = `${id}-error`;
+  p.hidden = true;
+  return p;
+}
+
+function setError(control, node, text) {
+  node.textContent = text;
+  node.hidden = !text;
+  if (text) control.setAttribute("aria-invalid", "true");
+  else control.removeAttribute("aria-invalid");
+}
+
+function teeField(template) {
+  const offered = template.teeColours.filter((c) => Object.hasOwn(teeLabels, c));
+  const fs = el("fieldset", "field");
+  fs.append(el("legend", "", copy.teeHeading));
+  if (offered.length === 0) {
+    fs.append(el("p", "field-error", copy.teeNone));
+    return { node: fs, value: () => "", available: false };
+  }
+  const radios = offered.map((c, i) => {
+    const label = el("label", "choice");
+    const input = document.createElement("input");
+    input.type = "radio";
+    input.name = "tee_colour";
+    input.value = c;
+    input.checked = i === 0;
+    label.append(input, el("span", "", teeLabels[c]));
+    fs.append(label);
+    return input;
+  });
+  return { node: fs, value: () => radios.find((r) => r.checked)?.value ?? "", available: true };
+}
+
+// One text field: a text input, or for a bottom title with options a select plus "Inne".
+function textField(spec) {
+  const id = `field-${spec.key}`;
+  const wrap = el("div", "field");
+  const label = el("label", "", spec.role === "top_name" ? copy.nameLabel : spec.role === "bottom_title" ? copy.titleLabel : spec.key);
+  const err = errorNode(id);
+  const counter = el("p", "counter");
+  counter.id = `${id}-count`;
+  const input = document.createElement("input");
+  input.type = "text";
+  input.autocomplete = "off";
+  input.spellcheck = false;
+  input.setAttribute("autocapitalize", "words");
+  let select = null;
+  let touched = false;
+
+  const usesSelect = spec.options.length > 0;
+  if (usesSelect) {
+    select = document.createElement("select");
+    describe(select, id, [err]);
+    label.htmlFor = id;
+    const none = el("option", "", copy.titleChoose);
+    none.value = "";
+    select.append(none, ...spec.options.map((o) => Object.assign(el("option", "", o), { value: o })));
+    if (spec.allowCustom) select.append(Object.assign(el("option", "", copy.titleOther), { value: OTHER }));
+    const customLabel = el("label", "", copy.titleCustomLabel);
+    describe(input, `${id}-custom`, [counter, err]);
+    customLabel.htmlFor = input.id;
+    const custom = el("div", "custom");
+    custom.hidden = true;
+    custom.append(customLabel, input, counter);
+    wrap.append(label, select, custom, err);
+    select.addEventListener("change", () => {
+      custom.hidden = select.value !== OTHER;
+      touched = true;
+      check();
+      if (select.value === OTHER) input.focus();
+    });
+  } else {
+    describe(input, id, [counter, err]);
+    label.htmlFor = id;
+    wrap.append(label, input, counter, err);
+  }
+
+  const control = () => (select && select.value !== OTHER ? select : input);
+  const raw = () => (select && select.value !== OTHER ? select.value : input.value);
+  const updateCounter = () => {
+    const n = textLength(input.value);
+    counter.textContent = `${n}/${spec.maxLength}`;
+    counter.classList.toggle("is-over", n > spec.maxLength);
+  };
+  const show = (text) => {
+    setError(control(), err, text);
+    if (select && control() !== select) select.removeAttribute("aria-invalid");
+  };
+  function check() {
+    const r = validateText(spec, raw());
+    show(r.ok ? "" : fieldMessage(spec, r.reason));
+    return r;
+  }
+  input.addEventListener("input", () => {
+    updateCounter();
+    if (touched) check();
+  });
+  input.addEventListener("blur", () => {
+    touched = true;
+    check();
+  });
+  updateCounter();
+  return {
+    key: spec.key,
+    node: wrap,
+    validate: () => {
+      touched = true;
+      return check();
+    },
+    showServer: (reason) => show(fieldMessage(spec, reason)),
+    focus: () => control().focus(),
+  };
+}
+
+function photoField(template, onPicked) {
+  const fs = el("fieldset", "field photo");
+  fs.append(el("legend", "", copy.photoHeading), el("p", "hint", copy.photoLead));
+  const badges = badgesFor(template.photoRequirements);
+  if (badges.length > 0) {
+    const list = el("ul", "badges");
+    list.replaceChildren(...badges.map((b) => el("li", "badge", b)));
+    fs.append(el("p", "hint", copy.photoHintsPrefix), list);
+  }
+  const inputs = [true, false].map((camera) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    if (camera) input.setAttribute("capture", "environment");
+    input.id = camera ? "photo-camera" : "photo-gallery";
+    input.hidden = true;
+    input.addEventListener("change", () => {
+      const file = input.files?.[0];
+      input.value = "";
+      if (file) onPicked(file);
+    });
+    return input;
+  });
+  const err = errorNode("photo");
+  const take = el("button", "button button-secondary", copy.photoTake);
+  const pick = el("button", "button button-secondary", copy.photoPick);
+  for (const [b, input] of [
+    [take, inputs[0]],
+    [pick, inputs[1]],
+  ]) {
+    b.type = "button";
+    b.setAttribute("aria-describedby", err.id);
+    b.addEventListener("click", () => input.click());
+  }
+  const buttons = el("div", "photo-buttons");
+  buttons.append(take, pick);
+  const preview = el("img", "photo-preview");
+  preview.alt = copy.photoPreviewAlt;
+  preview.hidden = true;
+  fs.append(preview, buttons, ...inputs, err);
+  return {
+    node: fs,
+    showPreview(dataUrl) {
+      preview.src = dataUrl;
+      preview.hidden = false;
+      pick.textContent = copy.photoChange;
+    },
+    clearPreview() {
+      preview.removeAttribute("src");
+      preview.hidden = true;
+      pick.textContent = copy.photoPick;
+    },
+    setError: (text) => setError(pick, err, text),
+    focus: () => pick.focus(),
+  };
+}
+
+function renderForm(root, template, storage, isAlive, show) {
+  const form = el("form", "design-form");
+  form.id = "design-form";
+  form.noValidate = true;
+  const status = el("p", "form-status");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  const progress = document.createElement("progress");
+  progress.max = 1;
+  progress.value = 0;
+  progress.hidden = true;
+  const save = el("button", "button", copy.save);
+  save.type = "submit";
+
+  const tee = teeField(template);
+  const texts = template.textFields.map(textField);
+  let photo = null; // {blob, dataUrl, width, height} of the chosen photo
+  let uploaded = null; // {photo, uploadId}: kept so fixing a text does not upload again
+  let busy = false;
+
+  const photoUI = photoField(template, async (file) => {
+    photoUI.setError("");
+    status.textContent = copy.preparing;
+    const prepared = await preparePhoto(file);
+    if (!isAlive()) return;
+    status.textContent = "";
+    if (prepared.error) {
+      photo = null;
+      photoUI.clearPreview();
+      photoUI.setError(copy[prepared.error === "too_small" ? "photoTooSmall" : "photoUnreadable"]);
+      return;
+    }
+    photo = prepared;
+    photoUI.showPreview(prepared.dataUrl);
+  });
+
+  const setBusy = (on) => {
+    busy = on;
+    save.disabled = on || !tee.available;
+    form.setAttribute("aria-busy", String(on));
+  };
+
+  async function submit() {
+    status.textContent = "";
+    const results = texts.map((t) => ({ field: t, result: t.validate() }));
+    const firstBad = results.find((r) => !r.result.ok);
+    photoUI.setError(photo ? "" : copy.photoMissing);
+    if (firstBad || !photo || !tee.available) {
+      status.textContent = copy.fixErrors;
+      if (firstBad) firstBad.field.focus();
+      else if (!photo) photoUI.focus();
+      return;
+    }
+    const values = Object.fromEntries(results.map(({ field, result }) => [field.key, result.value]));
+    setBusy(true);
+    try {
+      await upload();
+      await create(values);
+    } finally {
+      if (isAlive()) {
+        setBusy(false);
+        progress.hidden = true;
+      }
+    }
+  }
+
+  async function upload() {
+    if (uploaded && uploaded.photo === photo) return;
+    const sending = photo;
+    status.textContent = copy.uploading;
+    progress.value = 0;
+    progress.hidden = false;
+    try {
+      const res = await uploadPhoto(sending.blob, {
+        onProgress: (f) => {
+          progress.value = f;
+        },
+        filename: sending.blob.type === "image/png" ? "photo.png" : "photo.jpg",
+      });
+      uploaded = { photo: sending, uploadId: res.uploadId };
+    } catch (err) {
+      const key = uploadErrorKey(err);
+      if (photoFieldKeys.has(key)) {
+        photoUI.setError(copy[key]);
+        status.textContent = copy.fixErrors;
+        photoUI.focus();
+      } else {
+        status.textContent = copy[key];
+      }
+      throw err;
+    } finally {
+      progress.hidden = true;
+    }
+  }
+
+  async function create(values) {
+    status.textContent = copy.saving;
+    let d;
+    try {
+      d = await createDesign({ templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value() });
+    } catch (err) {
+      const out = designErrorOutcome(err);
+      if (out.dropUpload) uploaded = null;
+      const field = out.fieldKey ? texts.find((t) => t.key === out.fieldKey) : undefined;
+      if (field) {
+        field.showServer(out.reason);
+        status.textContent = copy.fixErrors;
+        field.focus();
+      } else {
+        status.textContent = copy[out.messageKey];
+      }
+      return;
+    }
+    memorySaved = { ...d, templateId: template.id };
+    saveDesign(storage, memorySaved);
+    show();
+    root.querySelector("#saved")?.focus();
+  }
+
+  form.addEventListener("submit", (e) => {
+    e.preventDefault();
+    if (busy) return;
+    // Errors are already shown by upload() and create(); nothing else to catch.
+    submit().catch(() => {});
+  });
+
+  form.append(tee.node, ...texts.map((t) => t.node), photoUI.node, progress, status, save);
+  setBusy(false);
+  root.replaceChildren(form);
+}

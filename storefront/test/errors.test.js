@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ApiError } from "../js/api.js";
-import { uploadErrorKey, designErrorOutcome } from "../js/errors.js";
+import { uploadErrorKey, designErrorOutcome, fieldMessage } from "../js/errors.js";
+import { copy } from "../js/copy.pl.js";
 
 const server = (status, code = "", extra = {}) => new ApiError("server", "x", undefined, { status, code, ...extra });
 const network = () => new ApiError("network", "x");
@@ -60,4 +61,17 @@ test("other design errors map to general messages", () => {
   for (const [err, key, drop] of rows) {
     assert.deepEqual(designErrorOutcome(err), { messageKey: key, dropUpload: drop }, `${err.status} ${err.code}`);
   }
+});
+
+test("fieldMessage words each reason for its field", () => {
+  const spec = { key: "dog_name", maxLength: 14, allowedCharset: "latin" };
+  assert.equal(fieldMessage(spec, "missing"), copy.textMissing);
+  assert.equal(fieldMessage(spec, "too_long"), copy.textTooLong.replace("{max}", "14"));
+  assert.ok(!fieldMessage(spec, "too_long").includes("{max}"));
+  assert.equal(fieldMessage(spec, "charset"), copy.textCharset_latin);
+  assert.equal(fieldMessage({ ...spec, allowedCharset: "" }, "charset"), copy.textCharset_latin_polish);
+  assert.equal(fieldMessage({ ...spec, allowedCharset: "klingon" }, "charset"), copy.textCharset);
+  assert.equal(fieldMessage(spec, "blocked_word"), copy.textBlocked);
+  assert.equal(fieldMessage(spec, "not_an_option"), copy.textNotAnOption);
+  assert.equal(fieldMessage(spec, "something_new"), copy.saveFailed);
 });

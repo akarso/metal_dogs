@@ -1,6 +1,7 @@
 // Server and network errors as copy keys (copy.pl.js). The page never shows the server's own
 // message: codes are stable, wording is ours.
 import { ApiError } from "./api.js";
+import { copy } from "./copy.pl.js";
 
 const isNetwork = (err) => err instanceof ApiError && err.kind === "network";
 const codeOf = (err) => (err instanceof ApiError ? err.code : "");
@@ -46,4 +47,15 @@ export function designErrorOutcome(err) {
   const key = designKeys[code];
   if (key) return { messageKey: key, dropUpload: key === "photoExpired" };
   return { messageKey: "saveFailed", dropUpload: false };
+}
+
+// fieldMessage is the text shown under a field for a reason from texts.js or the server.
+export function fieldMessage(spec, reason) {
+  if (reason === "too_long") return copy.textTooLong.replace("{max}", String(spec.maxLength));
+  if (reason === "charset") {
+    const charset = String(spec.allowedCharset ?? "").trim() || "latin_polish";
+    return copy[`textCharset_${charset}`] ?? copy.textCharset;
+  }
+  const key = textKeys[reason];
+  return key ? copy[key] : copy.saveFailed;
 }
