@@ -42,10 +42,21 @@ const InkMismatchMaxFraction = 0.01
 // low-alpha fringe near the edge does not false-pass after round-trip.
 const MonochromeTolerance = 16
 
+// MinInkCoverage is the share of the canvas that must be ink pixels (alpha >=
+// InkAlphaFloor); less is blank_or_low_detail. It catches a speck and faint or
+// ghosted output with no solid ink, which the uniform-image gate misses once
+// antialiasing adds colour levels. A guess until G1 calibrates it.
+const MinInkCoverage = 0.01
+
 // InkAlphaFloor is the minimum 8-bit alpha for a pixel to count for the ink check.
 // Antialiased edges below it often carry a dark or noisy matte; counted, they
-// would fail thin line art that looks right. Monochrome still checks any a16 > 0.
+// would fail thin line art that looks right.
 const InkAlphaFloor = 128
+
+// MonochromeAlphaFloor is the minimum 8-bit alpha for the colour check. Lower than
+// InkAlphaFloor on purpose: colour at alpha 16 still shows, while fringe below it
+// is antialiasing bleed that would fail good art.
+const MonochromeAlphaFloor = 16
 
 // BlankMaxUniqueColors: after 4-bit-per-channel quantize of the artwork composited
 // over its tee colour, ≤ this many colors is a blank candidate (also requires low
@@ -108,9 +119,9 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 			rU, gU, bU := unpremultiply16(r16, g16, b16, a16)
 			r8, g8, b8 := uint8(rU>>8), uint8(gU>>8), uint8(bU>>8)
 
-			// Mono: any non-zero alpha pixel, on un-premultiplied 16-bit channels
-			// (avoids 8-bit rounding false-pass for low-A fringe near tolerance).
-			if cfg.Monochrome && !monoFail && a16 > 0 {
+			// Mono on un-premultiplied 16-bit channels (avoids 8-bit rounding
+			// false-pass for low-A fringe near tolerance).
+			if cfg.Monochrome && !monoFail && a8 >= MonochromeAlphaFloor {
 				mx := max3u32(rU, gU, bU)
 				mn := min3u32(rU, gU, bU)
 				if mx-mn > uint32(MonochromeTolerance)*0x101 {
@@ -140,11 +151,11 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 	if !inkKnown || float64(offInk) > InkMismatchMaxFraction*float64(inkN) {
 		codes = append(codes, CodeInkMismatch)
 	}
-	// Fully transparent and solid fills are uniform against the tee.
+	// Too little solid ink, or uniform against the tee (fully transparent, solid fill).
 	n := float64(w * h)
 	mean := sumY / n
 	variance := sumY2/n - mean*mean
-	if len(unique) <= BlankMaxUniqueColors && variance < BlankVarianceFloor {
+	if float64(inkN) < MinInkCoverage*n || (len(unique) <= BlankMaxUniqueColors && variance < BlankVarianceFloor) {
 		codes = append(codes, CodeBlankOrLowDetail)
 	}
 

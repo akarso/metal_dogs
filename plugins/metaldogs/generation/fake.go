@@ -84,12 +84,15 @@ func renderFakePNG(req GenerationRequest, params Parameters) ([]byte, bool, []by
 			img.SetNRGBA(x, y, color.NRGBA{R: ink, G: ink, B: ink, A: a})
 		}
 	}
+	// Whatever the digest, one solid ink pixel and one clear corner, so even a
+	// 2x2 canvas passes validation.
+	img.SetNRGBA(params.Width/2, params.Height/2, color.NRGBA{R: ink, G: ink, B: ink, A: 255})
+	img.SetNRGBA(0, 0, color.NRGBA{})
 
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return nil, false, nil, err
 	}
 	pngBytes := buf.Bytes()
-	// Derive HasAlpha from final bytes (border may have overwritten translucent pixels).
 	return pngBytes, validate.HasUsefulAlpha(pngBytes), digest, nil
 }

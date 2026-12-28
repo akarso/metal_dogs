@@ -11,10 +11,10 @@ import (
 	"github.com/akarso/shopanda/plugins/metaldogs/generation/ocr"
 )
 
-// ValidationResult records G3 output checks for one sample.
+// ValidationResult records the G3/G6 output checks for one sample.
 // Status is pass|fail after bytes are validated, or skipped when validation never ran
 // (pre-generate failure, or post-generate persist/collision failure).
-// Codes are hard-fail only; Warnings hold soft codes (e.g. no_transparency).
+// Codes are hard failures; Warnings is always empty since G6 (kept for old reports).
 type ValidationResult struct {
 	Status   string   `json:"status"` // pass | fail | skipped
 	Codes    []string `json:"codes,omitempty"`

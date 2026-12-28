@@ -136,7 +136,7 @@ func TestValidate_PremultipliedLowAlphaChroma(t *testing.T) {
 	// Color.RGBA() premultiplies: low A used to collapse chroma toward black and
 	// falsely pass mono; it must fail after un-premultiply.
 	img := inkArt(16, 16, domain.InkWhite, false)
-	img.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 0, B: 0, A: 8})
+	img.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 0, B: 0, A: 16})
 	got := validate.Validate(encodePNG(t, img), cfg(16, 16), domain.InkWhite)
 	if !got.Failed() || !contains(got.Codes, validate.CodeNotMonochrome) {
 		t.Fatalf("low-alpha chroma must fail mono, got %+v", got)
@@ -148,10 +148,10 @@ func TestValidate_MonochromeLowAlphaToleranceEdge(t *testing.T) {
 	// Straight delta 17 at very low alpha used to round back to <=16 after 8-bit
 	// un-premultiply; the 16-bit comparison must still fail mono.
 	img := inkArt(8, 8, domain.InkWhite, false)
-	img.SetNRGBA(0, 0, color.NRGBA{R: 17, G: 0, B: 0, A: 4})
+	img.SetNRGBA(0, 0, color.NRGBA{R: 17, G: 0, B: 0, A: 16})
 	got := validate.Validate(encodePNG(t, img), cfg(8, 8), domain.InkWhite)
 	if !got.Failed() || !contains(got.Codes, validate.CodeNotMonochrome) {
-		t.Fatalf("delta 17 at A=4 must fail mono, got %+v", got)
+		t.Fatalf("delta 17 at A=16 must fail mono, got %+v", got)
 	}
 }
 
@@ -268,11 +268,15 @@ func TestValidate_TransparentSilhouette_PassesBlank(t *testing.T) {
 
 func TestValidate_SkipsMonochromeWhenDisabled(t *testing.T) {
 	t.Parallel()
+	// Chroma 60 is within InkTolerance, so only the colour check can catch it.
 	img := inkArt(16, 16, domain.InkWhite, false)
-	img.SetNRGBA(8, 8, color.NRGBA{R: 255, G: 200, B: 255, A: 255}) // on-ink, chroma 55
-	got := validate.Validate(encodePNG(t, img), domain.OutputConfig{CanvasWidth: 16, CanvasHeight: 16}, domain.InkWhite)
-	if got.Failed() {
-		t.Fatalf("got = %+v", got)
+	img.SetNRGBA(8, 8, color.NRGBA{R: 255, G: 195, B: 255, A: 255})
+	raw := encodePNG(t, img)
+	if got := validate.Validate(raw, domain.OutputConfig{CanvasWidth: 16, CanvasHeight: 16}, domain.InkWhite); got.Failed() {
+		t.Fatalf("Monochrome off: got = %+v", got)
+	}
+	if got := validate.Validate(raw, cfg(16, 16), domain.InkWhite); !got.Failed() || !contains(got.Codes, validate.CodeNotMonochrome) {
+		t.Fatalf("Monochrome on: the same image must fail not_monochrome, got %+v", got)
 	}
 }
 
@@ -335,5 +339,70 @@ func TestValidate_GreyAntialiasRingPasses(t *testing.T) {
 	}
 	if got := validate.Validate(encodePNG(t, img), cfg(32, 32), domain.InkWhite); got.Failed() {
 		t.Fatalf("grey edge ring at alpha 64 should pass: %+v", got)
+	}
+}
+
+// Review probe: a 4-pixel antialiased speck has 5 colour buckets over the tee,
+// which used to slip past the uniform-image gate.
+func TestValidate_SpeckIsBlank(t *testing.T) {
+	t.Parallel()
+	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	for i, a := range []uint8{255, 160, 96, 48} {
+		img.SetNRGBA(100+i, 100, color.NRGBA{R: 255, G: 255, B: 255, A: a})
+	}
+	got := validate.Validate(encodePNG(t, img), cfg(256, 256), domain.InkWhite)
+	if !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
+		t.Fatalf("speck must be blank, got %+v", got)
+	}
+}
+
+// Nothing reaches InkAlphaFloor: a faint grey checker (alpha 40/119) has no ink
+// pixels to check, and its contrast clears the uniform-image gate.
+func TestValidate_FaintOnlyIsBlank(t *testing.T) {
+	t.Parallel()
+	img := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			a := uint8(40)
+			if (x/4+y/4)%2 == 1 {
+				a = 119
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: 128, G: 128, B: 128, A: a})
+		}
+	}
+	for _, ink := range []string{domain.InkWhite, domain.InkBlack} {
+		got := validate.Validate(encodePNG(t, img), cfg(32, 32), ink)
+		if !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
+			t.Fatalf("ink %s: faint-only art must be blank, got %+v", ink, got)
+		}
+	}
+}
+
+// 40x40 = 1600 pixels: MinInkCoverage 1% is 16 ink pixels.
+func TestValidate_InkCoverageBoundary(t *testing.T) {
+	t.Parallel()
+	dots := func(n int) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 40, 40))
+		for i := 0; i < n; i++ {
+			img.SetNRGBA(i*2, 20, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+		return encodePNG(t, img)
+	}
+	if got := validate.Validate(dots(16), cfg(40, 40), domain.InkWhite); got.Failed() {
+		t.Fatalf("16 of 1600 should pass: %+v", got)
+	}
+	if got := validate.Validate(dots(15), cfg(40, 40), domain.InkWhite); !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
+		t.Fatalf("15 of 1600 should be blank: %+v", got)
+	}
+}
+
+// A colour fringe below MonochromeAlphaFloor is antialiasing bleed, too faint to
+// print as colour; at the floor it counts.
+func TestValidate_MonoIgnoresFaintFringe(t *testing.T) {
+	t.Parallel()
+	img := inkArt(16, 16, domain.InkWhite, false)
+	img.SetNRGBA(1, 1, color.NRGBA{R: 255, G: 0, B: 0, A: 15})
+	if got := validate.Validate(encodePNG(t, img), cfg(16, 16), domain.InkWhite); got.Failed() {
+		t.Fatalf("red fringe at alpha 15 should pass: %+v", got)
 	}
 }

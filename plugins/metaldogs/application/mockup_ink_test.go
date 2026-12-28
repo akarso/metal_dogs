@@ -7,9 +7,10 @@ import (
 	"testing"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/domain"
+	"github.com/akarso/shopanda/plugins/metaldogs/generation/mockup"
 )
 
-// mockupLuma reads the stored mockup of a job at (40,15): tee, outside the print area.
+// mockupLuma reads the stored mockup of a job on the tee, centred above the print area.
 func mockupLuma(t *testing.T, jobs *genJobRepo, assets *designAssetRepo, store *designBlobStore, jobID string) uint32 {
 	t.Helper()
 	job, _, _ := jobs.GetByID(context.Background(), jobID)
@@ -24,7 +25,8 @@ func mockupLuma(t *testing.T, jobs *genJobRepo, assets *designAssetRepo, store *
 	if err != nil {
 		t.Fatal(err)
 	}
-	r, g, b, _ := img.At(40, 15).RGBA()
+	pa := mockup.DefaultPrintArea()
+	r, g, b, _ := img.At(pa.X+pa.Width/2, pa.Y/2).RGBA()
 	return (r>>8 + g>>8 + b>>8) / 3
 }
 
@@ -61,7 +63,7 @@ func TestGenerateWorker_MockupFollowsInk(t *testing.T) {
 			store := worker.Store.(*designBlobStore)
 			luma := mockupLuma(t, jobs, assets, store, view.ID)
 			if tc.wantLight != (luma > 200) || (!tc.wantLight && luma >= 50) {
-				t.Fatalf("tee luma at (40,15) = %d, want light=%v", luma, tc.wantLight)
+				t.Fatalf("tee luma above the print area = %d, want light=%v", luma, tc.wantLight)
 			}
 		})
 	}

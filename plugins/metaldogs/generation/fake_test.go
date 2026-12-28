@@ -257,3 +257,26 @@ func TestFake_InkChangesOutput(t *testing.T) {
 		t.Fatalf("white and black ink gave the same output: %s", white.ProviderReqID)
 	}
 }
+
+// The fake must always produce artwork its own validation accepts, whatever
+// the seed, even on tiny canvases.
+func TestFake_TinyCanvasesPassValidation(t *testing.T) {
+	t.Parallel()
+	for _, ink := range []string{domain.InkWhite, domain.InkBlack} {
+		for dim := 2; dim <= 8; dim++ {
+			for seed := int64(0); seed < 30; seed++ {
+				res, err := generation.Fake().Generate(context.Background(), generation.GenerationRequest{
+					PhotoBytes: []byte{1, 2, 3}, Prompt: "p", Ink: ink,
+					Parameters: generation.Parameters{Width: dim, Height: dim, Seed: seed},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got := validate.Validate(res.ImagePNG, domain.OutputConfig{CanvasWidth: dim, CanvasHeight: dim, Monochrome: true}, ink)
+				if got.Failed() {
+					t.Fatalf("ink %s %dx%d seed %d: %+v", ink, dim, dim, seed, got)
+				}
+			}
+		}
+	}
+}
