@@ -79,6 +79,9 @@ set_env SHOPANDA_PLUGINS_METALDOGS_ENABLED true
 # redirects to /customize). A bad token value keeps the page 404 and logs
 # metaldogs.customizer_page.disabled; the rest of the plugin still runs.
 # /customize without the token or cookie is 404 until customizer_public is true.
+# Page smoke (S2, opt-in): with the page open as above, run
+#   MD_E2E_BASE_URL=http://localhost:<port> MD_E2E_PREVIEW_TOKEN=<token> node storefront/e2e/smoke.mjs
+# (headless Chrome; creates designs in that database; see storefront/README.md).
 # GET /api/v1/admin/customizer/health → depths (jobs.read)
 # F4 assets use platform media (local SignedURL or S3). Recommended local:
 #   SHOPANDA_MEDIA_LOCAL_BASE_PATH=./var/media   # not under a static web root

@@ -458,8 +458,9 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 - **Safe delivery:** `customizer_public` false and no token by default: `/customize` is 404. A bad preview setting closes only the page.
 - **Docs:** `storefront/README.md` (structure, conventions, test tooling, screen-to-API map); ADR-0002 Accepted.
 
-#### S2 · Design form and upload — size M
+#### S2 · Design form and upload — size M — **DONE** ([CR-50](cr-rounds/CR-50-s2-design-form.md), 2026-12-28)
 
+- **As shipped:** the form ends at a created design ("Projekt zapisany"); Generate is S3. Photos over 2048 px or 20 MiB, and types other than JPEG/PNG, are shrunk in the browser and sent as JPEG. The created design (id, owner token, template) is kept in `sessionStorage` under `metaldogs.design.v1` for S3 to resume. Blocked words are checked on the server only. The opt-in page smoke is `storefront/e2e/smoke.mjs` (headless Chrome over the DevTools protocol, no npm).
 - **Goal:** Colour pair choice (black tee with white artwork, or white tee with black artwork, C8); dog's name (top of the artwork); bottom title as a select of the template's titles plus "Inne" with a counter up to `max_length` (default 30); live validation mirroring template rules; template-specific photo instructions; `<input type="file" accept="image/*" capture="environment">` with gallery fallback; client-side preview before upload with change option; upload progress; server error mapping to friendly messages.
 - **Tests:** Unit tests for validation mirror and error mapping; E2E happy path with fake provider. Adds the opt-in page smoke E2E moved from S1 (headless browser against `./app dev`, fake provider).
 - **Safe delivery:** Hidden route.
@@ -680,7 +681,7 @@ Executed at the close of **every** CR round, as a checklist in [`cr-rounds/READM
 | Smoke (opt-in) | Real AI provider, real POD sandbox, real S3 | Never in default CI; env-gated; costs recorded |
 | Regression | Every bug fix | Test fails before the fix |
 
-Frontend test tooling (S1, [CR-46](cr-rounds/CR-46-s1-shell-gallery.md)): Node's built-in test runner, no npm, run by `go test ./storefront/`; documented in `storefront/README.md`. The E2E driver is chosen in S2.
+Frontend test tooling (S1, [CR-46](cr-rounds/CR-46-s1-shell-gallery.md)): Node's built-in test runner, no npm, run by `go test ./storefront/`; documented in `storefront/README.md`. Page smoke E2E (S2, [CR-50](cr-rounds/CR-50-s2-design-form.md)): `storefront/e2e/smoke.mjs`, headless Chrome over the DevTools protocol with Node's built-in `WebSocket`; opt-in, against a running `./app dev`.
 
 ---
 
