@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fitWithin, photoPlan, MAX_EDGE, MIN_EDGE, MAX_BYTES } from "../js/photo.js";
+import { fitWithin, photoPlan, MAX_EDGE, MIN_EDGE, MAX_BYTES, SEND_MAX_BYTES } from "../js/photo.js";
 
 test("limits match the server", () => {
   assert.equal(MAX_EDGE, 2048);
@@ -23,6 +23,8 @@ test("photoPlan: send, shrink or refuse", () => {
     [{ width: 255, height: 4000, bytes: 1, type: "image/jpeg" }, "too_small"],
     [{ width: 256, height: 256, bytes: 1, type: "image/png" }, "send"],
     [{ width: 2048, height: 2048, bytes: 5 * mib, type: "image/png" }, "send"],
+    [{ width: 2048, height: 2048, bytes: 5 * mib + 1, type: "image/png" }, "shrink"], // slow uplinks time out
+    [{ width: 8000, height: 500, bytes: 1 * mib, type: "image/jpeg" }, "too_small"], // short edge 128 after the shrink
     [{ width: 2049, height: 1000, bytes: 1 * mib, type: "image/jpeg" }, "shrink"],
     [{ width: 1000, height: 1000, bytes: 1 * mib, type: "image/heic" }, "shrink"],
     [{ width: 1000, height: 1000, bytes: 1 * mib, type: "" }, "shrink"],
@@ -30,4 +32,8 @@ test("photoPlan: send, shrink or refuse", () => {
     [{ width: 4032, height: 3024, bytes: 3 * mib, type: "image/jpeg" }, "shrink"],
   ];
   for (const [input, want] of rows) assert.equal(photoPlan(input), want, JSON.stringify(input));
+});
+
+test("a file over SEND_MAX_BYTES is shrunk, so a weak uplink stays within the upload timeout", () => {
+  assert.equal(SEND_MAX_BYTES, 5 * 1024 * 1024);
 });

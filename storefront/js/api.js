@@ -1,7 +1,7 @@
 // Same-origin customizer API. All network access goes through fetchFn (injected in tests).
 
 export class ApiError extends Error {
-  constructor(kind, message, cause, { status = 0, code = "", field = "", reason = "", retryAfter = 0 } = {}) {
+  constructor(kind, message, cause, { status = 0, code = "", field = "", reason = "" } = {}) {
     super(message, cause === undefined ? undefined : { cause });
     this.name = "ApiError";
     /** @type {"network" | "server"} */
@@ -10,7 +10,6 @@ export class ApiError extends Error {
     this.code = code; // the body's "error" code, "" when the body had none
     this.field = field;
     this.reason = reason;
-    this.retryAfter = retryAfter; // seconds from Retry-After, 0 when absent
   }
 }
 
@@ -106,14 +105,12 @@ async function fetchTemplates(fetchFn, signal) {
 }
 
 // The error fields of a JSON error body; a body that is not JSON (a proxy page) gives none.
-function errorFields(status, body, retryAfterHeader) {
-  const retryAfter = Number.parseInt(retryAfterHeader ?? "", 10);
+function errorFields(status, body) {
   return {
     status,
     code: str(body?.error),
     field: str(body?.field),
     reason: str(body?.reason),
-    retryAfter: Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter : 0,
   };
 }
 
@@ -149,7 +146,7 @@ export function uploadPhoto(
     xhr.onload = () => {
       const body = parseJSON(xhr.responseText);
       if (xhr.status !== 201) {
-        const fields = errorFields(xhr.status, body, xhr.getResponseHeader("Retry-After"));
+        const fields = errorFields(xhr.status, body);
         reject(new ApiError("server", `status ${xhr.status}`, undefined, fields));
         return;
       }
@@ -200,7 +197,7 @@ async function postDesign(fetchFn, signal, payload) {
     body = undefined;
   }
   if (res.status !== 201) {
-    const fields = errorFields(res.status, body, res.headers?.get?.("Retry-After"));
+    const fields = errorFields(res.status, body);
     throw new ApiError("server", `status ${res.status}`, undefined, fields);
   }
   if (typeof body?.id !== "string" || body.id === "" || typeof body?.owner_token !== "string" || body.owner_token === "") {

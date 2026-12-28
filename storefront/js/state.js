@@ -76,11 +76,15 @@ export function loadDesign(storage) {
   }
 }
 
+// saveDesign reports whether the design was stored. When it was not, an older stored design is
+// removed: a reload must not show it as this one.
 export function saveDesign(storage, d) {
   try {
     storage?.setItem(DESIGN_KEY, JSON.stringify({ designId: d.designId, ownerToken: d.ownerToken, templateId: d.templateId }));
+    return Boolean(storage);
   } catch {
-    // The page keeps its own copy; only a reload loses it.
+    clearDesign(storage);
+    return false;
   }
 }
 

@@ -52,3 +52,17 @@ test("throwing or missing storage never breaks the page", () => {
   assert.doesNotThrow(() => saveDesign(null, d));
   assert.doesNotThrow(() => clearDesign(null));
 });
+
+test("a failed save removes the stored design, so an older one cannot come back", () => {
+  const m = new Map([[DESIGN_KEY, JSON.stringify({ designId: "old", ownerToken: "t", templateId: "t1" })]]);
+  const full = {
+    getItem: (k) => m.get(k) ?? null,
+    setItem() {
+      throw new Error("QuotaExceededError");
+    },
+    removeItem: (k) => m.delete(k),
+  };
+  assert.equal(saveDesign(full, d), false);
+  assert.equal(loadDesign(full), null);
+  assert.equal(saveDesign(memoryStorage(), d), true);
+});

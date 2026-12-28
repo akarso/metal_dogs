@@ -33,13 +33,16 @@ const designKeys = {
   invalid_tee_colour: "teeUnavailable",
   template_unavailable: "templateGone",
   upload_unavailable: "photoExpired",
-  upload_already_attached: "photoExpired",
+  // The photo is already in a design: almost always this one, saved before the answer was lost.
+  upload_already_attached: "designMaybeSaved",
 };
+const dropsUpload = new Set(["photoExpired", "designMaybeSaved"]);
 
 // designErrorOutcome says where a failed create shows: at a field (fieldKey + reason) or as a
 // general message. dropUpload: the uploaded photo can no longer be used; the next save uploads again.
 export function designErrorOutcome(err) {
   if (isNetwork(err)) return { messageKey: "errorNetwork", dropUpload: false };
+  if (err instanceof ApiError && err.status === 429) return { messageKey: "saveBusy", dropUpload: false };
   const code = codeOf(err);
   if (code === "invalid_texts") {
     const key = textKeys[err.reason];
@@ -47,7 +50,7 @@ export function designErrorOutcome(err) {
     return { messageKey: "saveFailed", dropUpload: false };
   }
   const key = designKeys[code];
-  if (key) return { messageKey: key, dropUpload: key === "photoExpired" };
+  if (key) return { messageKey: key, dropUpload: dropsUpload.has(key) };
   return { messageKey: "saveFailed", dropUpload: false };
 }
 
@@ -56,7 +59,8 @@ export function fieldMessage(spec, reason) {
   if (reason === "too_long") return copy.textTooLong.replace("{max}", String(spec.maxLength));
   if (reason === "charset") {
     const charset = String(spec.allowedCharset ?? "").trim() || "latin_polish";
-    return copy[`textCharset_${charset}`] ?? copy.textCharset;
+    const key = `textCharset_${charset}`;
+    return Object.hasOwn(copy, key) ? copy[key] : copy.textCharset;
   }
   const key = textKeys[reason];
   return key ? copy[key] : copy.saveFailed;

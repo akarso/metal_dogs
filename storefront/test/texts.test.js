@@ -76,3 +76,24 @@ test("validateText: charset after length; combining accents are composed first",
   assert.deepEqual(validateText(name, "ą"), { ok: true, value: "ą" });
   assert.deepEqual(validateText({ ...name, allowedCharset: "ascii" }, "Łatka"), { ok: false, reason: "charset" });
 });
+
+// The server splits on Go's unicode.IsSpace (strings.Fields). JS \s differs on two characters.
+test("normalizeText splits on Go's whitespace, not JS \\s", () => {
+  assert.equal(normalizeText("\u0085Rex\u0085 Bury　"), "Rex Bury"); // NEL is space in Go
+  assert.equal(normalizeText("﻿Rex"), "﻿Rex"); // BOM is not; the server refuses it as charset
+  assert.deepEqual(validateText(name, "﻿Rex"), { ok: false, reason: "charset" });
+});
+
+// The server matches options with strings.EqualFold: one character at a time, no expansions.
+test("validateText: option match folds one character at a time, like Go", () => {
+  const t = { ...title, options: ["Straße"], allowCustom: false };
+  assert.deepEqual(validateText(t, "STRAẞE"), { ok: true, value: "Straße" });
+  const i = { ...title, options: ["i"], allowCustom: false };
+  assert.deepEqual(validateText(i, "İ"), { ok: false, reason: "not_an_option" });
+});
+
+test("a charset named like an Object property refuses everything", () => {
+  for (const cs of ["constructor", "toString", "__proto__", "hasOwnProperty"]) {
+    assert.ok(!charsetAllows("abc", cs), cs);
+  }
+});

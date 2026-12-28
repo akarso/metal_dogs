@@ -10,7 +10,7 @@ const formKeys = [
   "errorNetwork", "photoTooLarge", "photoUnsupported", "photoUnreadable", "photoTooSmall", "photoBusy",
   "photoFailed", "photoExpired", "textMissing", "textTooLong", "textCharset", "textCharset_ascii",
   "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
-  "teeUnavailable", "templateGone",
+  "teeUnavailable", "templateGone", "saveBusy", "designMaybeSaved",
 ];
 
 test("every form and error key has non-empty copy", () => {

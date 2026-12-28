@@ -177,7 +177,7 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLoc
   await click("#design-form button[type=submit]");
   if (checkLocked) {
     const requestId = await held();
-    await waitFor("the form locked while saving", `["#field-dog_name", "#photo-gallery", "#photo-camera"].every((q) => document.querySelector(q)?.matches(":disabled"))`, 5_000);
+    await waitFor("the form locked while saving", `["#field-dog_name", "#photo-gallery", "#photo-camera", "#change"].every((q) => document.querySelector(q)?.matches(":disabled")) && [...document.querySelectorAll("#gallery button")].every((b) => b.disabled)`, 5_000);
     await send("Fetch.continueRequest", { requestId });
     await send("Fetch.disable", {});
   }

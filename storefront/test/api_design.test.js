@@ -65,7 +65,7 @@ test("uploadPhoto posts the file as multipart field file and reports progress", 
   assert.deepEqual(seen, [0.25]);
 });
 
-test("uploadPhoto: a server error carries status, code and Retry-After", async () => {
+test("uploadPhoto: a server error carries status and code", async () => {
   const x = fakeXHR();
   const p = uploadPhoto(blob(), { xhrFactory: () => x });
   x.finish(429, { error: "too_many_requests" }, { "retry-after": "1" });
@@ -73,7 +73,6 @@ test("uploadPhoto: a server error carries status, code and Retry-After", async (
     assert.equal(err.kind, "server");
     assert.equal(err.status, 429);
     assert.equal(err.code, "too_many_requests");
-    assert.equal(err.retryAfter, 1);
   });
 });
 

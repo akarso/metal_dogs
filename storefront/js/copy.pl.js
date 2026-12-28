@@ -59,6 +59,8 @@ export const copy = Object.freeze({
   textBlocked: "Ten tekst zawiera niedozwolone słowo. Zmień go.",
   textNotAnOption: "Wybierz napis z listy.",
   saveFailed: "Nie udało się zapisać projektu. Spróbuj ponownie za chwilę.",
+  saveBusy: "Za dużo prób w krótkim czasie. Odczekaj kilka sekund i zapisz ponownie.",
+  designMaybeSaved: "Projekt mógł się już zapisać, ale nie dostaliśmy potwierdzenia. Zapisz ponownie, a utworzymy nowy projekt z tym samym zdjęciem.",
   teeUnavailable: "Ten kolor koszulki jest niedostępny. Wybierz inny.",
   templateGone: "Ten projekt nie jest już dostępny. Wybierz inny.",
 });

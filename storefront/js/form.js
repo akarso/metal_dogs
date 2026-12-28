@@ -21,24 +21,40 @@ function el(tag, className, text) {
   return node;
 }
 
+// Page memory first: it is always this page's latest design, storage may hold an older one.
 function savedFor(storage, templateId) {
-  const d = loadDesign(storage) ?? memorySaved;
+  const d = memorySaved ?? loadDesign(storage);
   return d && d.templateId === templateId ? d : null;
 }
 
+const defaultApi = { preparePhoto, uploadPhoto, createDesign };
+
 // mountForm renders the form, or the saved panel when this tab already saved a design for the
-// template. destroy() empties root; work still in flight then only saves its result.
-export function mountForm(root, template, { storage }) {
+// template. onBusy(true|false) tells the page a save or photo is in progress, so it can lock the
+// design choice. destroy() empties root; work still in flight then stores nothing. api is
+// replaced in tests only.
+export function mountForm(root, template, { storage, onBusy = () => {}, api = defaultApi }) {
   let alive = true;
+  let busy = false;
+  const ctx = {
+    storage,
+    api,
+    isAlive: () => alive,
+    setPageBusy(on) {
+      busy = on;
+      onBusy(on);
+    },
+  };
   const show = () => {
     if (!alive) return;
     if (savedFor(storage, template.id)) renderSaved(root, storage, show);
-    else renderForm(root, template, storage, () => alive, show);
+    else renderForm(root, template, ctx, show);
   };
   show();
   return {
     destroy() {
       alive = false;
+      if (busy) ctx.setPageBusy(false);
       root.replaceChildren();
     },
   };
@@ -244,7 +260,7 @@ function photoField(template, onPicked) {
   };
 }
 
-function renderForm(root, template, storage, isAlive, show) {
+function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show) {
   const form = el("form", "design-form");
   form.id = "design-form";
   form.noValidate = true;
@@ -274,11 +290,12 @@ function renderForm(root, template, storage, isAlive, show) {
     setBusy(true);
     let prepared;
     try {
-      prepared = await preparePhoto(file);
-    } finally {
-      if (isAlive()) setBusy(false);
+      prepared = await api.preparePhoto(file);
+    } catch {
+      prepared = { error: "unreadable" };
     }
     if (!isAlive()) return;
+    setBusy(false);
     status.textContent = "";
     if (prepared.error) {
       photo = null;
@@ -295,6 +312,7 @@ function renderForm(root, template, storage, isAlive, show) {
   const body = el("fieldset", "form-body");
   const setBusy = (on) => {
     busy = on;
+    setPageBusy(on);
     body.disabled = on;
     save.disabled = on || !tee.available;
     form.setAttribute("aria-busy", String(on));
@@ -331,7 +349,7 @@ function renderForm(root, template, storage, isAlive, show) {
     progress.value = 0;
     progress.hidden = false;
     try {
-      const res = await uploadPhoto(sending.blob, {
+      const res = await api.uploadPhoto(sending.blob, {
         onProgress: (f) => {
           progress.value = f;
         },
@@ -357,7 +375,7 @@ function renderForm(root, template, storage, isAlive, show) {
     status.textContent = copy.saving;
     let d;
     try {
-      d = await createDesign({ templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value() });
+      d = await api.createDesign({ templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value() });
     } catch (err) {
       const out = designErrorOutcome(err);
       if (out.dropUpload) uploaded = null;
@@ -371,6 +389,9 @@ function renderForm(root, template, storage, isAlive, show) {
       }
       return;
     }
+    // Closed meanwhile (cannot happen while the page honours onBusy): store nothing, so a newer
+    // design is never replaced.
+    if (!isAlive()) return;
     memorySaved = { ...d, templateId: template.id };
     saveDesign(storage, memorySaved);
     show();

@@ -54,7 +54,7 @@ test("other design errors map to general messages", () => {
     [server(422, "invalid_tee_colour", { reason: "unavailable" }), "teeUnavailable", false],
     [server(422, "template_unavailable"), "templateGone", false],
     [server(422, "upload_unavailable"), "photoExpired", true],
-    [server(422, "upload_already_attached"), "photoExpired", true],
+    [server(422, "upload_already_attached"), "designMaybeSaved", true],
     [server(400, "bad_request"), "saveFailed", false],
     [server(503, "unavailable"), "saveFailed", false],
     [server(502), "saveFailed", false],
@@ -75,4 +75,22 @@ test("fieldMessage words each reason for its field", () => {
   assert.equal(fieldMessage(spec, "blocked_word"), copy.textBlocked);
   assert.equal(fieldMessage(spec, "not_an_option"), copy.textNotAnOption);
   assert.equal(fieldMessage(spec, "something_new"), copy.saveFailed);
+});
+
+test("a refused create (429) asks to wait, by status or code", () => {
+  for (const err of [server(429), server(429, "too_many_requests")]) {
+    assert.deepEqual(designErrorOutcome(err), { messageKey: "saveBusy", dropUpload: false });
+  }
+});
+
+test("an upload already attached says the design may be saved, and uploads again", () => {
+  assert.deepEqual(designErrorOutcome(server(409, "upload_already_attached")), {
+    messageKey: "designMaybeSaved",
+    dropUpload: true,
+  });
+  assert.deepEqual(designErrorOutcome(server(409, "upload_unavailable")), { messageKey: "photoExpired", dropUpload: true });
+});
+
+test("a charset named like an Object property gets the general charset message", () => {
+  assert.equal(fieldMessage({ allowedCharset: "constructor" }, "charset"), copy.textCharset);
 });

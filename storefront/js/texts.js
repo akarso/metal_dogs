@@ -2,8 +2,11 @@
 // validateCharset), mirrored so the customer sees a problem before saving. The server stays
 // authoritative: blocked words are checked there only.
 
+// Go's unicode.IsSpace, which strings.Fields splits on. JS \s adds U+FEFF and lacks U+0085.
+const goSpace = /[\t\n\v\f\r \u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+/u;
+
 export function normalizeText(s) {
-  return String(s).normalize("NFC").trim().split(/\s+/).filter(Boolean).join(" ");
+  return String(s).normalize("NFC").split(goSpace).filter(Boolean).join(" ");
 }
 
 export const textLength = (s) => [...normalizeText(s)].length;
@@ -27,21 +30,31 @@ const isLatinPolish = (c) => isLatin(c) || polishOnly.has(c);
 const charsets = { ascii: isASCIIName, latin: isLatin, latin_polish: isLatinPolish, "": isLatinPolish };
 
 export function charsetAllows(s, charset) {
-  const allows = charsets[String(charset ?? "").trim()];
-  if (!allows) return false;
+  const name = String(charset ?? "").trim();
+  if (!Object.hasOwn(charsets, name)) return false;
+  const allows = charsets[name];
   for (const c of s) {
     if (/\p{Cc}/u.test(c) || !allows(c)) return false;
   }
   return true;
 }
 
-const fold = (s) => normalizeText(s).toLowerCase();
+// strings.EqualFold compares one character at a time: a lower case that expands (İ → i̇) never
+// matches. Go also folds ſ with s and ς with σ; the page does not (rare, the server decides).
+const lowerOne = (c) => {
+  const l = c.toLowerCase();
+  return [...l].length === 1 ? l : c;
+};
+function equalFold(a, b) {
+  const x = [...a];
+  const y = [...b];
+  return x.length === y.length && x.every((c, i) => c === y[i] || lowerOne(c) === lowerOne(y[i]));
+}
 
 export function validateText(spec, raw) {
   const value = normalizeText(raw);
   if (value === "") return { ok: false, reason: "missing" };
-  const want = value.toLowerCase();
-  const option = (spec.options ?? []).find((o) => fold(o) === want);
+  const option = (spec.options ?? []).find((o) => equalFold(normalizeText(o), value));
   if (option !== undefined) return { ok: true, value: option };
   if (spec.role === "bottom_title" && !spec.allowCustom) return { ok: false, reason: "not_an_option" };
   if (spec.maxLength > 0 && [...value].length > spec.maxLength) return { ok: false, reason: "too_long" };

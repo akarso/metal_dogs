@@ -5,6 +5,8 @@
 export const MAX_EDGE = 2048;
 export const MIN_EDGE = 256;
 export const MAX_BYTES = 20 * 1024 * 1024;
+// Larger files are shrunk too: 20 MiB on a weak phone uplink outlasts the 120 s upload timeout.
+export const SEND_MAX_BYTES = 5 * 1024 * 1024;
 const JPEG_QUALITY = 0.9;
 const sendAsIs = new Set(["image/jpeg", "image/png"]);
 
@@ -15,8 +17,9 @@ export function fitWithin(width, height, max = MAX_EDGE) {
 
 export function photoPlan({ width, height, bytes, type }) {
   if (Math.min(width, height) < MIN_EDGE) return "too_small";
-  if (sendAsIs.has(type) && Math.max(width, height) <= MAX_EDGE && bytes <= MAX_BYTES) return "send";
-  return "shrink";
+  if (sendAsIs.has(type) && Math.max(width, height) <= MAX_EDGE && bytes <= SEND_MAX_BYTES) return "send";
+  const fitted = fitWithin(width, height);
+  return Math.min(fitted.width, fitted.height) < MIN_EDGE ? "too_small" : "shrink";
 }
 
 function readDataURL(file) {
@@ -64,9 +67,15 @@ export async function preparePhoto(file, { doc = document } = {}) {
     const canvas = doc.createElement("canvas");
     canvas.width = size.width;
     canvas.height = size.height;
-    canvas.getContext("2d").drawImage(img, 0, 0, size.width, size.height);
+    const ctx = canvas.getContext("2d");
+    ctx.fillStyle = "#fff"; // JPEG has no transparency: a transparent PNG would turn black
+    ctx.fillRect(0, 0, size.width, size.height);
+    ctx.drawImage(img, 0, 0, size.width, size.height);
     const blob = await canvasBlob(canvas);
-    return { blob, dataUrl: canvas.toDataURL("image/jpeg", JPEG_QUALITY), ...size };
+    // iOS Safari caps total canvas memory and frees it late: release this one now.
+    canvas.width = 0;
+    canvas.height = 0;
+    return { blob, dataUrl: await readDataURL(blob), ...size };
   } catch {
     return { error: "unreadable" };
   }
