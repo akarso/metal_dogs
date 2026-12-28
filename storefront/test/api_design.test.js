@@ -165,3 +165,13 @@ test("createDesign: 201 without id or owner_token is a server error", async () =
     (err) => assert.equal(err.kind, "server"),
   );
 });
+
+test("createDesign sends the owner token and takes a replay (200) as success", async () => {
+  let sent;
+  const fetchFn = async (url, init) => {
+    sent = JSON.parse(init.body);
+    return respond(200, { id: "d1", owner_token: "tok-1", status: "draft" });
+  };
+  assert.deepEqual(await createDesign({ ...design, ownerToken: "tok-1" }, fetchFn), { designId: "d1", ownerToken: "tok-1" });
+  assert.equal(sent.owner_token, "tok-1");
+});

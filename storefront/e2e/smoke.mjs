@@ -144,7 +144,7 @@ async function screenshot(name) {
 }
 
 // fillAndSave fills the form of the chosen template and saves it with the given photo.
-async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLocked = false } = {}) {
+async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLocked = false, dropAnswer = false } = {}) {
   await waitFor("the design form", `document.querySelector("#design-form")`);
   await evaluate(`(() => {
     const set = (input, value) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
@@ -174,7 +174,26 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLoc
     // text changed meanwhile would not be the one saved.
     await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/customizer/uploads*", requestStage: "Request" }] });
   }
+  if (dropAnswer) {
+    // Hold the create response: the server has committed the design. Read its id, then cut the
+    // connection, as a phone losing signal would. The customer saves again and must get that
+    // same design back (C3b), not a second one.
+    await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/customizer/designs", requestStage: "Response" }] });
+  }
   await click("#design-form button[type=submit]");
+  if (dropAnswer) {
+    const requestId = await held();
+    const { body, base64Encoded } = await send("Fetch.getResponseBody", { requestId });
+    const lost = JSON.parse(base64Encoded ? Buffer.from(body, "base64").toString("utf8") : body);
+    await send("Fetch.failRequest", { requestId, errorReason: "ConnectionReset" });
+    await send("Fetch.disable", {});
+    await waitFor("the no-connection message", `document.querySelector(".form-status")?.textContent !== "" && !document.querySelector("#save-design").disabled`);
+    await click("#design-form button[type=submit]");
+    await waitFor("the saved panel after the retry", `document.querySelector("#saved")`);
+    const saved = await evaluate(`JSON.parse(sessionStorage.getItem("metaldogs.design.v1") ?? "null")`);
+    if (saved?.designId !== lost.id) throw new Error(`retry saved ${saved?.designId}, want the design whose answer was lost (${lost.id})`);
+    return saved;
+  }
   if (checkLocked) {
     const requestId = await held();
     // Browsing another genre mid-save redraws the gallery: its buttons must come back disabled.
@@ -207,7 +226,8 @@ async function run() {
     if (msg.method === "Log.entryAdded" && msg.params.entry.level === "error") {
       const e = msg.params.entry;
       // The blocked-name step expects one 422 from create-design; Chrome logs it as an error.
-      const expected = e.source === "network" && e.url?.endsWith("/api/customizer/designs") && e.text.includes("422");
+      // The lost-answer step cuts one create-design response on purpose.
+      const expected = e.source === "network" && e.url?.endsWith("/api/customizer/designs") && (e.text.includes("422") || e.text.includes("ERR_CONNECTION_RESET"));
       if (!expected) problems.push(`log: ${e.text}${e.url ? ` (${e.url})` : ""}`);
     }
   });
@@ -245,9 +265,9 @@ async function run() {
   await screenshot("saved");
 
   await click("#start-over");
-  const second = await fillAndSave(photos.small);
+  const second = await fillAndSave(photos.small, { dropAnswer: true });
   if (second.designId === first.designId) throw new Error("start over reused the first design");
-  console.log(`smoke: saved design ${second.designId} (512×512 photo, sent as is)`);
+  console.log(`smoke: saved design ${second.designId} (512×512 photo, sent as is; answer lost once, the retry got the same design)`);
 
   if (problems.length > 0) throw new Error(`page problems:\n  ${problems.join("\n  ")}`);
 }

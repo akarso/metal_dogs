@@ -111,7 +111,7 @@ test("a server text error shows at its field; fixing it reuses the upload", asyn
 test("an expired upload, or one already in a design, is sent again on the next save", async () => {
   for (const [code, message] of [
     ["upload_unavailable", copy.photoExpired],
-    ["upload_already_attached", copy.designMaybeSaved],
+    ["upload_already_attached", copy.photoExpired],
   ]) {
     const f = await filled();
     await f.submit();
@@ -231,4 +231,30 @@ test("after a photo is prepared, focus goes back to the button that opened the p
   input.dispatch("change");
   await flush();
   assert.equal(document.activeElement?.id, "photo-take");
+});
+
+test("a retry after a lost answer sends the same upload and owner token", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], new ApiError("network", "lost"));
+  await f.submit();
+  const [first, retry] = f.calls.create.map((c) => c.body);
+  assert.match(first.ownerToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(retry.ownerToken, first.ownerToken);
+  assert.equal(retry.uploadId, "u1");
+  assert.equal(f.calls.upload.length, 1);
+});
+
+test("a dropped upload gets a new owner token with the new upload", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  assert.equal(f.status(), copy.photoExpired);
+  await f.submit();
+  await f.settle(f.calls.upload[1], { uploadId: "u2" });
+  const [first, second] = f.calls.create.map((c) => c.body);
+  assert.equal(second.uploadId, "u2");
+  assert.notEqual(second.ownerToken, first.ownerToken);
 });

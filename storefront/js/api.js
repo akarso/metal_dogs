@@ -162,7 +162,7 @@ export function uploadPhoto(
   });
 }
 
-export async function createDesign({ templateId, uploadId, texts, teeColour }, fetchFn = globalThis.fetch, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+export async function createDesign({ templateId, uploadId, texts, teeColour, ownerToken }, fetchFn = globalThis.fetch, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
   const timeout = timeoutSignal(timeoutMs);
   try {
     return await postDesign(fetchFn, timeout.signal, {
@@ -170,6 +170,7 @@ export async function createDesign({ templateId, uploadId, texts, teeColour }, f
       upload_id: uploadId,
       texts,
       tee_colour: teeColour,
+      owner_token: ownerToken,
     });
   } finally {
     timeout.clear();
@@ -196,7 +197,8 @@ async function postDesign(fetchFn, signal, payload) {
     if (isAbort(err)) throw new ApiError("network", "body timed out", err);
     body = undefined;
   }
-  if (res.status !== 201) {
+  // 201 created; 200 a retry the server matched to the design it already made (C3b).
+  if (res.status !== 201 && res.status !== 200) {
     const fields = errorFields(res.status, body);
     throw new ApiError("server", `status ${res.status}`, undefined, fields);
   }
