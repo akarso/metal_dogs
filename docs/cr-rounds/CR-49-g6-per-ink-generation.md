@@ -16,9 +16,9 @@ One PR, no migration, no new flag. The ink already reached the job in C8 (`job.I
 - **Fake provider per ink.** `GenerationRequest.Ink`; the fake draws white or black on full transparency, some pixels at alpha 200, always at least one solid ink pixel and one clear corner (so a 2×2 canvas passes), and the ink is part of its digest. Fake images and `ProviderReqID`s from before G6 are not comparable with later ones. The OpenAI adapter ignores the field: its prompt is already the ink's.
 - **Mockup on the matching tee.** `mockup.BasePNGFor(ink)`: white ink on the black tee, black ink on a new white-tee placeholder (the black one with RGB inverted, alpha kept, same print area). The worker picks it by the job's ink on the fresh path and on the resume path (`finishAlreadyStored`). An unknown ink is a permanent `mockup_compose` failure.
 
-**Customer cost and the G1 gate (decided 2026-12-28):** a failed validation is a terminal `validation_failed` and still uses one of the design's attempts (C7). No refund and no soft switch: the real provider stays off for customers until G1 has calibrated the thresholds (`InkTolerance` 64, `InkMismatchMaxFraction` 1%, `InkAlphaFloor` 128, `MonochromeAlphaFloor` 16, `MinInkCoverage` 0.3%, `MaxInkCoverage` 90%). G1 needs line-art samples (thin rings, text-only designs) as well as dense ones: the minimum is strict for line art and loose for faint art.
+<a id="g1-thresholds"></a>**Customer cost and the G1 gate (decided 2026-12-28):** a failed validation is a terminal `validation_failed` and still uses one of the design's attempts (C7). No refund and no soft switch: the real provider stays off for customers until G1 has calibrated the thresholds (`InkTolerance` 64, `InkMismatchMaxFraction` 1%, `InkAlphaFloor` 128, `MonochromeAlphaFloor` 16, `MinInkCoverage` 0.3%, `MaxInkCoverage` 90%). G1 needs line-art samples (thin rings, text-only designs) as well as dense ones, including at the largest canvas a template allows (the band is a share of the canvas, so the same 3px line covers about 0.66% at 1024² and 0.33% at 2048²): the minimum is strict for line art and loose for faint art.
 
-**Known gaps (G1):** `no_transparency` passes when a single pixel is below full alpha; a minimum transparent share is a G1 decision. A mostly semi-transparent design with at least 0.3% solid ink passes, and line art thinner than the 0.3% minimum fails; whether that prints acceptably is for G1 and the sample (P0).
+**Known gaps (G1):** `no_transparency` passes when a single pixel is below full alpha; a minimum transparent share is a G1 decision. A mostly semi-transparent design with at least 0.3% solid ink passes, and line art thinner than the 0.3% minimum fails; whether that prints acceptably is for G1 and the sample (P0). The coverage band does not measure detail: a solid shape covering 0.3% to 90% of the canvas (a plain silhouette) passes, as it did under the G3 rule. An opaque background gets three codes (`no_transparency`, `ink_mismatch`, `blank_or_low_detail`, since its coverage is near 100%); the job's `error_code` is the first, and the others are the same problem, not separate ones.
 
 Not changed: production prepare (G5a) keeps its own `transparency_required` check; no code recolours artwork (ADR-0010 review item).
 
@@ -26,7 +26,7 @@ Not changed: production prepare (G5a) keeps its own `transparency_required` chec
 
 | Item | Result |
 | --- | --- |
-| Thresholds on real output | Not checked: no real provider output is stored locally and G1 is paid. `InkTolerance` 64 and 1% are guesses; real images may fail more often than the fake. G1 calibrates them |
+| Thresholds on real output | Not checked: no real provider output is stored locally and G1 is paid. Every threshold [listed under the G1 gate](#g1-thresholds) is a guess; real images may fail more often than the fake. G1 calibrates them |
 | Fake end to end | Worker tests: both inks generate, validate and mock up on the right tee (pixel at (40,15) outside the print area: 18 on the black tee, 237 on the white) |
 | Local flow (`./app dev`) | Not run; covered by the worker tests above |
 | Check list | 2026-12-23: `scripts/ci/unit.sh`, ImportBoundary, DSN suite (`plugins/metaldogs/...`, `storefront/`), deviation check (14 paths), product-docs links, docs-policy: exit 0 |
@@ -57,7 +57,8 @@ No flag and no migration. Rollback is a revert: artwork already stored stays val
 
 ## Follow-ups filed
 
-- G1: run both inks on real photos and calibrate `InkTolerance` / `InkMismatchMaxFraction`; record how often real output fails `no_transparency`.
+- G1: run both inks on real photos, with line-art samples at the largest template canvas, and calibrate every threshold [listed under the G1 gate](#g1-thresholds); record how often real output fails `no_transparency`.
+- `TestRun_ValidationFail_MarksSample` needs the fake to fail on a 1×1 canvas; a provider stub returning a known-bad PNG would make it independent of how the fake draws (optional).
 - G4: a real web-sized base for each tee.
 
 ## Log
