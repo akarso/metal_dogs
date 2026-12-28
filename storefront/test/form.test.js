@@ -222,3 +222,13 @@ test("a late save that is thrown away is logged without ids", async (t) => {
   assert.equal(warn.mock.callCount(), 1);
   assert.doesNotMatch(String(warn.mock.calls[0].arguments.join(" ")), /design-id-7|secret-token-7/);
 });
+
+test("after a photo is prepared, focus goes back to the button that opened the picker", async () => {
+  const f = await mount();
+  f.$("photo-take").click();
+  const input = f.$("photo-camera");
+  input.files = [{ name: "dog.jpg" }];
+  input.dispatch("change");
+  await flush();
+  assert.equal(document.activeElement?.id, "photo-take");
+});

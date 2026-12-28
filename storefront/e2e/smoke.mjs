@@ -178,7 +178,8 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLoc
   if (checkLocked) {
     const requestId = await held();
     // Browsing another genre mid-save redraws the gallery: its buttons must come back disabled.
-    await evaluate(`[...document.querySelectorAll("#genres button")].find((b) => b.getAttribute("aria-pressed") !== "true")?.click()`);
+    const switched = await evaluate(`(() => { const b = [...document.querySelectorAll("#genres button")].find((x) => x.getAttribute("aria-pressed") !== "true"); if (!b) return false; b.click(); return true; })()`);
+    if (switched !== true) throw new Error("smoke needs a second genre to check the lock after a gallery redraw");
     await waitFor("the form locked while saving", `["#field-dog_name", "#photo-gallery", "#photo-camera", "#change"].every((q) => document.querySelector(q)?.matches(":disabled")) && ((g) => g.length > 0 && g.every((b) => b.disabled))([...document.querySelectorAll("#gallery button")])`, 5_000);
     await send("Fetch.continueRequest", { requestId });
     await send("Fetch.disable", {});

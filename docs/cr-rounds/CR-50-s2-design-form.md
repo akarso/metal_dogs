@@ -48,6 +48,7 @@ Third review (same day): no blockers. Also done:
 - **Focus is kept during a save.** The status line takes focus before the controls are disabled. When the lock ends, focus goes to the field or photo at fault, or back to "Zapisz projekt" after a general error. Before, `focus()` on a field ran while the form was still disabled, which browsers ignore, so focus fell to `<body>` even for field errors. The fake DOM now refuses focus on disabled controls, as browsers do, and the old test failed until this was fixed.
 - A late save that is thrown away logs one `console.warn`, without ids.
 - The smoke switches genre during the held upload and checks that the redrawn design buttons are still disabled. It fails without the redraw lock in `main.js`.
+- Fourth review: after a photo is prepared, focus returns to the button that opened the picker ("Zrób zdjęcie" or "Wybierz z galerii"); the smoke fails when there is no second genre to switch to, instead of skipping the redraw check.
 - The canvas is freed in `finally`; `saveDesign` no longer returns a value nobody used; `test/fakedom.js` says it covers `form.js` only.
 - **The idempotency-key PR before S3 must also reword `designMaybeSaved`**, which today says a new save creates a new design. The message and the server fix ship together.
 
@@ -58,6 +59,7 @@ Deferred (minor, listed for S3 / S6):
 - A 48–200 MP photo is decoded whole; on low-memory phones it can fail as "unreadable". `createImageBitmap` with a resize would decode smaller where supported.
 - The `el()` helper is duplicated in `main.js` and `form.js`.
 - `photoTooSmall` is used for every server `dimensions_out_of_range`; after the shrink only "too small" can come back, and the page now catches that first.
+- **S6 device check:** with VoiceOver and TalkBack, the status line (a `role="status"` region that also takes focus during a save) must not be read twice, and must show no stray focus ring after a keyboard submit (if it does: `.form-status:focus { outline: none; }`).
 - `.click()` on the hidden file inputs is not exercised by the smoke (it sets the file through DevTools); check on real devices in S6.
 - **For S3:** the owner token sits in `sessionStorage`, readable by any script on the shop origin. That holds only with the strict CSP and `textContent` everywhere; S3 and any admin page on the same origin must keep both.
 

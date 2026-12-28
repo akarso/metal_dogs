@@ -231,13 +231,17 @@ function photoField(template, onPicked) {
   take.id = "photo-take";
   const pick = el("button", "button button-secondary", copy.photoPick);
   pick.id = "photo-pick";
+  let last = pick; // the button that opened the picker last: focus returns there
   for (const [b, input] of [
     [take, inputs[0]],
     [pick, inputs[1]],
   ]) {
     b.type = "button";
     b.setAttribute("aria-describedby", err.id);
-    b.addEventListener("click", () => input.click());
+    b.addEventListener("click", () => {
+      last = b;
+      input.click();
+    });
   }
   const buttons = el("div", "photo-buttons");
   buttons.append(take, pick);
@@ -258,7 +262,7 @@ function photoField(template, onPicked) {
       pick.textContent = copy.photoPick;
     },
     setError: (text) => setError(pick, err, text),
-    focus: () => pick.focus(),
+    focus: () => last.focus(),
   };
 }
 
