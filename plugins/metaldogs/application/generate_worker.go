@@ -153,7 +153,7 @@ func (w *GenerateWorker) Process(ctx context.Context, generationJobID, designIDH
 	job.ParametersJSON = paramsJSON
 
 	// Validate in-memory before any durable stage that forbids another provider call.
-	vr := validate.Validate(result.ImagePNG, tpl.OutputConfig)
+	vr := validate.Validate(result.ImagePNG, tpl.OutputConfig, domain.EffectiveInk(job.Ink))
 	vrJSON, err := json.Marshal(vr)
 	if err != nil {
 		vrJSON = []byte(`{"status":"fail"}`)
@@ -209,7 +209,7 @@ func (w *GenerateWorker) Process(ctx context.Context, generationJobID, designIDH
 	job.ArtworkAssetID = artwork.ID
 	w.deleteBlobRefs(ctx, priorArt)
 
-	mockupAsset, mockupKey, err := w.buildMockupAsset(stageCtx, design, result.ImagePNG, now)
+	mockupAsset, mockupKey, err := w.buildMockupAsset(stageCtx, design, job.Ink, result.ImagePNG, now)
 	if err != nil {
 		if errors.Is(err, errMockupStorage) {
 			// Artwork stays; next delivery resumes via finishAlreadyStored.
@@ -269,8 +269,13 @@ func (w *GenerateWorker) rollbackInMemorySucceed(job *domain.GenerationJob) {
 // errMockupStorage marks a transient object-store failure while composing a mockup.
 var errMockupStorage = errors.New("mockup storage")
 
-func (w *GenerateWorker) buildMockupAsset(ctx context.Context, design domain.Design, artworkPNG []byte, now time.Time) (domain.Asset, string, error) {
-	composed, err := mockup.Compose(artworkPNG, mockup.DefaultBasePNG(), mockup.DefaultPrintArea())
+// buildMockupAsset puts the artwork on the tee its ink is printed on (G6).
+func (w *GenerateWorker) buildMockupAsset(ctx context.Context, design domain.Design, ink string, artworkPNG []byte, now time.Time) (domain.Asset, string, error) {
+	base, err := mockup.BasePNGFor(domain.EffectiveInk(ink))
+	if err != nil {
+		return domain.Asset{}, "", err
+	}
+	composed, err := mockup.Compose(artworkPNG, base, mockup.DefaultPrintArea())
 	if err != nil {
 		return domain.Asset{}, "", err
 	}
@@ -399,7 +404,7 @@ func (w *GenerateWorker) finishAlreadyStored(ctx context.Context, job domain.Gen
 	if rerr != nil {
 		return w.transientOrFail(ctx, job, domain.TerminalStorageError, "mockup_source_read", rerr, queueAttempts, maxAttempts)
 	}
-	mockupAsset, mockupKey, err := w.buildMockupAsset(ctx, design, artBytes, now)
+	mockupAsset, mockupKey, err := w.buildMockupAsset(ctx, design, job.Ink, artBytes, now)
 	if err != nil {
 		if errors.Is(err, errMockupStorage) {
 			return w.transientOrFail(ctx, job, domain.TerminalStorageError, "mockup_put", err, queueAttempts, maxAttempts)
@@ -618,6 +623,7 @@ func buildGenerationRequest(d domain.Design, tpl domain.Template, ink string, ph
 		PromptVersion: tpl.PromptInstructions.PromptVersion,
 		DogName:       dogName,
 		BottomTitle:   domain.NormalizeText(d.Texts["bottom_title"]),
+		Ink:           domain.EffectiveInk(ink),
 		Provider:      providerName,
 		Model:         model,
 		Parameters:    params,

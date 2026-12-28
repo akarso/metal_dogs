@@ -339,7 +339,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 #### G3 · Output validation — size M — **DONE** (CR-10, 2026-11-09)
 
 - **Goal:** Deterministic checks on provider output before it becomes a preview: exact canvas WxH, monochrome tolerance (un-premultiplied 16-bit), transparency warning, PNG decode integrity with IHDR size cap, near-uniform blank detection; dog-name OCR remains heuristic-only.
-- **Scope:** `generation/validate.Validate` (hard fail: `decode_failed`, `dimensions_mismatch`, `not_monochrome`, `blank_or_low_detail`; `no_transparency` warning-only until ADR-0008 Accept). Wired into `metaldogs:eval` (`error_class=validation_failed`); job wiring deferred to C4. Not in G3: aspect-only checks beyond WxH, deeper “garbage” classifiers, byte-reading OCR, background-removal.
+- **Scope:** `generation/validate.Validate` (hard fail: `decode_failed`, `dimensions_mismatch`, `not_monochrome`, `blank_or_low_detail`; `no_transparency` warning-only until ADR-0008 Accept; hard since G6, [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md)). Wired into `metaldogs:eval` (`error_class=validation_failed`); job wiring deferred to C4. Not in G3: aspect-only checks beyond WxH, deeper “garbage” classifiers, byte-reading OCR, background-removal.
 - **Tests:** Unit tests with fixture images for each rule; negative cases; eval fake run asserts `validation.status=pass`.
 - **Safe delivery:** Pure functions; wired into the job in C4.
 - **Docs:** Validation codes listed in `architecture/flows/generation-pipeline.md`; CR-10.
@@ -348,7 +348,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 #### G4 · Mockup compositing — size S — **partial** (CR-15; web-sized base still open)
 
-- **Goal:** Compose validated artwork onto a prepared black-tee mockup image (G6 adds the white-tee base) within a defined print area, producing a web-sized preview PNG/WebP. No customer interaction with placement.
+- **Goal:** Compose validated artwork onto a prepared black-tee mockup image (G6 added a white-tee placeholder base, [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md)) within a defined print area, producing a web-sized preview PNG/WebP. No customer interaction with placement.
 - **Scope (partial):** `generation/mockup.Compose` (contain-scale + center; dimension cap; longest-edge ≤1024 when base exceeds it). Embedded fixture is still an **80×100 placeholder** — not a real web-sized garment base; template `output_config.print_area` not yet driving placement. Close when a real web-sized base lands (or docs stop calling the preview web-sized).
 - **Tests:** Unit: placement/bounds/letterbox+alpha; worker asserts mockup asset on fake preview_ready.
 - **Safe delivery:** Pure function; wired from generate worker in C5.
@@ -363,12 +363,13 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Safe delivery:** No new flag. Without the spec section the path is the previous `pending_spec` stub. A failed prepare job stays on that job ([`runbooks/generation-job-stuck-or-failed.md`](runbooks/generation-job-stuck-or-failed.md)) and does not block checkout until P2 requires it. E5 ([CR-35](cr-rounds/CR-35-e5-artwork-access.md)) returns `production: null` when the snapshot has no production asset.
 - **Docs:** [`architecture/flows/checkout-snapshot-and-fulfillment.md`](architecture/flows/checkout-snapshot-and-fulfillment.md); [`runbooks/generation-job-stuck-or-failed.md`](runbooks/generation-job-stuck-or-failed.md); [ADR-0006](adr/0006-design-and-job-status-model.md); [ADR-0009](adr/0009-pod-provider-and-catalog-modelling.md); `configs/config.example.product.yaml`; [CR-36](cr-rounds/CR-36-g5a-production-artwork.md).
 
-#### G6 · Per-ink generation, validation, and mockups — size M
+#### G6 · Per-ink generation, validation, and mockups — size M — **DONE** (CR-49, 2026-12-23)
 
 - **Goal:** The generate job uses the design's colour pair (C8): the template prompt for that ink. The artwork is never recoloured to make the other pair ([ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md)). Validation hard-fails `no_transparency` (warning-only since G3) and a new `ink_mismatch` when opaque pixels are not the pair's ink. The mockup uses the base for the pair's tee colour: white artwork on the black tee, black artwork on the white tee.
 - **Depends on:** G2b, G3, G4, C8.
 - **Tests:** White-ink and black-ink transparent fixtures pass. An opaque background fails `no_transparency`. The wrong ink fails `ink_mismatch`. The mockup for each pair uses its base. The fake provider returns a per-ink fixture.
 - **Safe delivery:** Plugin flag; fake provider by default.
+- **Status:** `validate.Validate` takes the job's ink: `ink_mismatch` (over 1% of ink pixels more than 64 levels off the ink), `no_transparency` hard, blank when solid ink covers under 0.3% or over 90% of the canvas, colour check from alpha 16. The fake draws the request's ink on transparency. The mockup base follows the job's ink (`BasePNGFor`); the white-tee base is a placeholder like the black one, so G4 stays partial. The thresholds are not calibrated on real output (G1 exit gate). [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md).
 - **Docs:** `architecture/flows/generation-pipeline.md` validation codes; [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md).
 
 ### Track C — Customizer domain & API

@@ -14,6 +14,7 @@ func requestDigest(req GenerationRequest, params Parameters) []byte {
 	writeLenPrefixed(h, []byte(req.PromptVersion))
 	writeLenPrefixed(h, []byte(req.DogName))
 	writeLenPrefixed(h, []byte(req.BottomTitle))
+	writeLenPrefixed(h, []byte(req.Ink))
 	writeLenPrefixed(h, []byte(req.PhotoName))
 	writeLenPrefixed(h, req.PhotoBytes)
 	writeLenPrefixed(h, req.ReferencePNG)

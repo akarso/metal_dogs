@@ -83,6 +83,7 @@ type GenerationRequest struct {
 	PromptVersion string
 	DogName       string
 	BottomTitle   string // printed at the bottom of the artwork (C8)
+	Ink           string // white or black: the ink the prompt asks for (C8); the fake draws in it (G6)
 	Provider      string
 	Model         string
 	Parameters    Parameters
