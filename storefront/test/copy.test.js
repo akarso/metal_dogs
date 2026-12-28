@@ -1,0 +1,30 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { copy, teeLabels } from "../js/copy.pl.js";
+
+// Every key the form and errors.js can show must exist: a missing one would render as empty text.
+const formKeys = [
+  "teeHeading", "teeNone", "nameLabel", "titleLabel", "titleOther", "titleChoose", "titleCustomLabel",
+  "photoHeading", "photoLead", "photoHintsPrefix", "photoTake", "photoPick", "photoChange", "photoPreviewAlt", "photoMissing",
+  "preparing", "uploading", "saving", "save", "fixErrors", "savedHeading", "savedLead", "startOver",
+  "errorNetwork", "photoTooLarge", "photoUnsupported", "photoUnreadable", "photoTooSmall", "photoBusy",
+  "photoFailed", "photoExpired", "textMissing", "textTooLong", "textCharset", "textCharset_ascii",
+  "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
+  "teeUnavailable", "templateGone", "saveBusy", "designMaybeSaved",
+];
+
+test("every form and error key has non-empty copy", () => {
+  for (const k of formKeys) assert.ok(typeof copy[k] === "string" && copy[k].trim() !== "", k);
+});
+
+test("textTooLong takes the limit", () => {
+  assert.ok(copy.textTooLong.includes("{max}"));
+});
+
+test("both tee colours have a label", () => {
+  for (const c of ["black", "white"]) assert.ok(typeof teeLabels[c] === "string" && teeLabels[c] !== "", c);
+});
+
+test("the S1 placeholder hint is gone", () => {
+  assert.equal(copy.nextSoon, undefined);
+});

@@ -15,7 +15,7 @@ Every response carries `Content-Security-Policy: default-src 'self'; img-src 'se
 - no inline `<script>`, `<style>`, `style=""` or `on…=` handlers (a node test checks `index.html`);
 - no `http://`, `https://` or `//host` URL in `index.html`, `css/` or `js/` (a node test walks them);
 - API strings are set with `textContent`, never as HTML: a node test fails on `innerHTML`, `insertAdjacentHTML`, `DOMParser`, `srcdoc`, `javascript:`, `eval(` and similar in any `js/` module;
-- images only from `/customize` itself or `data:` URLs (C1b adds the storage host).
+- images only from `/customize` itself or `data:` URLs (C1b adds the storage host). The photo preview is the customer's own file as a `data:` URL; the upload's signed `preview_url` is never shown.
 
 ## Structure
 
@@ -24,11 +24,16 @@ Every response carries `Content-Security-Policy: default-src 'self'; img-src 'se
 | `index.html` | Shell: header, status (`aria-live="polite"`), genre group, gallery list, selection summary. Text comes from `copy.pl.js` via `data-copy` |
 | `css/customizer.css` | Dark, mobile-first, system fonts, visible focus |
 | `js/copy.pl.js` | Every visible string, genre labels, badge labels (Polish) |
-| `js/api.js` | `listTemplates(fetchFn)`: same-origin fetch with a 10 s timeout; drops rows without `id` or `genre`; maps the DTO; errors are `ApiError` with `kind` `network` (including timeout) or `server` |
+| `js/api.js` | `listTemplates(fetchFn)`: same-origin fetch with a 10 s timeout; drops rows without `id` or `genre`; maps the DTO (text fields and tee colours included). `uploadPhoto(blob, {xhrFactory, onProgress})`: `XMLHttpRequest` for upload progress, 120 s timeout. `createDesign(body, fetchFn)`: 10 s timeout. Errors are `ApiError` with `kind` `network` (including timeout) or `server`, plus `status`, `code`, `field`, `reason` from the response |
+| `js/texts.js` | Pure: the server's text rules (normalize on Go's `unicode.IsSpace`, option match folded one character at a time like `strings.EqualFold`, `not_an_option`, `too_long`, charsets `ascii` / `latin` / `latin_polish`). Blocked words are not checked here |
+| `js/errors.js` | Pure: upload and create errors to copy keys; `fieldMessage` for a field and reason |
+| `js/photo.js` | `fitWithin` and `photoPlan` (pure); `preparePhoto` reads the file, refuses a short edge under 256 px (before or after the shrink), and redraws photos over 2048 px or 5 MiB, or not JPEG/PNG, as JPEG 0.9 on white |
+| `js/form.js` | DOM wiring of the design form and the saved panel. `mountForm(root, template, {storage, onBusy})`: `onBusy` lets `main.js` lock "Zmień" and the design buttons during a save or while a photo is prepared |
 | `js/catalog.js` | Pure: genre labels with fallback, genre list sorted by Polish label, filter, badges |
-| `js/state.js` | `{genre, templateId}` in `sessionStorage` under `metaldogs.customizer.v1`; tolerates storage that throws; `reconcile` with the fetched list; `selectGenre` (keeps the chosen design), `selectTemplate`, `clearTemplate` |
-| `js/main.js` | DOM wiring and rendering only |
-| `test/*.test.js` | Node built-in test runner; no DOM |
+| `js/state.js` | `{genre, templateId}` in `sessionStorage` under `metaldogs.customizer.v1`; tolerates storage that throws; `reconcile` with the fetched list; `selectGenre` (keeps the chosen design), `selectTemplate`, `clearTemplate`. The created design `{designId, ownerToken, templateId}` under `metaldogs.design.v1` (`loadDesign`, `saveDesign`, `clearDesign`) |
+| `js/main.js` | DOM wiring and rendering only; mounts the form for the chosen design |
+| `test/*.test.js` | Node built-in test runner; no browser. `form.test.js` drives the form on a small fake DOM (`test/fakedom.js`) with a fake API |
+| `e2e/smoke.mjs`, `e2e/png.mjs` | Opt-in page smoke in headless Chrome (not embedded, not run by `node --test`) |
 
 A new badge value (a template author adds a `background_hint` or `lighting_hint`) needs one label line in `copy.pl.js`; an unknown value shows no badge.
 
@@ -37,8 +42,9 @@ A new badge value (a template author adds a `background_hint` or `lighting_hint`
 | Screen | API |
 | --- | --- |
 | Gallery (S1): genres, templates, selection | `GET /api/customizer/templates` (one request on load; genre filtering is client-side) |
+| Design form (S2): tee colour, texts, photo, save | `POST /api/customizer/uploads`, then `POST /api/customizer/designs` |
 
-Later screens (S2–S5) add rows here.
+Later screens (S3–S5) add rows here.
 
 ## Tests
 
@@ -47,7 +53,16 @@ cd storefront && node --test      # Node 22.7+; runs test/*.test.js
 go test ./storefront/ -count=1    # runs the same node tests and checks the embedded files
 ```
 
-The `.js` files are ES modules without a `package.json`; Node finds that by syntax detection, on by default from 22.7 (earlier 22.x fails with "Cannot use import statement outside a module"). The Go test reads every file under `test/`, `js/` and `css/` before it starts node, so `go test`'s result cache re-runs it when any of them changes. `go test ./storefront/` fails when `node` is missing or older than 22.7, so `scripts/ci/unit.sh` runs the page tests in CI without a separate step. There is no browser E2E yet, so `main.js` (DOM wiring) has no automated test: S1 was checked by hand in headless Chrome at a phone width, including the error and retry state (see [CR-46](../docs/cr-rounds/CR-46-s1-shell-gallery.md)). An opt-in page smoke E2E comes with S2, which has a flow to drive.
+The `.js` files are ES modules without a `package.json`; Node finds that by syntax detection, on by default from 22.7 (earlier 22.x fails with "Cannot use import statement outside a module"). The Go test reads every file under `test/`, `js/`, `css/` and `e2e/` before it starts node, so `go test`'s result cache re-runs it when any of them changes. `go test ./storefront/` fails when `node` is missing or older than 22.7, so `scripts/ci/unit.sh` runs the page tests in CI without a separate step. The DOM wiring (`main.js`, `form.js`, `preparePhoto`) is covered by the opt-in page smoke below, not by `node --test`.
+
+### Page smoke (opt-in)
+
+```bash
+# ./app dev running with the plugin on, templates published and a preview token set
+MD_E2E_BASE_URL=http://localhost:8080 MD_E2E_PREVIEW_TOKEN=<token> node storefront/e2e/smoke.mjs
+```
+
+It starts headless Chrome (`MD_E2E_CHROME`, default `google-chrome`) at 390×844 and drives it over the DevTools protocol with Node's built-in `WebSocket`. It checks the empty-form errors, a blocked name, a save with a 3000×2000 photo (shrunk in the browser; the upload is held to check the form stays locked), the saved panel after reload, and a second save after "Zacznij od nowa". Any console error or CSP violation fails it. `MD_E2E_SCREENSHOTS=<dir>` keeps full-page screenshots. It creates real designs and uploads in the database it runs against. It is not in CI: it needs Chrome and a running app.
 
 ## Local preview
 

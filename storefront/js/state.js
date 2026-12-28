@@ -55,3 +55,41 @@ export function selectTemplate(state, template) {
 export function clearTemplate(state) {
   return { genre: state.genre, templateId: null };
 }
+
+// The design created on this page, kept for this tab only: the owner token unlocks a private
+// photo, and sessionStorage ends with the tab. S3 resumes from it.
+export const DESIGN_KEY = "metaldogs.design.v1";
+
+const nonEmpty = (v) => typeof v === "string" && v !== "";
+
+export function loadDesign(storage) {
+  try {
+    const raw = storage?.getItem(DESIGN_KEY);
+    if (!raw) return null;
+    const v = JSON.parse(raw);
+    if (!v || typeof v !== "object" || !nonEmpty(v.designId) || !nonEmpty(v.ownerToken) || !nonEmpty(v.templateId)) {
+      return null;
+    }
+    return { designId: v.designId, ownerToken: v.ownerToken, templateId: v.templateId };
+  } catch {
+    return null;
+  }
+}
+
+// When the design cannot be stored, an older stored design is removed: a reload must not show
+// it as this one.
+export function saveDesign(storage, d) {
+  try {
+    storage?.setItem(DESIGN_KEY, JSON.stringify({ designId: d.designId, ownerToken: d.ownerToken, templateId: d.templateId }));
+  } catch {
+    clearDesign(storage);
+  }
+}
+
+export function clearDesign(storage) {
+  try {
+    storage?.removeItem(DESIGN_KEY);
+  } catch {
+    // Nothing to clear.
+  }
+}

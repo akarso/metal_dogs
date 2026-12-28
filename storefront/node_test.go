@@ -34,7 +34,7 @@ func TestStorefront_Node(t *testing.T) {
 	}
 	// go test caches results by the files this process opens; node's reads are invisible to it.
 	// Read every file node uses so an edit under test/ (not embedded) re-runs this test.
-	for _, dir := range []string{"test", "js", "css"} {
+	for _, dir := range []string{"test", "js", "css", "e2e"} {
 		err := fs.WalkDir(os.DirFS("."), dir, func(path string, d fs.DirEntry, err error) error {
 			if err != nil || d.IsDir() {
 				return err
