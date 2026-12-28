@@ -636,6 +636,7 @@ Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
 
 - **Goal:** Per-IP and per-design limits for uploads and generation; limits on repeated rejected custom bottom titles (C8 blocks listed words; O4 adds the rate limit and an operator review list); upload throttling; optional challenge on repeated failures; bot-friendly `429` with `Retry-After`.
 - **Tests:** Feature tests with injected clock.
+- **Before launch (hard gate, from S2 / CR-50):** the default limiter is per IP and counts the customizer's own files (`/customize` is not under `/static/`, so `IsStaticAssetRequest` does not skip them): one page load is about 12 requests against the local burst of 20. Mobile carriers put many phones behind one address (CGNAT). Exempt the customizer's static files and set limits for upload and design creation that a shared address survives, then check them with a phone on mobile data.
 
 #### O5 · Monitoring and game day — size M
 

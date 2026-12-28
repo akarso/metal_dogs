@@ -13,14 +13,15 @@ One PR, behind the same gate as S1 (`customizer_public` or the preview token). A
 - **Bottom title** as a select of the template's options, plus "Inne" with its own field and counter when `allow_custom`; a text field alone when there are no options.
 - **Live checks** that mirror the server (`js/texts.js`): NFC, trim and collapsed spaces; an option matches ignoring case and spacing; `not_an_option`, `too_long` (code points) and the three charsets. Blocked words are checked only on the server; its `invalid_texts` reasons show at the field they name.
 - **Photo**: "Zrób zdjęcie" (`capture="environment"`) and "Wybierz z galerii", both `accept="image/*"`. A preview as a `data:` URL (the CSP has no `blob:` and no storage host). The template's photo badges sit next to it.
-- **Shrink in the browser** (`js/photo.js`): a photo over 2048 px on an edge or 20 MiB, or of a type other than JPEG/PNG (HEIC, WebP), is drawn to a canvas within 2048×2048 and sent as JPEG at quality 0.9. Without it nearly every phone photo (4032×3024) would get `dimensions_out_of_range`. A short edge under 256 px is refused in the browser.
-- **Save**: upload with a progress bar (`XMLHttpRequest`, 120 s timeout), then `POST /api/customizer/designs` (10 s timeout). The upload is kept for the chosen photo, so fixing a text does not upload again; `upload_unavailable` or `upload_already_attached` drops it. Server errors become Polish messages (`js/errors.js`); the server's own message is never shown.
+- **Shrink in the browser** (`js/photo.js`): a photo over 2048 px on an edge or 5 MiB, or of a type other than JPEG/PNG (HEIC, WebP), is drawn on white to a canvas within 2048×2048 and sent as JPEG at quality 0.9. Without it nearly every phone photo (4032×3024) would get `dimensions_out_of_range`, and a 15 MB PNG would outlast the 120 s upload timeout on a weak uplink. A short edge under 256 px, before or after the shrink, is refused in the browser.
+- **Save**: upload with a progress bar (`XMLHttpRequest`, 120 s timeout), then `POST /api/customizer/designs` (10 s timeout). The upload is kept for the chosen photo, so fixing a text does not upload again; `upload_unavailable` or `upload_already_attached` drops it. A `429` on either step says to wait a few seconds. Server errors become Polish messages (`js/errors.js`); the server's own message is never shown.
 - **Saved panel** "Projekt zapisany" with "Zacznij od nowa". `{designId, ownerToken, templateId}` is kept in `sessionStorage` under `metaldogs.design.v1` (separate from the S1 key), and in page memory when storage throws. A reload shows the panel again for that template. S3 adds Generate and resume from this key.
 
 **Rulings (builder calls, spec silent):**
 
 - Two photo buttons instead of one input: `capture` alone opens only the camera on Android and iOS, and the roadmap asks for a gallery fallback.
-- A design created after the customer pressed "Zmień" mid-save is still stored (it exists on the server); the panel shows when they come back to that template.
+- While the form saves or prepares a photo, "Zmień" and the design buttons are disabled too (`onBusy`). A save that still finishes after its form was closed stores nothing, so it can never replace a newer design under the one storage key. (Replaces the first ruling, "a design created after Zmień is still stored": with one key, a second design was overwritten.)
+- `upload_already_attached` says "Projekt mógł się już zapisać, ale nie dostaliśmy potwierdzenia…" and the next save uploads again. The page cannot recover the lost design id; a retry makes a second design. An idempotency key on `POST /designs` fixes both: server work, its own PR before S3.
 
 ## Final review (fresh reviewer, 2026-12-28)
 
@@ -30,25 +31,37 @@ No critical findings. Fixed, each with a test that failed first:
 - **A 429 from the platform rate limiter shows "Dużo osób wysyła teraz zdjęcia…".** Its body has no plain `error` code, so it was mapped by status only.
 - **Status live regions stay rendered while empty**, so screen readers announce "Popraw zaznaczone pola" and errors. The upload progress bar has a label.
 
+## Second review (PR #80, 2026-12-28)
+
+No blockers. Fixed, each with a test that failed first (`test/form.test.js` drives the form on a small fake DOM with a fake API, so the save paths now run in CI):
+
+- **The design choice is locked during a save**, and a late save after the form closed stores nothing (see the ruling above). The smoke also checks "Zmień" and the design buttons are disabled while the upload is held.
+- **Page memory wins over storage**, and a failed `setItem` removes the stored design, so an older one cannot come back as this one.
+- **`429` on the create step** shows "Za dużo prób…" instead of the general failure.
+- **`upload_already_attached`** no longer says the photo expired (ruling above).
+- **Text mirror:** spaces are Go's `unicode.IsSpace` (U+0085 trimmed, U+FEFF kept and refused as charset, as the server does); options match one character at a time like `strings.EqualFold` (İ does not match i); a charset named `constructor` refuses everything.
+- **Photo:** files over 5 MiB are shrunk too; the short edge is checked again after the shrink; transparent PNGs are drawn on white; the canvas is released after encoding and the photo is encoded once; a crash while preparing ends as "unreadable" instead of a stuck status.
+- `retryAfter` was read and never used: removed.
+
 Deferred (minor, listed for S3 / S6):
 
-- U+0085 (NEL) is trimmed by the server but refused by the page's charset check.
-- When `sessionStorage` throws but holds an older design, the page memory should win.
-- A panorama that shrinks under 256 px on the short edge gets the server's refusal; the page could check after the shrink.
-- A transparent PNG over 2048 px gets a black background when redrawn as JPEG.
-- The shrink encodes twice (`toBlob` and `toDataURL`), and two quick photo picks can finish in the wrong order (the form lock now covers most of this).
-- A network drop after the server created the design: retrying creates a second design (needs an idempotency key on the server).
+- Go also folds ſ with s and ς with σ when matching options; the page does not (the server decides).
+- A JPEG with an empty `file.type` (some Android pickers) is re-encoded although it could be sent as is; checking the first bytes would avoid it.
+- A 48–200 MP photo is decoded whole; on low-memory phones it can fail as "unreadable". `createImageBitmap` with a resize would decode smaller where supported.
+- The `el()` helper is duplicated in `main.js` and `form.js`.
+- `photoTooSmall` is used for every server `dimensions_out_of_range`; after the shrink only "too small" can come back, and the page now catches that first.
 - `.click()` on the hidden file inputs is not exercised by the smoke (it sets the file through DevTools); check on real devices in S6.
+- **For S3:** the owner token sits in `sessionStorage`, readable by any script on the shop origin. That holds only with the strict CSP and `textContent` everywhere; S3 and any admin page on the same origin must keep both.
 
 ## Verification
 
 | Item | Result |
 | --- | --- |
-| Unit tests | `node --test` in `storefront/`: text mirror, API calls with a fake XHR and fetch, error mapping, saved-design storage, photo fit and plan, copy keys, PNG writer; run by `go test ./storefront/` |
+| Unit tests | `node --test` in `storefront/`: text mirror, API calls with a fake XHR and fetch, error mapping, saved-design storage, photo fit and plan, the form on a fake DOM (upload reuse, dropped uploads, 429 on both steps, the lock, late saves), copy keys, PNG writer; run by `go test ./storefront/` |
 | Page smoke | 2026-12-28, `storefront/e2e/smoke.mjs` against `./app dev` (fake provider, five templates published, separate local database), headless Chrome at 390×844: empty save shows field errors; a blocked name shows its error at the name field; a 3000×2000 PNG saved a design and arrived as a 2048×1365 JPEG; reload shows the saved panel; "Zacznij od nowa" and a 512×512 PNG saved a second design sent as PNG; no console errors or CSP violations |
 | E2E driver (ROADMAP §testing) | Node's built-in `WebSocket` and the DevTools protocol; no npm, no WebDriver. Opt-in, not in CI (needs Chrome and a running app) |
 
 ## Notes
 
-- One page load is about a dozen requests (page, CSS, ten modules, template list). The local `.env` limit (10/s, burst 20 per IP) refuses a reload right after a save with `429`; the smoke waits 3 s before it reloads. Check the production limiter against this before launch (O4).
-- The browser check is a convenience. JS `\s` and Go `unicode.IsSpace` differ on rare spaces (U+0085, U+FEFF); the server decides.
+- One page load is about a dozen requests (page, CSS, ten modules, template list), and the platform limiter counts them all: `/customize` is not under `/static/`. The local `.env` limit (10/s, burst 20 per IP) refuses a reload right after a save with `429`; the smoke waits 3 s before it reloads. Phones behind one carrier address share the limit, so O4 carries this as a hard pre-launch gate (ROADMAP O4).
+- The browser check is a convenience; the server decides.

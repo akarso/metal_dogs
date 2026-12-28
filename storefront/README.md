@@ -24,15 +24,15 @@ Every response carries `Content-Security-Policy: default-src 'self'; img-src 'se
 | `index.html` | Shell: header, status (`aria-live="polite"`), genre group, gallery list, selection summary. Text comes from `copy.pl.js` via `data-copy` |
 | `css/customizer.css` | Dark, mobile-first, system fonts, visible focus |
 | `js/copy.pl.js` | Every visible string, genre labels, badge labels (Polish) |
-| `js/api.js` | `listTemplates(fetchFn)`: same-origin fetch with a 10 s timeout; drops rows without `id` or `genre`; maps the DTO (text fields and tee colours included). `uploadPhoto(blob, {xhrFactory, onProgress})`: `XMLHttpRequest` for upload progress, 120 s timeout. `createDesign(body, fetchFn)`: 10 s timeout. Errors are `ApiError` with `kind` `network` (including timeout) or `server`, plus `status`, `code`, `field`, `reason`, `retryAfter` from the response |
-| `js/texts.js` | Pure: the server's text rules (normalize, option match, `not_an_option`, `too_long`, charsets `ascii` / `latin` / `latin_polish`). Blocked words are not checked here |
+| `js/api.js` | `listTemplates(fetchFn)`: same-origin fetch with a 10 s timeout; drops rows without `id` or `genre`; maps the DTO (text fields and tee colours included). `uploadPhoto(blob, {xhrFactory, onProgress})`: `XMLHttpRequest` for upload progress, 120 s timeout. `createDesign(body, fetchFn)`: 10 s timeout. Errors are `ApiError` with `kind` `network` (including timeout) or `server`, plus `status`, `code`, `field`, `reason` from the response |
+| `js/texts.js` | Pure: the server's text rules (normalize on Go's `unicode.IsSpace`, option match folded one character at a time like `strings.EqualFold`, `not_an_option`, `too_long`, charsets `ascii` / `latin` / `latin_polish`). Blocked words are not checked here |
 | `js/errors.js` | Pure: upload and create errors to copy keys; `fieldMessage` for a field and reason |
-| `js/photo.js` | `fitWithin` and `photoPlan` (pure); `preparePhoto` reads the file, refuses a short edge under 256 px, and redraws photos over 2048 px or 20 MiB, or not JPEG/PNG, as JPEG 0.9 |
-| `js/form.js` | DOM wiring of the design form and the saved panel |
+| `js/photo.js` | `fitWithin` and `photoPlan` (pure); `preparePhoto` reads the file, refuses a short edge under 256 px (before or after the shrink), and redraws photos over 2048 px or 5 MiB, or not JPEG/PNG, as JPEG 0.9 on white |
+| `js/form.js` | DOM wiring of the design form and the saved panel. `mountForm(root, template, {storage, onBusy})`: `onBusy` lets `main.js` lock "Zmień" and the design buttons during a save or while a photo is prepared |
 | `js/catalog.js` | Pure: genre labels with fallback, genre list sorted by Polish label, filter, badges |
 | `js/state.js` | `{genre, templateId}` in `sessionStorage` under `metaldogs.customizer.v1`; tolerates storage that throws; `reconcile` with the fetched list; `selectGenre` (keeps the chosen design), `selectTemplate`, `clearTemplate`. The created design `{designId, ownerToken, templateId}` under `metaldogs.design.v1` (`loadDesign`, `saveDesign`, `clearDesign`) |
 | `js/main.js` | DOM wiring and rendering only; mounts the form for the chosen design |
-| `test/*.test.js` | Node built-in test runner; no DOM |
+| `test/*.test.js` | Node built-in test runner; no browser. `form.test.js` drives the form on a small fake DOM (`test/fakedom.js`) with a fake API |
 | `e2e/smoke.mjs`, `e2e/png.mjs` | Opt-in page smoke in headless Chrome (not embedded, not run by `node --test`) |
 
 A new badge value (a template author adds a `background_hint` or `lighting_hint`) needs one label line in `copy.pl.js`; an unknown value shows no badge.
