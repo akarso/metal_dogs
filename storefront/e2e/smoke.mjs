@@ -1,0 +1,238 @@
+// Page smoke test (S2): headless Chrome against a running ./app dev with the plugin on and
+// templates published. Opt-in: run it by hand; `node --test` does not pick it up.
+//
+//   MD_E2E_PREVIEW_TOKEN=<customizer_preview_token> node storefront/e2e/smoke.mjs
+//
+// Env: MD_E2E_BASE_URL (default http://localhost:8080), MD_E2E_CHROME (default google-chrome).
+// It drives the DevTools protocol over Node's built-in WebSocket: no npm, no driver to install.
+import { spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { encodePNG } from "./png.mjs";
+
+const base = (process.env.MD_E2E_BASE_URL ?? "http://localhost:8080").replace(/\/$/, "");
+const token = process.env.MD_E2E_PREVIEW_TOKEN ?? "";
+const chromeBin = process.env.MD_E2E_CHROME ?? "google-chrome";
+const STEP_MS = 30_000;
+// An entry of the starter blocked-words list (plugins/metaldogs/domain/blocked_words.txt).
+const BLOCKED_NAME = readFileSync(new URL("../../plugins/metaldogs/domain/blocked_words.txt", import.meta.url), "utf8")
+  .split("\n")
+  .map((l) => l.trim())
+  .find((l) => l !== "" && !l.startsWith("#") && !l.includes(" "));
+
+if (token === "") {
+  console.error("smoke: set MD_E2E_PREVIEW_TOKEN to plugins.metaldogs.customizer_preview_token");
+  process.exit(1);
+}
+
+const dir = mkdtempSync(join(tmpdir(), "md-e2e-"));
+const profile = join(dir, "profile");
+const photos = {
+  big: join(dir, "big.png"), // 3000×2000: goes through the in-browser shrink
+  small: join(dir, "small.png"), // 512×512: sent as is
+};
+writeFileSync(photos.big, encodePNG(3000, 2000));
+writeFileSync(photos.small, encodePNG(512, 512));
+
+const chrome = spawn(
+  chromeBin,
+  [
+    "--headless=new",
+    "--remote-debugging-port=0",
+    `--user-data-dir=${profile}`,
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-gpu",
+    "about:blank",
+  ],
+  { stdio: "ignore" },
+);
+
+async function devtoolsURL() {
+  const file = join(profile, "DevToolsActivePort");
+  for (let i = 0; i < 100; i++) {
+    if (existsSync(file)) {
+      const [port, path] = readFileSync(file, "utf8").split("\n");
+      if (port && path) return `ws://127.0.0.1:${port}${path}`;
+    }
+    await sleep(100);
+  }
+  throw new Error("Chrome did not start (no DevToolsActivePort)");
+}
+
+// A minimal CDP client: one browser socket, commands routed by sessionId.
+function connect(url) {
+  const ws = new WebSocket(url);
+  let nextId = 1;
+  const pending = new Map();
+  const listeners = [];
+  ws.addEventListener("message", (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(`${msg.error.message} (${msg.error.code})`));
+      else resolve(msg.result);
+      return;
+    }
+    for (const fn of listeners) fn(msg);
+  });
+  const opened = new Promise((resolve, reject) => {
+    ws.addEventListener("open", resolve, { once: true });
+    ws.addEventListener("error", () => reject(new Error("devtools socket failed")), { once: true });
+  });
+  return {
+    opened,
+    send(method, params = {}, sessionId) {
+      const id = nextId++;
+      ws.send(JSON.stringify({ id, method, params, sessionId }));
+      return new Promise((resolve, reject) => pending.set(id, { resolve, reject }));
+    },
+    on: (fn) => listeners.push(fn),
+    close: () => ws.close(),
+  };
+}
+
+const problems = [];
+let cdp;
+let session;
+const send = (method, params) => cdp.send(method, params, session);
+
+async function evaluate(expression) {
+  const r = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+  if (r.exceptionDetails) throw new Error(`page threw: ${r.exceptionDetails.exception?.description ?? r.exceptionDetails.text}`);
+  return r.result.value;
+}
+
+async function waitFor(what, expression, ms = STEP_MS) {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (await evaluate(`Boolean(${expression})`)) return;
+    await sleep(100);
+  }
+  const status = await evaluate(`document.querySelector(".form-status")?.textContent ?? ""`);
+  throw new Error(`timed out waiting for ${what}${status ? ` (form status: ${status})` : ""}`);
+}
+
+const click = (selector) => evaluate(`(() => { const n = document.querySelector(${JSON.stringify(selector)}); if (!n) throw new Error("missing ${selector}"); n.click(); })()`);
+
+async function setFile(selector, path) {
+  const { root } = await send("DOM.getDocument", {});
+  const { nodeId } = await send("DOM.querySelector", { nodeId: root.nodeId, selector });
+  if (!nodeId) throw new Error(`missing ${selector}`);
+  await send("DOM.setFileInputFiles", { nodeId, files: [path] });
+}
+
+// MD_E2E_SCREENSHOTS=<dir> keeps full-page PNGs of the steps, for a look by eye.
+const shotsDir = process.env.MD_E2E_SCREENSHOTS ?? "";
+async function screenshot(name) {
+  if (shotsDir === "") return;
+  const { data } = await send("Page.captureScreenshot", { format: "png", captureBeyondViewport: true });
+  writeFileSync(join(shotsDir, `${name}.png`), Buffer.from(data, "base64"));
+}
+
+// fillAndSave fills the form of the chosen template and saves it with the given photo.
+async function fillAndSave(photo, { name = "Burek", expectSaved = true } = {}) {
+  await waitFor("the design form", `document.querySelector("#design-form")`);
+  await evaluate(`(() => {
+    const set = (input, value) => { input.value = value; input.dispatchEvent(new Event("input", { bubbles: true })); };
+    const name = document.querySelector("#field-dog_name");
+    if (!name) throw new Error("missing dog name field");
+    set(name, ${JSON.stringify(name)});
+    const sel = document.querySelector("select#field-bottom_title");
+    if (sel) {
+      sel.value = sel.options[1].value;
+      sel.dispatchEvent(new Event("change", { bubbles: true }));
+    } else {
+      const t = document.querySelector("#field-bottom_title");
+      if (t) set(t, "Kult Ciemnej Budy");
+    }
+  })()`);
+  await setFile("#photo-gallery", photo);
+  await waitFor("the photo preview", `document.querySelector(".photo-preview:not([hidden])")?.src.startsWith("data:image/")`);
+  await screenshot(expectSaved ? "form-filled" : "form-blocked-before");
+  await click("#design-form button[type=submit]");
+  if (!expectSaved) return null;
+  await waitFor("the saved panel", `document.querySelector("#saved")`);
+  const saved = await evaluate(`JSON.parse(sessionStorage.getItem("metaldogs.design.v1") ?? "null")`);
+  if (!saved?.designId || !saved?.ownerToken) throw new Error("no saved design in sessionStorage");
+  return saved;
+}
+
+async function run() {
+  cdp = connect(await devtoolsURL());
+  await cdp.opened;
+  const { targetId } = await cdp.send("Target.createTarget", { url: "about:blank" });
+  ({ sessionId: session } = await cdp.send("Target.attachToTarget", { targetId, flatten: true }));
+  cdp.on((msg) => {
+    if (msg.sessionId !== session) return;
+    if (msg.method === "Runtime.exceptionThrown") problems.push(`exception: ${msg.params.exceptionDetails.exception?.description ?? msg.params.exceptionDetails.text}`);
+    if (msg.method === "Runtime.consoleAPICalled" && msg.params.type === "error") {
+      problems.push(`console.error: ${msg.params.args.map((a) => a.value ?? a.description).join(" ")}`);
+    }
+    // CSP violations and failed loads are reported as log entries.
+    if (msg.method === "Log.entryAdded" && msg.params.entry.level === "error") {
+      const e = msg.params.entry;
+      // The blocked-name step expects one 422 from create-design; Chrome logs it as an error.
+      const expected = e.source === "network" && e.url?.endsWith("/api/customizer/designs") && e.text.includes("422");
+      if (!expected) problems.push(`log: ${e.text}${e.url ? ` (${e.url})` : ""}`);
+    }
+  });
+  await send("Runtime.enable");
+  await send("Log.enable");
+  await send("Page.enable");
+  await send("Emulation.setDeviceMetricsOverride", { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+
+  await send("Page.navigate", { url: `${base}/customize?preview=${encodeURIComponent(token)}` });
+  await waitFor("the genre buttons", `document.querySelector("#genres button")`);
+  await click("#genres button");
+  await waitFor("a template card", `document.querySelector("#gallery button[data-template]")`);
+  await click("#gallery button[data-template]");
+
+  // Saving with nothing filled in shows field errors and sends nothing.
+  await waitFor("the design form", `document.querySelector("#design-form")`);
+  await click("#design-form button[type=submit]");
+  await waitFor("field errors", `document.querySelector("#design-form [aria-invalid=true]")`);
+  await screenshot("form-empty-errors");
+
+  // A name the server refuses (blocked words are checked there only) shows at the name field.
+  await fillAndSave(photos.small, { name: BLOCKED_NAME, expectSaved: false });
+  await waitFor("the blocked-word error at the name", `document.querySelector("#field-dog_name[aria-invalid=true]") && !document.querySelector("#field-dog_name-error").hidden`);
+  await screenshot("form-blocked-word");
+
+  const first = await fillAndSave(photos.big);
+  console.log(`smoke: saved design ${first.designId} (3000×2000 photo, shrunk in the browser)`);
+
+  // A reload keeps the saved panel for the chosen template. Wait first: one page load is about
+  // a dozen requests, and the local .env rate limit (10/s, burst 20 per IP) would refuse a
+  // reload this soon with 429; a person does not reload that fast.
+  await sleep(3000);
+  await send("Page.reload", {});
+  await waitFor("the saved panel after reload", `document.querySelector("#saved")`);
+  await screenshot("saved");
+
+  await click("#start-over");
+  const second = await fillAndSave(photos.small);
+  if (second.designId === first.designId) throw new Error("start over reused the first design");
+  console.log(`smoke: saved design ${second.designId} (512×512 photo, sent as is)`);
+
+  if (problems.length > 0) throw new Error(`page problems:\n  ${problems.join("\n  ")}`);
+}
+
+let failed = false;
+try {
+  await run();
+  console.log("smoke: ok");
+} catch (err) {
+  failed = true;
+  console.error(`smoke: FAIL: ${err.message}`);
+  if (problems.length > 0 && !err.message.startsWith("page problems")) console.error(`  page problems:\n  ${problems.join("\n  ")}`);
+} finally {
+  cdp?.close();
+  chrome.kill();
+  await sleep(200);
+  rmSync(dir, { recursive: true, force: true });
+}
+process.exit(failed ? 1 : 0);
