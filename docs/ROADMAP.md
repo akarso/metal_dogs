@@ -108,7 +108,7 @@ timeline
 | --- | --- | --- |
 | **M0** | F0 F1 F2 F3 F4 D0 | Nothing visible; deployable fork with inert plugin (F0–F4 closed; D0 open) |
 | **M1** | G0 G1 G2 | Internal: evaluation report, accepted provider ADR, template format v1 |
-| **M2** | C1 C2 C3 C4 C5 C8 S1 S2 S3 S4 G2b G3 G4 G6 O1 | Hidden `/customize` flow works end to end with previews |
+| **M2** | C1 C2 C3 C3b C4 C5 C8 S1 S2 S3 S4 G2b G3 G4 G6 O1 | Hidden `/customize` flow works end to end with previews |
 | **M3** | C1b C6 C7 E1 E2 E3 E4a E4b E5 E6a E7 S5 S6 G5 P0 P1 O2 O4 | Customers can buy; orders carry immutable artwork; fulfilment manual |
 | **M4** | P2 P3 P4 O3 O5 O6. E6b is done ([CR-42](cr-rounds/CR-42-e6b-order-thumbnail-display.md)); M4 stays open for the rest | Hands-off fulfilment, cost and privacy controls, monitoring. The confirmation email and both order pages can show the design thumbnail when the snapshot flag, the signing key, and an https `public_base_url` are set |
 | **M5** | X1 X2 X3 (X4 X5 only if justified) | Catalog growth, second product, channel decision |
@@ -404,6 +404,13 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Tests:** Unit: status transitions, texts, token hash; feature: create+token, Bearer GET/PATCH, 404 auth, unpublished template 422; DSN CreateBound + bind exclusivity.
 - **Safe delivery:** Flagged.
 - **Docs:** ADR-0006, ADR-0007 → Accepted; api.md designs; CR-13.
+
+#### C3b · Create retry returns the same design — size S — **DONE** ([CR-51](cr-rounds/CR-51-c3b-create-retry.md), 2026-12-28)
+
+- **Goal:** A create whose answer was lost and is sent again returns the design it made, not `upload_already_attached` and a second design (found in S2 review, CR-50).
+- **Scope:** Optional client-minted `owner_token` on create; replay when the token authorizes the upload's design and the inputs match (`200`); the customizer mints a token per upload. No migration.
+- **Tests:** Application replay rules; DSN: concurrent creates with one token make one design; page token, retry and smoke with a cut create response.
+- **Docs:** ADR-0007 amendment; api.md; CR-51.
 
 #### C4 · Generate job and status polling — size L — **DONE** (CR-14)
 

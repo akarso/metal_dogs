@@ -3,6 +3,7 @@
 - **Status:** Accepted (C3 / CR-13)
 - **Date:** 2026-10-15
 - **Accepted:** 2026-11-10
+- **Amended:** 2026-12-28 (C3b / [CR-51](../cr-rounds/CR-51-c3b-create-retry.md): the client may mint the token; a retried create returns its design)
 - **Related slices:** `C3`, `C4`, `C5`, `C6`, `E2`, `S2`, `S3`
 - **Related ADRs:** [ADR-0002](0002-storefront-customizer-and-shopanda-checkout.md), [ADR-0004](0004-private-object-storage-signed-urls.md)
 
@@ -19,6 +20,18 @@ MVP has no customer accounts (out of scope unless required for sales). Shopanda 
 5. When the design is added to the cart, the cart hook verifies the token; from then on, the **cart session** owns the line and Shopanda's checkout authorization applies. The order snapshot does not depend on the token.
 6. If customer accounts are introduced (`X4`), `customer_id` is set on the design at creation when the customer is logged in, and either the token or the session authorizes; tokens are not removed.
 7. Tokens are never logged; the hash is never returned.
+
+### Amendment C3b (2026-12-28): client-minted token and create retry
+
+The answer to a create can be lost after the server committed (a phone drops the connection). The server cannot send the token again: it keeps only the hash. So the client may mint it instead:
+
+- `POST /designs` takes an optional `owner_token`: 32 bytes from the client's CSPRNG (`crypto.getRandomValues` in the customizer), base64url without padding. Anything else is `400 bad_request`. Without it the server mints one, as in point 1. Either way only `SHA-256` of the bytes is stored.
+- When the upload is already attached (at the first lookup, or as a bind conflict from a racing request), the create is a **replay** only if the presented token authorizes the design that owns the upload (constant-time hash compare, not expired) and the template, upload, validated texts and tee colour are the same. Then the design is returned with `200`. Otherwise `422 upload_already_attached`, exactly as before, so a retry never reveals whether, or to whom, an upload belongs.
+- The customizer mints a new token for every upload and sends it with every create for that upload.
+
+A weak client token only weakens that client's own design. The server cannot measure entropy; it checks the length.
+
+Rejected for C3b: a separate retry key that rotates the token (a migration and a second credential per design); keeping an encrypted copy of the token (key management, a stored secret).
 
 ## Alternatives considered
 
@@ -38,4 +51,5 @@ MVP has no customer accounts (out of scope unless required for sales). Shopanda 
 
 - Feature tests: missing/wrong token → `404`; token in query string rejected; token never appears in logs (log capture assertion — follow-up if access-log harness lands).
 - Unit test: token entropy ≥ 256 bits (32 CSPRNG bytes); only hash persisted.
+- C3b: `application/create_replay_test.go` (client token stored as its hash; malformed `400`; replay only with the owning design's token and the same inputs; expired refused; bind-conflict path); `adapters/postgres/design_create_replay_test.go` (eight concurrent creates with one token make one design); `storefront/test/token.test.js`.
 - At pin `a411c970`, `storefront.AuthMiddleware` parses every Bearer. An owner token has no dots, so `parser.Parse` returns `ErrNotCustomerToken` and the request continues as the storefront session or a guest. A Bearer with two dots that fails signature or expiry is `401` (the session cookie is not consulted). Covered by `httpapi/designs_test.go` (`parser.last` is the owner token) and `storefront/auth_middleware_test.go`.
