@@ -1,0 +1,49 @@
+// Server and network errors as copy keys (copy.pl.js). The page never shows the server's own
+// message: codes are stable, wording is ours.
+import { ApiError } from "./api.js";
+
+const isNetwork = (err) => err instanceof ApiError && err.kind === "network";
+const codeOf = (err) => (err instanceof ApiError ? err.code : "");
+
+const uploadKeys = {
+  payload_too_large: "photoTooLarge",
+  unsupported_media_type: "photoUnsupported",
+  invalid_image: "photoUnreadable",
+  dimensions_out_of_range: "photoTooSmall",
+  too_many_requests: "photoBusy",
+};
+
+export function uploadErrorKey(err) {
+  if (isNetwork(err)) return "errorNetwork";
+  return uploadKeys[codeOf(err)] ?? "photoFailed";
+}
+
+const textKeys = {
+  missing: "textMissing",
+  too_long: "textTooLong",
+  charset: "textCharset",
+  blocked_word: "textBlocked",
+  not_an_option: "textNotAnOption",
+};
+
+const designKeys = {
+  invalid_tee_colour: "teeUnavailable",
+  template_unavailable: "templateGone",
+  upload_unavailable: "photoExpired",
+  upload_already_attached: "photoExpired",
+};
+
+// designErrorOutcome says where a failed create shows: at a field (fieldKey + reason) or as a
+// general message. dropUpload: the uploaded photo can no longer be used; the next save uploads again.
+export function designErrorOutcome(err) {
+  if (isNetwork(err)) return { messageKey: "errorNetwork", dropUpload: false };
+  const code = codeOf(err);
+  if (code === "invalid_texts") {
+    const key = textKeys[err.reason];
+    if (key && err.field) return { fieldKey: err.field, reason: err.reason, messageKey: key, dropUpload: false };
+    return { messageKey: "saveFailed", dropUpload: false };
+  }
+  const key = designKeys[code];
+  if (key) return { messageKey: key, dropUpload: key === "photoExpired" };
+  return { messageKey: "saveFailed", dropUpload: false };
+}

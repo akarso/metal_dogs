@@ -35,7 +35,42 @@ test("listTemplates calls the same-origin list and maps the DTO", async () => {
       title: "Portret z przodu",
       genre: "black_metal",
       photoRequirements: { pose: "head_front", backgroundHint: "plain", lightingHint: "even" },
+      textFields: [],
+      teeColours: [],
     },
+  ]);
+});
+
+test("text fields and tee colours are mapped; unusable rows are dropped", async () => {
+  const got = await listTemplates(
+    respond(200, {
+      templates: [
+        {
+          id: "t1",
+          genre: "punk",
+          tee_colours: ["black", 7, "white"],
+          text_fields: {
+            editable: [
+              { key: "dog_name", role: "top_name", max_length: 14, allowed_charset: "latin_polish" },
+              {
+                key: "bottom_title",
+                role: "bottom_title",
+                max_length: 30,
+                allowed_charset: "latin",
+                options: ["Kult", 3],
+                allow_custom: true,
+              },
+              { role: "top_name" },
+            ],
+          },
+        },
+      ],
+    }),
+  );
+  assert.deepEqual(got[0].teeColours, ["black", "white"]);
+  assert.deepEqual(got[0].textFields, [
+    { key: "dog_name", role: "top_name", maxLength: 14, allowedCharset: "latin_polish", options: [], allowCustom: false },
+    { key: "bottom_title", role: "bottom_title", maxLength: 30, allowedCharset: "latin", options: ["Kult"], allowCustom: true },
   ]);
 });
 
