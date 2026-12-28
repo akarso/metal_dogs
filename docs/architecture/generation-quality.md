@@ -53,9 +53,9 @@ Confirm one live smoke before the full ≥20×5 matrix (field name / MIME / mode
 
 `generation/ocr.NameHeuristic` only records the expected name for human review (`manual_required`). Byte-reading OCR (`name_ocr_mismatch`) is still deferred; G3 wires deterministic PNG checks (`generation/validate`) into `report.json` instead.
 
-## Output validation (G3)
+## Output validation (G3, G6)
 
-After each successful generate, eval runs `validate.Validate` against the template `output_config`. Hard fails (`decode_failed`, `dimensions_mismatch`, `not_monochrome`, `blank_or_low_detail`) mark the sample `error_class=validation_failed`. `no_transparency` is warning-only (`Warnings`, empty hard `Codes`) until ADR-0008 Accept. Generate never ran → `validation.status=skipped`. Request WxH is synced to canvas at template load so provider output size matches the G3 check.
+After each successful generate, eval runs `validate.Validate` against the template `output_config` and the `-ink`. Every check is a hard failure (`decode_failed`, `dimensions_mismatch`, `not_monochrome`, `no_transparency`, `ink_mismatch`, `blank_or_low_detail`) and marks the sample `error_class=validation_failed`; `Warnings` stays empty. `no_transparency` became hard in G6 by [ADR-0010](../adr/0010-tee-colour-pairs-and-design-texts.md) decision 2 (it was warning-only in G3). Codes and thresholds: [generation pipeline](flows/generation-pipeline.md#validation-codes); the G1 spike calibrates them before a real provider serves customers. Generate never ran → `validation.status=skipped`. Request WxH is synced to canvas at template load so provider output size matches the G3 check.
 
 ## Open questions answered by this spike
 

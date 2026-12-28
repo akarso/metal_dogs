@@ -81,10 +81,10 @@ Retries of the provider call are **internal to one `GenerationJob` attempt count
 | Code | Severity | Meaning |
 | --- | --- | --- |
 | `dimensions_mismatch` | error | Output does not match template canvas, or `OutputConfig` canvas edges are not both &gt; 0 (fail closed for partial cfg) |
-| `not_monochrome` | error | Colour content above tolerance (max−min on **un-premultiplied 16-bit** RGB &gt; 16×0x101) when `OutputConfig.Monochrome`; any pixel with alpha &gt; 0, stricter than the ink check's `InkAlphaFloor` so low-alpha colour fringe cannot hide colour |
+| `not_monochrome` | error | Colour content above tolerance (max−min on **un-premultiplied 16-bit** RGB &gt; 16×0x101) when `OutputConfig.Monochrome`, on pixels with 8-bit alpha ≥ `MonochromeAlphaFloor` (16). Lower than the ink check's `InkAlphaFloor` on purpose: colour at alpha 16 still shows; fainter fringe is antialiasing bleed |
 | `no_transparency` | error (G6; a warning in G3) | No pixel with alpha &lt; 0xffff (incl. tRNS). ADR-0010: the artwork is one ink on full transparency |
 | `ink_mismatch` | error (G6) | More than 1% (`InkMismatchMaxFraction`) of ink pixels (8-bit alpha ≥ `InkAlphaFloor` 128; fainter antialiased edges often carry a dark matte and are not counted) are off the job's ink: white ink needs un-premultiplied `min(r,g,b) ≥ 191`, black ink `max(r,g,b) ≤ 64` (`InkTolerance` 64). An ink other than `white` / `black` also fails. Both constants are guesses until G1 calibrates them on real output |
-| `blank_or_low_detail` | error | The artwork composited over its tee (black for white ink, white for black ink) is near-uniform over the whole canvas: ≤4 unique 4-bit-quantized colours **and** luminance variance below 80. Single-ink art has one colour, so detail only shows against the tee. Fully transparent and solid-fill images are blank |
+| `blank_or_low_detail` | error | Less than `MinInkCoverage` (1%) of the canvas is ink pixels (alpha ≥ 128), which catches a speck and faint or ghosted output; or the artwork composited over its tee (black for white ink, white for black ink) is near-uniform: ≤4 unique 4-bit-quantized colours **and** luminance variance below 80 (fully transparent, solid fill). Both are guesses until G1 calibrates them |
 | `decode_failed` | error | Not a valid / decodable PNG, or IHDR width/height ≤0 or &gt; `MaxCanvasDimension` (decode-bomb guard) |
 | `name_ocr_mismatch` | warning (not emitted in G3) | Reserved for byte-reading OCR; G3 keeps `generation/ocr.NameHeuristic` on `name_check` only |
 

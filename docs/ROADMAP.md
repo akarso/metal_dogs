@@ -339,7 +339,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 #### G3 · Output validation — size M — **DONE** (CR-10, 2026-11-09)
 
 - **Goal:** Deterministic checks on provider output before it becomes a preview: exact canvas WxH, monochrome tolerance (un-premultiplied 16-bit), transparency warning, PNG decode integrity with IHDR size cap, near-uniform blank detection; dog-name OCR remains heuristic-only.
-- **Scope:** `generation/validate.Validate` (hard fail: `decode_failed`, `dimensions_mismatch`, `not_monochrome`, `blank_or_low_detail`; `no_transparency` warning-only until ADR-0008 Accept). Wired into `metaldogs:eval` (`error_class=validation_failed`); job wiring deferred to C4. Not in G3: aspect-only checks beyond WxH, deeper “garbage” classifiers, byte-reading OCR, background-removal.
+- **Scope:** `generation/validate.Validate` (hard fail: `decode_failed`, `dimensions_mismatch`, `not_monochrome`, `blank_or_low_detail`; `no_transparency` warning-only until ADR-0008 Accept; hard since G6, [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md)). Wired into `metaldogs:eval` (`error_class=validation_failed`); job wiring deferred to C4. Not in G3: aspect-only checks beyond WxH, deeper “garbage” classifiers, byte-reading OCR, background-removal.
 - **Tests:** Unit tests with fixture images for each rule; negative cases; eval fake run asserts `validation.status=pass`.
 - **Safe delivery:** Pure functions; wired into the job in C4.
 - **Docs:** Validation codes listed in `architecture/flows/generation-pipeline.md`; CR-10.
@@ -369,7 +369,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 - **Depends on:** G2b, G3, G4, C8.
 - **Tests:** White-ink and black-ink transparent fixtures pass. An opaque background fails `no_transparency`. The wrong ink fails `ink_mismatch`. The mockup for each pair uses its base. The fake provider returns a per-ink fixture.
 - **Safe delivery:** Plugin flag; fake provider by default.
-- **Status:** `validate.Validate` takes the job's ink: `ink_mismatch` (over 1% of ink pixels more than 64 levels off the ink), `no_transparency` hard, blank checked over the tee. The fake draws the request's ink on transparency. The mockup base follows the job's ink (`BasePNGFor`); the white-tee base is a placeholder like the black one, so G4 stays partial. The thresholds are not calibrated on real output (G1 exit gate). [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md).
+- **Status:** `validate.Validate` takes the job's ink: `ink_mismatch` (over 1% of ink pixels more than 64 levels off the ink), `no_transparency` hard, blank checked over the tee and below 1% solid ink coverage, colour check from alpha 16. The fake draws the request's ink on transparency. The mockup base follows the job's ink (`BasePNGFor`); the white-tee base is a placeholder like the black one, so G4 stays partial. The thresholds are not calibrated on real output (G1 exit gate). [CR-49](cr-rounds/CR-49-g6-per-ink-generation.md).
 - **Docs:** `architecture/flows/generation-pipeline.md` validation codes; [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md).
 
 ### Track C — Customizer domain & API
