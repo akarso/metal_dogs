@@ -42,11 +42,16 @@ const InkMismatchMaxFraction = 0.01
 // low-alpha fringe near the edge does not false-pass after round-trip.
 const MonochromeTolerance = 16
 
-// MinInkCoverage is the share of the canvas that must be ink pixels (alpha >=
-// InkAlphaFloor); less is blank_or_low_detail. It catches a speck and faint or
-// ghosted output with no solid ink, which the uniform-image gate misses once
-// antialiasing adds colour levels. A guess until G1 calibrates it.
-const MinInkCoverage = 0.01
+// MinInkCoverage and MaxInkCoverage bound the share of the canvas covered by solid
+// pixels (alpha >= InkAlphaFloor, whatever their colour; ink_mismatch checks the
+// colour). Outside the band is blank_or_low_detail: below catches a fully
+// transparent image, a speck and faint or ghosted output; above, a solid or
+// soft-edged flood that would print as a rectangle. 0.3% keeps thin line art
+// (a 3px ring on 1024x1024 is about 0.5%). Guesses until G1 calibrates them.
+const (
+	MinInkCoverage = 0.003
+	MaxInkCoverage = 0.9
+)
 
 // InkAlphaFloor is the minimum 8-bit alpha for a pixel to count for the ink check.
 // Antialiased edges below it often carry a dark or noisy matte; counted, they
@@ -57,16 +62,6 @@ const InkAlphaFloor = 128
 // InkAlphaFloor on purpose: colour at alpha 16 still shows, while fringe below it
 // is antialiasing bleed that would fail good art.
 const MonochromeAlphaFloor = 16
-
-// BlankMaxUniqueColors: after 4-bit-per-channel quantize of the artwork composited
-// over its tee colour, ≤ this many colors is a blank candidate (also requires low
-// luminance variance — see BlankVarianceFloor). Single-ink art has one colour, so
-// detail is only visible against the tee.
-const BlankMaxUniqueColors = 4
-
-// BlankVarianceFloor is the minimum population luminance variance (8-bit Y) required
-// to pass when unique quantized colors ≤ BlankMaxUniqueColors.
-const BlankVarianceFloor = 80.0
 
 // Result is the outcome of Validate.
 // Codes holds hard-fail codes; since G6 no check is soft, so Warnings stays empty
@@ -102,11 +97,9 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 		codes = append(codes, CodeDimensionsMismatch)
 	}
 
-	inkV, teeV, inkKnown := inkAndTee(ink)
+	inkV, inkKnown := inkLevel(ink)
 	hasAlpha := false
-	unique := map[uint32]struct{}{}
 	monoFail := false
-	var sumY, sumY2 float64
 	inkN, offInk := 0, 0
 
 	for y := b.Min.Y; y < b.Max.Y; y++ {
@@ -134,11 +127,6 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 					offInk++
 				}
 			}
-			cr, cg, cb := over(r8, a8, teeV), over(g8, a8, teeV), over(b8, a8, teeV)
-			unique[uint32(cr>>4)<<8|uint32(cg>>4)<<4|uint32(cb>>4)] = struct{}{}
-			y8 := 0.299*float64(cr) + 0.587*float64(cg) + 0.114*float64(cb)
-			sumY += y8
-			sumY2 += y8 * y8
 		}
 	}
 
@@ -151,11 +139,8 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 	if !inkKnown || float64(offInk) > InkMismatchMaxFraction*float64(inkN) {
 		codes = append(codes, CodeInkMismatch)
 	}
-	// Too little solid ink, or uniform against the tee (fully transparent, solid fill).
 	n := float64(w * h)
-	mean := sumY / n
-	variance := sumY2/n - mean*mean
-	if float64(inkN) < MinInkCoverage*n || (len(unique) <= BlankMaxUniqueColors && variance < BlankVarianceFloor) {
+	if coverage := float64(inkN) / n; coverage < MinInkCoverage || coverage > MaxInkCoverage {
 		codes = append(codes, CodeBlankOrLowDetail)
 	}
 
@@ -169,16 +154,15 @@ func Validate(pngBytes []byte, cfg domain.OutputConfig, ink string) Result {
 	return Result{Status: StatusPass, Message: "validation passed"}
 }
 
-// inkAndTee returns the ink's 8-bit grey level and the tee it is printed on:
-// white ink on a black tee, black ink on a white tee.
-func inkAndTee(ink string) (inkV, teeV uint8, ok bool) {
+// inkLevel returns the ink's 8-bit grey level: 255 for white, 0 for black.
+func inkLevel(ink string) (inkV uint8, ok bool) {
 	switch ink {
 	case domain.InkWhite:
-		return 255, 0, true
+		return 255, true
 	case domain.InkBlack:
-		return 0, 255, true
+		return 0, true
 	}
-	return 0, 0, false
+	return 0, false
 }
 
 func onInk(r, g, b, inkV uint8) bool {
@@ -186,11 +170,6 @@ func onInk(r, g, b, inkV uint8) bool {
 		return min(r, g, b) >= 255-InkTolerance
 	}
 	return max(r, g, b) <= InkTolerance
-}
-
-// over composites one straight-alpha 8-bit channel onto the tee grey level.
-func over(c, a, tee uint8) uint8 {
-	return uint8((uint32(c)*uint32(a) + uint32(tee)*(255-uint32(a))) / 255)
 }
 
 // decodePNGBounded rejects impossible/oversize IHDR before full decode.

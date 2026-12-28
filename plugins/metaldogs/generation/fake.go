@@ -85,7 +85,8 @@ func renderFakePNG(req GenerationRequest, params Parameters) ([]byte, bool, []by
 		}
 	}
 	// Whatever the digest, one solid ink pixel and one clear corner, so even a
-	// 2x2 canvas passes validation.
+	// 2x2 canvas passes validation. 1x1 cannot be ink on transparency and fails,
+	// which TestRun_ValidationFail_MarksSample relies on.
 	img.SetNRGBA(params.Width/2, params.Height/2, color.NRGBA{R: ink, G: ink, B: ink, A: 255})
 	img.SetNRGBA(0, 0, color.NRGBA{})
 

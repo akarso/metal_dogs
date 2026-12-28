@@ -8,6 +8,7 @@ import (
 	"image"
 	"image/color"
 	"image/png"
+	"math"
 	"testing"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/domain"
@@ -145,8 +146,9 @@ func TestValidate_PremultipliedLowAlphaChroma(t *testing.T) {
 
 func TestValidate_MonochromeLowAlphaToleranceEdge(t *testing.T) {
 	t.Parallel()
-	// Straight delta 17 at very low alpha used to round back to <=16 after 8-bit
-	// un-premultiply; the 16-bit comparison must still fail mono.
+	// At alpha 16 (MonochromeAlphaFloor) an 8-bit un-premultiply rounds straight
+	// delta 17 down to 15 and would pass; the 16-bit comparison must still fail.
+	// If the floor moves, keep the alpha at a value where 8-bit rounding hides it.
 	img := inkArt(8, 8, domain.InkWhite, false)
 	img.SetNRGBA(0, 0, color.NRGBA{R: 17, G: 0, B: 0, A: 16})
 	got := validate.Validate(encodePNG(t, img), cfg(8, 8), domain.InkWhite)
@@ -342,8 +344,8 @@ func TestValidate_GreyAntialiasRingPasses(t *testing.T) {
 	}
 }
 
-// Review probe: a 4-pixel antialiased speck has 5 colour buckets over the tee,
-// which used to slip past the uniform-image gate.
+// Review probe: a 4-pixel antialiased speck (5 colour levels over the tee) slipped
+// past the former uniform-image gate.
 func TestValidate_SpeckIsBlank(t *testing.T) {
 	t.Parallel()
 	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
@@ -378,21 +380,89 @@ func TestValidate_FaintOnlyIsBlank(t *testing.T) {
 	}
 }
 
-// 40x40 = 1600 pixels: MinInkCoverage 1% is 16 ink pixels.
+// 200x200 = 40000 pixels: MinInkCoverage 0.3% is 120 ink pixels.
 func TestValidate_InkCoverageBoundary(t *testing.T) {
 	t.Parallel()
 	dots := func(n int) []byte {
-		img := image.NewNRGBA(image.Rect(0, 0, 40, 40))
+		img := image.NewNRGBA(image.Rect(0, 0, 200, 200))
 		for i := 0; i < n; i++ {
-			img.SetNRGBA(i*2, 20, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+			img.SetNRGBA(i%100*2, i/100*2, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
 		}
 		return encodePNG(t, img)
 	}
-	if got := validate.Validate(dots(16), cfg(40, 40), domain.InkWhite); got.Failed() {
-		t.Fatalf("16 of 1600 should pass: %+v", got)
+	if got := validate.Validate(dots(120), cfg(200, 200), domain.InkWhite); got.Failed() {
+		t.Fatalf("120 of 40000 should pass: %+v", got)
 	}
-	if got := validate.Validate(dots(15), cfg(40, 40), domain.InkWhite); !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
-		t.Fatalf("15 of 1600 should be blank: %+v", got)
+	if got := validate.Validate(dots(119), cfg(200, 200), domain.InkWhite); !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
+		t.Fatalf("119 of 40000 should be blank: %+v", got)
+	}
+}
+
+// 20x20 = 400 pixels: MaxInkCoverage 90% is 360 ink pixels.
+func TestValidate_MaxInkCoverageBoundary(t *testing.T) {
+	t.Parallel()
+	fill := func(n int) []byte {
+		img := image.NewNRGBA(image.Rect(0, 0, 20, 20))
+		for i := 0; i < n; i++ {
+			img.SetNRGBA(i%20, i/20, color.NRGBA{R: 255, G: 255, B: 255, A: 255})
+		}
+		return encodePNG(t, img)
+	}
+	if got := validate.Validate(fill(360), cfg(20, 20), domain.InkWhite); got.Failed() {
+		t.Fatalf("360 of 400 should pass: %+v", got)
+	}
+	if got := validate.Validate(fill(361), cfg(20, 20), domain.InkWhite); !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
+		t.Fatalf("361 of 400 should be blank: %+v", got)
+	}
+}
+
+// Review probe: a 3px ring of radius 300 and a 3x424 title stroke on 1024x1024,
+// antialiased, is about 0.66% solid ink; thin line art that looks right.
+func TestValidate_ThinLineArtPasses(t *testing.T) {
+	t.Parallel()
+	img := image.NewNRGBA(image.Rect(0, 0, 1024, 1024))
+	white := func(a uint8) color.NRGBA { return color.NRGBA{R: 255, G: 255, B: 255, A: a} }
+	for y := 0; y < 1024; y++ {
+		for x := 0; x < 1024; x++ {
+			dx, dy := float64(x-512), float64(y-460)
+			d := math.Abs(math.Sqrt(dx*dx+dy*dy) - 300)
+			switch {
+			case d < 1.5:
+				img.SetNRGBA(x, y, white(255))
+			case d < 2.5:
+				img.SetNRGBA(x, y, white(100))
+			}
+		}
+	}
+	for x := 300; x < 724; x++ {
+		for y := 900; y < 903; y++ {
+			img.SetNRGBA(x, y, white(255))
+		}
+		img.SetNRGBA(x, 899, white(100))
+		img.SetNRGBA(x, 903, white(100))
+	}
+	if got := validate.Validate(encodePNG(t, img), cfg(1024, 1024), domain.InkWhite); got.Failed() {
+		t.Fatalf("thin line art should pass: %+v", got)
+	}
+}
+
+// Review probe: ink floods the canvas but a 2px margin with a 2px soft edge; the
+// edge adds colour levels, so only a coverage maximum catches it.
+func TestValidate_SoftEdgedFloodIsBlank(t *testing.T) {
+	t.Parallel()
+	img := image.NewNRGBA(image.Rect(0, 0, 256, 256))
+	for y := 2; y < 254; y++ {
+		for x := 2; x < 254; x++ {
+			a := uint8(255)
+			if edge := min(x-2, y-2, 253-x, 253-y); edge < 2 {
+				a = uint8(60 + 80*edge)
+			}
+			img.SetNRGBA(x, y, color.NRGBA{R: 255, G: 255, B: 255, A: a})
+		}
+	}
+	got := validate.Validate(encodePNG(t, img), cfg(256, 256), domain.InkWhite)
+	if !got.Failed() || !contains(got.Codes, validate.CodeBlankOrLowDetail) {
+		t.Fatalf("soft-edged flood must be blank, got %+v", got)
 	}
 }
 
