@@ -10,7 +10,7 @@ Found in the S2 review (CR-50): when the answer to `POST /api/customizer/designs
 
 - **The client may mint the owner token** (ADR-0007, amendment C3b). `owner_token` in the create body: 32 bytes base64url without padding, else `400`. The server stores only `SHA-256` of the bytes, as before; without the field it mints one.
 - **Replay.** When the upload is already attached, at the first lookup or as a bind conflict from a racing request, the server loads the design that owns the upload and checks the token against its hash (`loadAuthorized`: constant time, not expired). Template, upload, validated texts and tee colour must match. Then it returns that design with `200` and the same token; anything else is `422 upload_already_attached`, as before, so nothing reveals whether or to whom an upload belongs. Validation runs first, as for a fresh create.
-- **Page.** `js/token.js` mints a token when an upload completes; every create for that upload sends it, and a dropped upload gets a new one. `createDesign` takes `200` as success. `upload_already_attached` now only follows a lost answer plus changed texts: the page shows "Wysłane zdjęcie wygasło…", uploads again and makes a new design. The "may already be saved" message (`designMaybeSaved`) is gone.
+- **Page.** `js/token.js` mints a token when an upload completes; every create for that upload sends it, and a dropped upload gets a new one. `createDesign` takes `200` as success. `upload_already_attached` now only follows a lost answer plus changed texts: the page sends the photo again and saves within the same click (a new design); only a second `upload_already_attached` in one save shows "Nie udało się zapisać projektu…". The "may already be saved" message (`designMaybeSaved`) is gone.
 
 **Rulings (builder calls):**
 
@@ -18,6 +18,17 @@ Found in the S2 review (CR-50): when the answer to `POST /api/customizer/designs
 - A replay answers `200`, a fresh create `201`, so logs and tests can tell them apart. The page accepts both.
 - A replay with changed texts or tee colour is refused rather than updating the design: a create must not silently become a patch.
 - The token travels in the create body, not in `Authorization`: there is no design yet to authorize against, and bodies are not logged.
+
+## Final review (fresh reviewer, 2026-12-28)
+
+No critical or important findings; the five review-focus cases (another design's token, changed inputs, expired design, concurrent creates, malformed token) hold. Graded up and fixed, with a test that failed first: after a lost answer and a text edit the page said the photo had expired and needed a second click (the S2 review had flagged the same false message); it now re-uploads within the same save.
+
+Deferred (minor):
+
+- A template republished under the same id with a changed **fixed** text between the lost answer and the retry makes the texts differ, so the retry gets a second design (the pre-C3b behaviour, for this rare case). Comparing editable keys only would avoid it.
+- **Deploy order:** the page sends `owner_token`, which an older server refuses (`400`, unknown field). The page is embedded in the same binary, so a single-binary deploy is atomic; with several instances in a rolling deploy, or a cached old `api.js` against a new server (harmless), roll the server first.
+- If the upload is soft-deleted between the first lookup and the bind, the answer is `upload_already_attached` instead of `upload_unavailable` (as before C3b; the page drops the upload either way).
+- A replay adds one design read before a `422`; a database error there is a `500`. It reveals only that the upload has an owner, which the `422` already said; a wrong token and an expired design both read the row, so timing does not tell them apart.
 
 ## Verification
 

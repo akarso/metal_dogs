@@ -10,6 +10,7 @@ import { loadDesign, saveDesign, clearDesign } from "./state.js";
 import { newOwnerToken } from "./token.js";
 
 const OTHER = "__other__";
+const RESEND = "resend"; // create() asks submit() to upload the photo again and retry once
 const photoFieldKeys = new Set(["photoTooLarge", "photoUnsupported", "photoUnreadable", "photoTooSmall"]);
 
 // The design saved on this page: kept here too, so a tab whose storage throws still shows it.
@@ -350,7 +351,10 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     setBusy(true);
     try {
       await upload();
-      await create(values);
+      if ((await create(values, { canResend: true })) === RESEND) {
+        await upload();
+        await create(values, { canResend: false });
+      }
     } finally {
       if (isAlive()) {
         setBusy(false);
@@ -390,7 +394,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     }
   }
 
-  async function create(values) {
+  async function create(values, { canResend }) {
     status.textContent = copy.saving;
     let d;
     try {
@@ -398,6 +402,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     } catch (err) {
       const out = designErrorOutcome(err);
       if (out.dropUpload) uploaded = null;
+      if (out.resend && canResend) return RESEND;
       const field = out.fieldKey ? texts.find((t) => t.key === out.fieldKey) : undefined;
       if (field) {
         field.showServer(out.reason);
