@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"slices"
 	"strings"
@@ -80,6 +81,7 @@ type DesignView struct {
 	MockupPreviewURLExpiresAt   time.Time
 	ApprovedVersionID           string
 	OwnerToken                  string // set only on Create / Clone
+	Replayed                    bool   // Create returned the design an earlier identical request made
 	GenerationAttempts          int
 	GenerationAttemptsRemaining int
 	MaxGenerationAttempts       int
@@ -144,6 +146,10 @@ type CreateInput struct {
 	UploadID   string
 	Texts      map[string]string
 	TeeColour  *string // nil = not chosen yet (generate requires it)
+	// OwnerToken, when set, is minted by the client (base64url, 32 bytes): a retry with the same
+	// token, upload and inputs returns the design instead of upload_already_attached. Empty: the
+	// server mints one.
+	OwnerToken string
 }
 
 // PatchInput is the public patch payload (nil maps mean "omit").
@@ -176,6 +182,14 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 	if templateID == "" || uploadID == "" {
 		return DesignView{}, &DesignError{Code: DesignErrBadRequest, Message: "template_id and upload_id required"}
 	}
+	var clientHash []byte
+	if in.OwnerToken != "" {
+		h, err := HashOwnerToken(in.OwnerToken)
+		if err != nil {
+			return DesignView{}, &DesignError{Code: DesignErrBadRequest, Message: "owner_token must be 32 bytes base64url"}
+		}
+		clientHash = h
+	}
 
 	tpl, ok, err := s.Templates.GetPublishedByID(ctx, templateID)
 	if err != nil {
@@ -205,12 +219,15 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 		return DesignView{}, &DesignError{Code: DesignErrUploadUnavailable, Message: "upload missing or not a source"}
 	}
 	if asset.OwnerRef != "" {
-		return DesignView{}, &DesignError{Code: DesignErrUploadAlreadyAttached, Message: "upload already attached"}
+		return s.replayCreate(ctx, asset.OwnerRef, in.OwnerToken, tpl.ID, uploadID, texts, teeColour)
 	}
 
-	token, hash, err := MintOwnerToken()
-	if err != nil {
-		return DesignView{}, fmt.Errorf("design: mint token: %w", err)
+	token, hash := in.OwnerToken, clientHash
+	if token == "" {
+		token, hash, err = MintOwnerToken()
+		if err != nil {
+			return DesignView{}, fmt.Errorf("design: mint token: %w", err)
+		}
 	}
 	now := s.Clock.Now().UTC()
 	id := s.IDs.New()
@@ -230,13 +247,58 @@ func (s *DesignService) Create(ctx context.Context, in CreateInput) (DesignView,
 	}
 	if err := s.Designs.CreateBound(ctx, d, assetDeleteAfter); err != nil {
 		if errors.Is(err, ports.ErrAssetBindConflict) {
-			return DesignView{}, &DesignError{Code: DesignErrUploadAlreadyAttached, Message: "upload already attached"}
+			return s.replayAfterBindConflict(ctx, in.OwnerToken, tpl.ID, uploadID, texts, teeColour)
 		}
 		return DesignView{}, fmt.Errorf("design: create: %w", err)
 	}
 	// After commit the plaintext token must still reach the client even if preview lookup fails.
 	view := s.createCloneView(ctx, d, now)
 	view.OwnerToken = token
+	return view, nil
+}
+
+func errUploadAttached() error {
+	return &DesignError{Code: DesignErrUploadAlreadyAttached, Message: "upload already attached"}
+}
+
+// replayAfterBindConflict handles a create that lost the bind to a racing request: the upload
+// now has an owner, which may be that request's design.
+func (s *DesignService) replayAfterBindConflict(ctx context.Context, token, templateID, uploadID string, texts map[string]string, teeColour string) (DesignView, error) {
+	if token == "" {
+		return DesignView{}, errUploadAttached()
+	}
+	asset, ok, err := s.Assets.GetByID(ctx, uploadID)
+	if err != nil {
+		return DesignView{}, fmt.Errorf("design: asset after bind conflict: %w", err)
+	}
+	if !ok || asset.OwnerRef == "" {
+		return DesignView{}, errUploadAttached()
+	}
+	return s.replayCreate(ctx, asset.OwnerRef, token, templateID, uploadID, texts, teeColour)
+}
+
+// replayCreate returns the design that owns the upload when the request proves it is a retry of
+// the one that made it: the same client token (checked against the stored hash) and the same
+// template, upload, validated texts and tee colour. Anything else is upload_already_attached, so a
+// retry never reveals whether, or to whom, the upload belongs.
+func (s *DesignService) replayCreate(ctx context.Context, designID, token, templateID, uploadID string, texts map[string]string, teeColour string) (DesignView, error) {
+	if token == "" {
+		return DesignView{}, errUploadAttached()
+	}
+	d, now, err := s.loadAuthorized(ctx, designID, token)
+	if err != nil {
+		var de *DesignError
+		if errors.As(err, &de) {
+			return DesignView{}, errUploadAttached()
+		}
+		return DesignView{}, err
+	}
+	if d.TemplateID != templateID || d.SourceAssetID != uploadID || d.TeeColour != teeColour || !maps.Equal(d.Texts, texts) {
+		return DesignView{}, errUploadAttached()
+	}
+	view := s.createCloneView(ctx, d, now)
+	view.OwnerToken = token
+	view.Replayed = true
 	return view, nil
 }
 
