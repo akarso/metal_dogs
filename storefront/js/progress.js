@@ -229,8 +229,8 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   }
 
   // generate starts a job with key, stored first so a reload resumes this request, not a new one.
-  // rechecked: as for resume. from: the ready design this start replaces; a start refused for
-  // the cooldown or the limit then goes back to its artwork, which is still approvable.
+  // rechecked: as for resume. from: set when this start replaces ready artwork; a start refused
+  // for the cooldown or the limit then goes back to that artwork, which is still approvable.
   async function generate(key, attempt = 0, rechecked = false, from = null) {
     store.update({ generateKey: key, jobId: "" });
     working(copy.genStarting);
@@ -255,10 +255,9 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
         }
         if (err.code === "conflict") store.update({ generateKey: "", jobId: "" });
         resume(0, true);
-      } else if (from && err instanceof ApiError && err.code === "cooldown") {
-        showReady({ ...from, retryAfter: err.retryAfter || from.retryAfter });
-      } else if (from && err instanceof ApiError && err.code === "limit_reached") {
-        showReady({ ...from, attemptsRemaining: 0 });
+      } else if (from && err instanceof ApiError && (err.code === "cooldown" || err.code === "limit_reached")) {
+        // Back to the artwork, read afresh: new links, the real attempts left and cooldown.
+        resume();
       } else if (err instanceof ApiError && err.code === "cooldown") {
         showRetry(copy.genFailedHeading, copy.genCooldown, err.retryAfter, () => generate(key));
       } else if (err instanceof ApiError && err.code === "limit_reached") {

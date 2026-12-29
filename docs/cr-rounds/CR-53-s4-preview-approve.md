@@ -78,7 +78,7 @@ Deferred (minor): signing failures are still dropped without a server log line (
 Third PR review (2026-12-29): no blockers, no major concerns. Minors fixed, each with a test that failed first:
 
 - **Regenerate from "Tej grafiki nie da się zatwierdzić"** starts at once. The server refused that artwork, so there is nothing to protect.
-- **A refused regenerate goes back to the artwork.** If the server answers `cooldown` after the confirmation, the page returns to the ready view with the countdown on the regenerate button. On `limit_reached` it returns without the button. "Zmień zdjęcie" is not offered, because it would throw away approvable artwork.
+- **A refused regenerate goes back to the artwork.** On `cooldown` or `limit_reached` after the confirmation, the page reads the design again: fresh links, the real attempts left and the server's cooldown (counted down on the regenerate button). This is the fourth review's simplification: the first version rebuilt the view from the design read before the attempt, whose links had usually expired. "Zmień zdjęcie" is not offered, because it would throw away approvable artwork.
 - **A failed approve checks that its view is still shown**, so it writes nothing into a view a refresh handed over to.
 - **`artworkLoaded()` is false once the pictures are cleared.**
 - **Tests:** a regenerated result loads in a different `<img>` element (pins the earlier fix with a real new link). The page smoke now regenerates once from the ready view: it waits out the cooldown, confirms, and checks the new picture is a new element.

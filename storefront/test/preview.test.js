@@ -382,7 +382,11 @@ test("a regenerate refused for the cooldown goes back to the artwork, counting d
   await f.click("regenerate");
   await f.click("regenerate-confirm");
   await f.settle(f.calls.generate[0], server(429, "cooldown", { retryAfter: 7 }));
+  // One read of the design: fresh links, the real attempt count and the server's cooldown.
+  assert.equal(f.calls.design.length, 2, "rebuilt from the design read before the attempt");
+  await f.settle(f.calls.design[1], design("preview_ready", { retryAfter: 7, artworkUrl: "/media/signed/art-fresh" }));
   assert.equal(text(f, "progress-heading"), copy.genReadyHeading);
+  assert.equal(f.$("preview-artwork").src, "/media/signed/art-fresh");
   assert.ok(f.$("preview-artwork"), "the artwork is gone until a reload");
   assert.equal(f.$("change-photo"), null, "offered to throw the approvable artwork away");
   assert.ok(f.$("regenerate").disabled);
@@ -395,6 +399,7 @@ test("a regenerate refused for the limit goes back to the artwork without regene
   await f.click("regenerate");
   await f.click("regenerate-confirm");
   await f.settle(f.calls.generate[0], server(429, "limit_reached"));
+  await f.settle(f.calls.design[1], design("preview_ready", { attemptsRemaining: 0 }));
   assert.equal(text(f, "progress-heading"), copy.genReadyHeading);
   assert.equal(f.$("regenerate"), null);
   assert.equal(text(f, "progress-hint"), copy.noMoreAttempts);
@@ -430,5 +435,6 @@ test("no artwork counts as loaded once the pictures are gone", async () => {
   await f.click("regenerate");
   await f.click("regenerate-confirm");
   await f.settle(f.calls.generate[0], server(429, "cooldown", { retryAfter: 7 }));
+  await f.settle(f.calls.design[1], design("preview_ready", { retryAfter: 7 }));
   assert.ok(f.$("approve").disabled, "approve enabled before the new pictures loaded");
 });
