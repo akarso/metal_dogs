@@ -19,8 +19,10 @@ export function createPreview({ fresh, isAlive }) {
   status.id = "preview-status";
   status.setAttribute("role", "status");
   let refreshed = false; // fresh links were already fetched for the links on show
-  let busy = false; // a fetch for fresh links is under way
   let shown = false;
+  // Each show() after a clear() is a new set of pictures: a refresh answers only for its own.
+  let round = 0;
+  let busyRound = -1; // the round whose fresh links are being fetched
   let given = null; // the design last passed to show: the same one again keeps fresher links
 
   function figure(id, caption, alt) {
@@ -57,7 +59,7 @@ export function createPreview({ fresh, isAlive }) {
   }
 
   function failed() {
-    if (!shown || busy) return;
+    if (!shown || busyRound === round) return;
     if (!refreshed) {
       refresh();
       return;
@@ -67,8 +69,9 @@ export function createPreview({ fresh, isAlive }) {
   }
 
   async function refresh() {
+    const mine = round;
     refreshed = true;
-    busy = true;
+    busyRound = mine;
     status.textContent = "";
     node.replaceChildren(mockup.fig, artwork.fig);
     let s;
@@ -77,10 +80,13 @@ export function createPreview({ fresh, isAlive }) {
     } catch {
       s = null;
     }
-    busy = false;
-    if (!isAlive() || !shown) return;
-    if (s) setLinks(s);
-    else failed();
+    if (busyRound === mine) busyRound = -1;
+    if (!isAlive() || !shown || mine !== round) return; // newer pictures since: not ours
+    if (!s) return failed();
+    // Links signed within the same second come back unchanged: no new load, no second error.
+    const same = s.mockupUrl === mockup.url && s.artworkUrl === artwork.url;
+    setLinks(s);
+    if (same) failed();
   }
 
   return {
@@ -90,6 +96,7 @@ export function createPreview({ fresh, isAlive }) {
       given = s;
       if (!shown) {
         shown = true;
+        round++;
         refreshed = false;
         status.textContent = "";
         node.replaceChildren(mockup.fig, artwork.fig);
@@ -97,6 +104,7 @@ export function createPreview({ fresh, isAlive }) {
       setLinks(s);
     },
     clear() {
+      if (shown) round++;
       shown = false;
       given = null;
       node.replaceChildren();

@@ -173,13 +173,14 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
 
   // resume reads the design and continues from its status. rechecked: this read follows a 409
   // that named no job to poll; a second one then stops instead of asking again.
-  async function resume(attempt = 0, rechecked = false) {
+  // ready: what to do with a design that is still preview_ready (default: the ready view).
+  async function resume(attempt = 0, rechecked = false, ready = showReady) {
     working(copy.genStarting);
     let s;
     try {
       s = await api.getDesign(auth());
     } catch (err) {
-      if (alive) onError(err, () => resume(attempt + 1, rechecked), attempt);
+      if (alive) onError(err, () => resume(attempt + 1, rechecked, ready), attempt);
       return;
     }
     if (!alive) return;
@@ -198,7 +199,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     } else if (s.status === "approved" || s.status === "ordered") {
       showApproved(s);
     } else {
-      showReady(s);
+      ready(s);
     }
   }
 
@@ -329,7 +330,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       sending = true;
       yes.disabled = true;
       back.disabled = true;
-      setText(status, copy.approving);
+      setText(hint, copy.approving); // the status keeps saying that this is final
       let d;
       try {
         d = await api.approveDesign(auth());
@@ -337,12 +338,15 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
         if (!alive) return;
         sending = false;
         if (isGone(err)) return onError(err, () => {}, 0);
-        if (err instanceof ApiError && err.status === 409) return resume(); // moved on: follow it
+        // 409: moved on (follow it), or still ready but not approvable (the artwork is gone or
+        // incomplete): pressing again would only repeat the refusal.
+        if (err instanceof ApiError && err.status === 409) return resume(0, false, showApproveRefused);
         if (err instanceof ApiError && (err.code === "checksum_mismatch" || err.code === "payload_too_large")) return showApproveRefused(s);
         // Lost or failed: approving an approved design answers the same, so again is safe.
         yes.disabled = false;
         back.disabled = false;
-        setText(status, copy.approveFailed);
+        setText(hint, copy.approveFailed);
+        yes.focus(); // disabling it dropped focus; put it back where the customer was
         return;
       }
       if (alive) showApproved(d);

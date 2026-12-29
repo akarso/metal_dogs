@@ -107,7 +107,9 @@ test("an approve that failed keeps the confirmation with the error; again works"
   await f.click("approve");
   await f.click("approve-confirm");
   await f.settle(f.calls.approve[0], server(503, "unavailable", { versionId: "v1" }));
-  assert.equal(text(f, "progress-status"), copy.approveFailed);
+  assert.equal(text(f, "progress-status"), copy.approveConfirm, "the statement that it is final went away");
+  assert.equal(text(f, "progress-hint"), copy.approveFailed);
+  assert.equal(document.activeElement?.id, "approve-confirm", "focus lost after the failure");
   assert.ok(!f.$("approve-confirm").disabled);
   await f.click("approve-confirm");
   await f.settle(f.calls.approve[1], design("approved"));
@@ -119,7 +121,7 @@ test("an approve lost on the way keeps the confirmation and says so", async () =
   await f.click("approve");
   await f.click("approve-confirm");
   await f.settle(f.calls.approve[0], new ApiError("network", "x"));
-  assert.equal(text(f, "progress-status"), copy.approveFailed);
+  assert.equal(text(f, "progress-hint"), copy.approveFailed);
   assert.ok(f.$("approve-confirm"));
 });
 
@@ -183,4 +185,40 @@ test("the artwork sits on the tee's colour, so black ink stays visible", async (
   assert.ok(fig.classList.contains("preview-on-white"));
   const g = await ready({ teeColour: "black" });
   assert.ok(g.root.querySelectorAll("figure")[1].classList.contains("preview-on-black"));
+});
+
+test("a refresh that brings the same links again says the preview did not load", async () => {
+  // Links signed within the same second are the same string: no new load, so no second error.
+  const f = await ready();
+  f.$("preview-mockup").dispatch("error");
+  await f.settle(f.calls.design[1], design("preview_ready"));
+  assert.equal(text(f, "preview-status"), copy.previewFailed);
+  assert.ok(f.$("preview-reload"));
+});
+
+test("an approve refused while the design is still ready says it cannot be approved", async () => {
+  // The server answers 409 for a ready design whose artwork is gone or incomplete.
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], server(409, "invalid_transition"));
+  await f.settle(f.calls.design[1], design("preview_ready"));
+  assert.equal(text(f, "progress-status"), copy.approveRefused);
+  assert.equal(f.$("approve"), null, "offered the same approve again");
+  assert.ok(f.$("regenerate"));
+});
+
+test("a slow refresh from earlier pictures does not overwrite a newer generation", async () => {
+  const f = await ready();
+  f.$("preview-mockup").dispatch("error"); // design[1]: fresh links, still pending
+  await f.click("regenerate");
+  await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
+  await f.timers.advance(1000);
+  await f.settle(f.calls.job[0], { status: "succeeded", terminalReason: "", errorCode: "", retryAfter: 0 });
+  await f.settle(f.calls.design[2], design("preview_ready", { mockupUrl: "/media/signed/mock-new", artworkUrl: "/media/signed/art-new" }));
+  await f.settle(f.calls.design[1], design("preview_ready", { mockupUrl: "/media/signed/mock-old", artworkUrl: "/media/signed/art-old" }));
+  assert.equal(f.$("preview-mockup").src, "/media/signed/mock-new");
+  assert.equal(f.$("preview-artwork").src, "/media/signed/art-new");
+  f.$("preview-artwork").dispatch("error");
+  assert.equal(f.calls.design.length, 4, "the new pictures' failure was swallowed");
 });
