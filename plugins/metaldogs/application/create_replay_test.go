@@ -186,3 +186,27 @@ func TestCreate_BindConflictFromARacingRetryReplays(t *testing.T) {
 		t.Fatalf("%+v winner=%s err=%v", got, winner.ID, err)
 	}
 }
+
+// A replay answers a lost create, so its design is still the draft that create made. A design
+// that moved on was reached with its id: something else holds the token, and a create must not
+// hand it back as freshly saved.
+func TestCreate_RetryOfADesignThatMovedOnIsRefused(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, tplID, uploadID := bottomTitleDesignSvc(t, domain.TextPolicy{})
+	tok := clientToken('a')
+	created, err := svc.Create(ctx, replayInput(tplID, uploadID, tok))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mem := svc.Designs.(*bindingDesignRepo).designs
+	for _, status := range []string{domain.DesignGenerating, domain.DesignPreviewReady, domain.DesignApproved} {
+		mem.mu.Lock()
+		d := mem.byID[created.ID]
+		d.Status = status
+		mem.byID[created.ID] = d
+		mem.mu.Unlock()
+		_, err = svc.Create(ctx, replayInput(tplID, uploadID, tok))
+		assertAttached(t, err)
+	}
+}

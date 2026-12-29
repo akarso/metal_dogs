@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/akarso/shopanda/plugins/metaldogs/domain"
@@ -36,7 +37,9 @@ func TestDesigns_Create_RetryWithClientTokenReturnsTheDesign(t *testing.T) {
 		return d
 	}
 
-	if rec := post("too-short"); rec.Code != http.StatusBadRequest {
+	// The token is a bearer secret: no answer echoes a refused one.
+	padded := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{7}, 31))
+	if rec := post(padded); rec.Code != http.StatusBadRequest || strings.Contains(rec.Body.String(), padded) {
 		t.Fatalf("malformed token: %d %s", rec.Code, rec.Body.String())
 	}
 	first := post(token)
@@ -55,7 +58,9 @@ func TestDesigns_Create_RetryWithClientTokenReturnsTheDesign(t *testing.T) {
 		t.Fatalf("replay %+v, want %s", replay, created.ID)
 	}
 	other := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
-	if rec := post(other); rec.Code != http.StatusUnprocessableEntity {
+	// The page resends the photo on exactly this code; another 422 must not look like it.
+	if rec := post(other); rec.Code != http.StatusUnprocessableEntity ||
+		strings.TrimSpace(rec.Body.String()) != `{"error":"upload_already_attached"}` || strings.Contains(rec.Body.String(), other) {
 		t.Fatalf("other token %d %s", rec.Code, rec.Body.String())
 	}
 }

@@ -293,7 +293,9 @@ func (s *DesignService) replayCreate(ctx context.Context, designID, token, templ
 		}
 		return DesignView{}, err
 	}
-	if d.TemplateID != templateID || d.SourceAssetID != uploadID || d.TeeColour != teeColour || !maps.Equal(d.Texts, texts) {
+	// Only the draft the lost create made: a design that moved on was reached with its id, so
+	// something else holds the token, and the page would show it as freshly saved.
+	if d.Status != domain.DesignDraft || d.TemplateID != templateID || d.SourceAssetID != uploadID || d.TeeColour != teeColour || !maps.Equal(d.Texts, texts) {
 		return DesignView{}, errUploadAttached()
 	}
 	view := s.createCloneView(ctx, d, now)

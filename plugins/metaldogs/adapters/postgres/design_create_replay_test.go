@@ -88,7 +88,17 @@ func TestDesignCreate_ConcurrentRetriesWithOneTokenMakeOneDesign(t *testing.T) {
 			views[i], errs[i] = svc.Create(ctx, in)
 		}()
 	}
-	wg.Wait()
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	// A request that fails before CreateBound never reaches the barrier: fail, do not hang.
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatalf("creates did not finish; errors so far: %v", errs)
+	}
 	fresh := 0
 	for i := range n {
 		if errs[i] != nil {
@@ -103,6 +113,11 @@ func TestDesignCreate_ConcurrentRetriesWithOneTokenMakeOneDesign(t *testing.T) {
 	}
 	if fresh != 1 {
 		t.Fatalf("%d requests created a design, want 1", fresh)
+	}
+	// After the burst the upload is bound: a later retry takes the lookup path, not the race.
+	later, err := svc.Create(ctx, in)
+	if err != nil || later.ID != views[0].ID || !later.Replayed {
+		t.Fatalf("sequential retry %+v err=%v", later, err)
 	}
 	var count int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM metaldogs_designs WHERE source_asset_id = $1`, uploadID).Scan(&count); err != nil || count != 1 {
