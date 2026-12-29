@@ -11,11 +11,15 @@ const design = (status, extra = {}) => ({ status, attemptsRemaining: 2, retryAft
 const text = (f, id) => f.$(id)?.textContent;
 const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
 
-// ready: a reload of a design whose preview is ready.
-async function ready(extra = {}) {
+// ready: a reload of a design whose preview is ready; load: the browser loaded both pictures.
+async function ready(extra = {}, { load = true } = {}) {
   const f = await mount({ storage: memoryStorage([stored()]) });
   await f.settle(f.calls.design[0], design("preview_ready", extra));
+  if (load) loadAll(f);
   return f;
+}
+function loadAll(f) {
+  for (const id of ["preview-mockup", "preview-artwork"]) f.$(id)?.dispatch("load");
 }
 
 test("a ready design shows the tee and the artwork, labelled, with approve and regenerate", async () => {
@@ -32,7 +36,7 @@ test("a ready design shows the tee and the artwork, labelled, with approve and r
 });
 
 test("a picture whose link expired gets fresh links once, then offers to load again", async () => {
-  const f = await ready();
+  const f = await ready({}, { load: false });
   f.$("preview-mockup").dispatch("error");
   assert.equal(f.calls.design.length, 2, "did not ask for fresh links");
   await f.settle(f.calls.design[1], design("preview_ready", { mockupUrl: "/media/signed/mock-2", artworkUrl: "/media/signed/art-2" }));
@@ -189,7 +193,7 @@ test("the artwork sits on the tee's colour, so black ink stays visible", async (
 
 test("a refresh that brings the same links again says the preview did not load", async () => {
   // Links signed within the same second are the same string: no new load, so no second error.
-  const f = await ready();
+  const f = await ready({}, { load: false });
   f.$("preview-mockup").dispatch("error");
   await f.settle(f.calls.design[1], design("preview_ready"));
   assert.equal(text(f, "preview-status"), copy.previewFailed);
@@ -209,7 +213,7 @@ test("an approve refused while the design is still ready says it cannot be appro
 });
 
 test("a slow refresh from earlier pictures does not overwrite a newer generation", async () => {
-  const f = await ready();
+  const f = await ready({}, { load: false });
   f.$("preview-mockup").dispatch("error"); // design[1]: fresh links, still pending
   await f.click("regenerate");
   await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
@@ -221,4 +225,85 @@ test("a slow refresh from earlier pictures does not overwrite a newer generation
   assert.equal(f.$("preview-artwork").src, "/media/signed/art-new");
   f.$("preview-artwork").dispatch("error");
   assert.equal(f.calls.design.length, 4, "the new pictures' failure was swallowed");
+});
+
+test("approve waits until the artwork picture has loaded", async () => {
+  const f = await ready({}, { load: false });
+  assert.ok(f.$("approve").disabled, "approve before the artwork is on screen");
+  f.$("preview-mockup").dispatch("load");
+  assert.ok(f.$("approve").disabled, "the mockup alone opened approve");
+  f.$("preview-artwork").dispatch("load");
+  assert.ok(!f.$("approve").disabled);
+  await f.click("approve");
+  assert.ok(!f.$("approve-confirm").disabled);
+});
+
+test("artwork that never loads keeps approve off", async () => {
+  const f = await ready({}, { load: false });
+  f.$("preview-artwork").dispatch("error");
+  await f.settle(f.calls.design[1], design("preview_ready", { artworkUrl: "/media/signed/art-2" }));
+  f.$("preview-artwork").dispatch("error");
+  assert.equal(text(f, "preview-status"), copy.previewFailed);
+  assert.ok(f.$("approve").disabled, "approve with no artwork on screen");
+});
+
+test("a picture whose own link came back unchanged counts as failed", async () => {
+  const f = await ready({}, { load: false });
+  f.$("preview-mockup").dispatch("load");
+  f.$("preview-artwork").dispatch("error");
+  // The mockup link moved past a second boundary, the artwork link did not.
+  await f.settle(f.calls.design[1], design("preview_ready", { mockupUrl: "/media/signed/mock-2" }));
+  assert.equal(text(f, "preview-status"), copy.previewFailed);
+});
+
+test("a design without a mockup link shows the artwork alone and can be approved", async () => {
+  const f = await ready({ mockupUrl: "" }, { load: false });
+  await f.settle(f.calls.design[1], design("preview_ready", { mockupUrl: "" }));
+  assert.ok(f.$("preview-mockup").parent.hidden, "the empty mockup is still shown");
+  assert.equal(text(f, "preview-status") ?? "", "");
+  f.$("preview-artwork").dispatch("load");
+  assert.ok(!f.$("approve").disabled);
+});
+
+test("a refresh that finds the design moved on follows it", async () => {
+  const f = await ready({}, { load: false });
+  f.$("preview-artwork").dispatch("error");
+  await f.settle(f.calls.design[1], design("generating"));
+  assert.equal(f.$("approve"), null, "kept approve on a design that is generating");
+  assert.equal(f.calls.design.length, 3, "did not resume from the design");
+});
+
+test("a refresh of an expired design goes to the expired flow", async () => {
+  const f = await ready({}, { load: false });
+  f.$("preview-artwork").dispatch("error");
+  await f.settle(f.calls.design[1], server(404, "not_found"));
+  assert.equal(loadDesign(f.storage), null);
+  assert.ok(f.$("design-form"));
+});
+
+test("a rate-limited approve holds the confirm button for the wait", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], server(429, "", { retryAfter: 5 }));
+  assert.equal(text(f, "progress-hint"), copy.approveFailed);
+  assert.ok(f.$("approve-confirm").disabled, "a second press would hit the limit again");
+  await f.timers.advance(5000);
+  assert.ok(!f.$("approve-confirm").disabled);
+});
+
+test("a fault in the page during approve is logged", async () => {
+  const errors = [];
+  const orig = console.error;
+  console.error = (...a) => errors.push(a);
+  try {
+    const f = await ready();
+    await f.click("approve");
+    await f.click("approve-confirm");
+    await f.settle(f.calls.approve[0], new TypeError("boom"));
+    assert.equal(errors.length, 1);
+    assert.equal(text(f, "progress-hint"), copy.approveFailed);
+  } finally {
+    console.error = orig;
+  }
 });

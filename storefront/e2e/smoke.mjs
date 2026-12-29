@@ -295,6 +295,7 @@ async function run() {
   await waitFor("both pictures after reload", loaded, 15_000);
   await screenshot("approved");
   console.log("smoke: both pictures shown; approved after the confirmation, locked after a reload");
+  await sleep(3000); // the reload's requests and the next save share the local per-IP limit
 
   await click("#start-over");
   const second = await fillAndSave(photos.small, { dropAnswer: true });

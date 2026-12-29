@@ -65,12 +65,38 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   const hint = el("p", "hint");
   hint.id = "progress-hint";
   const actions = el("div", "progress-actions");
-  const preview = createPreview({ fresh: () => api.getDesign(auth()), isAlive: () => alive });
+  // pictured: the status of the design the pictures are shown for. Fresh links for a design that
+  // moved on (generating in another tab) or expired hand over to that flow instead.
+  let pictured = "";
+  const fresh = async () => {
+    let s;
+    try {
+      s = await api.getDesign(auth());
+    } catch (err) {
+      if (alive && isGone(err)) {
+        onError(err, () => {}, 0);
+        return null;
+      }
+      throw err;
+    }
+    if (!alive) return null;
+    if (s.status !== pictured) {
+      resume();
+      return null;
+    }
+    return s;
+  };
+  // Approve buttons (needsArtwork) are enabled only while the artwork picture is on screen.
+  const gate = (loaded) => {
+    for (const b of actions.children) if (b.needsArtwork && !b.busy) b.disabled = !loaded;
+  };
+  const preview = createPreview({ fresh, isAlive: () => alive, onArtwork: gate });
   section.append(heading, status, hint, preview.node, actions);
   root.replaceChildren(section);
 
   // view sets the texts and buttons; pictures: the design whose preview to show (else none).
   function view(headingText, statusText, hintText, buttons, { focus = false, pictures = null } = {}) {
+    pictured = pictures ? pictures.status : "";
     if (pictures) preview.show(pictures);
     else preview.clear();
     setText(heading, headingText);
@@ -79,6 +105,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     // Keep the same nodes when the buttons did not change, so focus stays where it was.
     const same = buttons.length === actions.children.length && buttons.every((b, i) => actions.children[i] === b);
     if (!same) actions.replaceChildren(...buttons);
+    gate(preview.artworkLoaded());
     if (focus) heading.focus();
   }
   function button(id, text, onClick, secondary = false) {
@@ -307,6 +334,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   function showReady(s) {
     const hintText = s.attemptsRemaining > 0 ? fill(copy.genAttemptsLeft, { n: s.attemptsRemaining }) : copy.noMoreAttempts;
     const approve = button("approve", copy.approve, () => showConfirm(s));
+    approve.needsArtwork = true; // never approve artwork the customer cannot see
     view(copy.genReadyHeading, copy.genReadyLead, hintText, [approve, ...regenerate(s), leave], { focus: true, pictures: s });
   }
 
@@ -328,6 +356,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     const yes = button("approve-confirm", copy.approveYes, async () => {
       if (sending) return;
       sending = true;
+      yes.busy = true;
       yes.disabled = true;
       back.disabled = true;
       setText(hint, copy.approving); // the status keeps saying that this is final
@@ -337,20 +366,33 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       } catch (err) {
         if (!alive) return;
         sending = false;
+        yes.busy = false;
+        if (!(err instanceof ApiError)) console.error("metaldogs customizer: approve failed", err);
         if (isGone(err)) return onError(err, () => {}, 0);
         // 409: moved on (follow it), or still ready but not approvable (the artwork is gone or
         // incomplete): pressing again would only repeat the refusal.
         if (err instanceof ApiError && err.status === 409) return resume(0, false, showApproveRefused);
         if (err instanceof ApiError && (err.code === "checksum_mismatch" || err.code === "payload_too_large")) return showApproveRefused(s);
         // Lost or failed: approving an approved design answers the same, so again is safe.
-        yes.disabled = false;
         back.disabled = false;
         setText(hint, copy.approveFailed);
+        if (err instanceof ApiError && err.status === 429) {
+          // Pressing again at once would hit the limit again: hold it for the wait.
+          yes.busy = true;
+          later(Math.max(1, err.retryAfter || 0) * 1000, () => {
+            yes.busy = false;
+            gate(preview.artworkLoaded());
+          });
+          back.focus();
+          return;
+        }
+        gate(preview.artworkLoaded());
         yes.focus(); // disabling it dropped focus; put it back where the customer was
         return;
       }
       if (alive) showApproved(d);
     });
+    yes.needsArtwork = true;
     const back = button("approve-back", copy.approveBack, () => showReady(s), true);
     view(copy.genReadyHeading, copy.approveConfirm, "", [yes, back], { pictures: s });
     back.focus(); // the pressed button is gone; the safe choice takes focus, not "Tak"

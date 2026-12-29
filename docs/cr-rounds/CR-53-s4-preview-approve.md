@@ -6,7 +6,7 @@
 
 ## What shipped
 
-- **Pictures past the CSP** (the user's call: a config list, not bytes through the shop). `plugins.metaldogs.customizer_image_hosts`, comma-separated host names, adds `https://<host>` to the page's `img-src` for each one. Only host names are allowed: lower-cased, letters, digits, dots and hyphens, at least one dot; no scheme, port, path or wildcard. With `media.storage` `s3`, read through `Host.PlatformConfig`, the list is required. A missing or invalid list keeps the page closed and logs `metaldogs.customizer_page.disabled`, as a bad preview token does. Local media signs same-origin links and needs no hosts. Which hosts: on AWS without a custom endpoint, list both forms the store signs on, `<bucket>.s3.<region>.amazonaws.com` (virtual-hosted) and `s3.<region>.amazonaws.com` (path-style, used for bucket names with dots); `amazonaws.com.cn` in `cn-*` regions. With a custom endpoint (MinIO, R2) list the endpoint's host; it must be https on port 443, because a host entry takes no port or scheme and the page drops `http:` links, so an `http://minio:9000` endpoint cannot show previews (use local media for development).
+- **Pictures past the CSP** (the user's call: a config list, not bytes through the shop). `plugins.metaldogs.customizer_image_hosts`, comma-separated host names, adds `https://<host>` to the page's `img-src` for each one. Only host names are allowed: lower-cased, letters, digits, dots and hyphens, at least one dot; no scheme, port, path or wildcard. With `media.storage` `s3`, read through `Host.PlatformConfig`, the list is required. A missing or invalid list keeps the page closed and logs `metaldogs.customizer_page.disabled`, as a bad preview token does. Local media signs same-origin links and needs no hosts. Which host: on AWS without a custom endpoint, list only the form the bucket signs on: `<bucket>.s3.<region>.amazonaws.com` (virtual-hosted, the usual case), or `s3.<region>.amazonaws.com` for a bucket name with dots (path-style; that host also serves every other bucket in the region, so prefer a dot-free name); `amazonaws.com.cn` in `cn-*` regions. With a custom endpoint (MinIO, R2) list the endpoint's host; it must be https on port 443, because a host entry takes no port or scheme and the page drops `http:` links, so an `http://minio:9000` endpoint cannot show previews (use local media for development).
 - **Preview.** "Podgląd gotowy" shows two labelled figures:
   - *Na koszulce*, the mockup, first;
   - *Grafika*, the artwork alone on the tee's colour, because it is ink on transparency.
@@ -33,7 +33,7 @@ Fresh reviewer, 2026-12-29. No critical findings. Double press, `503` after comm
 - **A `409` on approve for a design still `preview_ready`** (Important) snapped back to the ready view with no word. The server gives this answer when the artwork is gone or its metadata is incomplete. The page now shows "Tej grafiki nie da się zatwierdzić" with regenerate. A design that moved on is still followed.
 - **A slow refresh could put earlier pictures into a newer generation's view** (graded up from minor: the anti-goal is approving without having seen the artwork). Each set of pictures has its own round, a refresh answers only for its own, and a pending one no longer swallows the new pictures' failures.
 - **A failed approve hid "this is final"** (graded up: the confirmation's point). The status keeps the statement, "Zatwierdzamy…" and "Nie udało się zatwierdzić" go in the hint, and focus returns to "Tak, zatwierdzam".
-- **Host guidance** (graded up: an operator following it with a dotted bucket name or MinIO gets no pictures). The docs now list both AWS forms and the custom-endpoint limits.
+- **Host guidance** (graded up: an operator following it with a dotted bucket name or MinIO gets no pictures). The docs now say which single AWS form to list and the custom-endpoint limits.
 
 Deferred (minor):
 
@@ -42,13 +42,38 @@ Deferred (minor):
 - "Wczytaj ponownie" removes itself when pressed, which drops focus. `#preview-status` is inserted already filled, which some screen readers do not announce. The confirmation has no `aria-describedby`. S6 covers screen readers.
 - `previewUrl` checks `//` on the trimmed string, but the URL parser drops tabs and newlines (`"/\t/evil"`). The CSP still blocks any unlisted host.
 
+## PR review (2026-12-29)
+
+One blocker, fixed with tests that failed first:
+
+- **Approve with no artwork on screen** (blocker). The buttons did not know whether the pictures loaded, so a wrong `customizer_image_hosts` left "Zatwierdź" live beside "Nie udało się wczytać podglądu". Each picture now has its own state (loading, loaded, failed), and "Zatwierdź projekt" and "Tak, zatwierdzam" are enabled only while the artwork picture has loaded. The mockup does not gate approve: the artwork is what gets printed.
+
+Also fixed:
+
+- **A refresh follows the design.** If fresh links come back for a design that is no longer in the status the pictures were shown for (for example generating, started from another tab), the page resumes from the design. A `404` goes to the expired flow.
+- **Per-picture "unchanged".** A failed picture whose own link came back the same is failed, whatever the other link did.
+- **A missing mockup link** after a refresh hides the mockup instead of showing the failure for good; the server omits it when the job has none.
+- **`429` on approve** holds "Tak, zatwierdzam" for `retry_after` (at least 1 s). A fault in the page during approve is logged with `console.error`.
+- **Host advice:** list only the form the bucket signs on; the path-style host lets in every bucket in the region.
+
+Not changed:
+
+- **Logging signing failures** would not catch a wrong host. S3 presigning is computed locally and succeeds for any host setting; it is the browser's CSP that blocks the picture.
+
+Moved to ROADMAP O4 as hard gates before `customizer_public`:
+
+- **Approve pinned to the artwork shown.** Two tabs on one design (a duplicated tab copies `sessionStorage`): regenerate in one, approve in the other, and the server approves the newer artwork. Fixing it changes the approve contract: the design answer names its artwork and approve sends it back, `409` on a mismatch.
+- **Check the image host.** A health check that signs a probe key and compares its host with `customizer_image_hosts`. Until then, one smoke against an https S3 endpoint before turning the page on.
+
+Deferred (minor): no reserved size for the pictures (the buttons move as they load); "Zacznij od nowa" on the approved view drops the owner token, which is fine until S5 needs the design for the cart. Regenerate has no confirmation; that is a product call, raised with the owner.
+
 ## Verification
 
 | Item | Result |
 | --- | --- |
 | Go | `settings_test.go`: host list parsed and lower-cased, ten malformed values refused. `customizer_page_test.go`: CSP with and without hosts, on the page response. `customizer_routes_test.go`: S3 without hosts closes the page and logs; S3 with hosts and local media open it; a bad host closes it |
 | Page | `node --test`:<br>- preview links (https or same-origin only), tee colour, approve request;<br>- `preview.test.js` covers the two labelled pictures, one refresh then "Wczytaj ponownie", missing links, regenerate countdown and new key, no attempts left, confirm and back, one approve on a double press, approved view, `503` and network keep the confirmation, `409` follows the design, `422` offers regenerate, `404` expired, reload of approved and ordered, and the artwork frame colour |
-| Page smoke | 2026-12-29 against `./app dev` (local media, fake provider), and again after the review fixes: both pictures load (`naturalWidth > 0`), approve through the confirmation, approved view without approve or regenerate after a reload. The earlier steps still pass |
+| Page smoke | 2026-12-29 against `./app dev` (local media, fake provider), and again after the final-review and PR-review fixes: both pictures load (`naturalWidth > 0`), approve through the confirmation, approved view without approve or regenerate after a reload. The earlier steps still pass |
 
 ## Notes
 
