@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { encodePNG } from "./png.mjs";
+import { copy } from "../js/copy.pl.js";
 
 const base = (process.env.MD_E2E_BASE_URL ?? "http://localhost:8080").replace(/\/$/, "");
 const token = process.env.MD_E2E_PREVIEW_TOKEN ?? "";
@@ -122,7 +123,7 @@ async function waitFor(what, expression, ms = STEP_MS) {
     if (await evaluate(`Boolean(${expression})`)) return;
     await sleep(100);
   }
-  const status = await evaluate(`[document.querySelector(".form-status")?.textContent ?? "", document.querySelector("#saved") ? "saved panel shown" : "", document.querySelector(".form-body")?.disabled ? "form locked" : ""].filter(Boolean).join("; ")`);
+  const status = await evaluate(`[document.querySelector(".form-status")?.textContent ?? "", document.querySelector("#progress") ? "progress shown" : "", document.querySelector(".form-body")?.disabled ? "form locked" : ""].filter(Boolean).join("; ")`);
   throw new Error(`timed out waiting for ${what}${status ? ` (form status: ${status})` : ""}`);
 }
 
@@ -189,7 +190,7 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLoc
     await send("Fetch.disable", {});
     await waitFor("the no-connection message", `document.querySelector(".form-status")?.textContent !== "" && !document.querySelector("#save-design").disabled`);
     await click("#design-form button[type=submit]");
-    await waitFor("the saved panel after the retry", `document.querySelector("#saved")`);
+    await waitFor("the progress after the retry", `document.querySelector("#progress")`);
     const saved = await evaluate(`JSON.parse(sessionStorage.getItem("metaldogs.design.v1") ?? "null")`);
     if (saved?.designId !== lost.id) throw new Error(`retry saved ${saved?.designId}, want the design whose answer was lost (${lost.id})`);
     return saved;
@@ -204,7 +205,7 @@ async function fillAndSave(photo, { name = "Burek", expectSaved = true, checkLoc
     await send("Fetch.disable", {});
   }
   if (!expectSaved) return null;
-  await waitFor("the saved panel", `document.querySelector("#saved")`);
+  await waitFor("the progress view", `document.querySelector("#progress")`);
   const saved = await evaluate(`JSON.parse(sessionStorage.getItem("metaldogs.design.v1") ?? "null")`);
   if (!saved?.designId || !saved?.ownerToken) throw new Error("no saved design in sessionStorage");
   return saved;
@@ -226,8 +227,11 @@ async function run() {
     if (msg.method === "Log.entryAdded" && msg.params.entry.level === "error") {
       const e = msg.params.entry;
       // The blocked-name step expects one 422 from create-design; Chrome logs it as an error.
-      // The lost-answer step cuts one create-design response on purpose.
-      const expected = e.source === "network" && e.url?.endsWith("/api/customizer/designs") && (e.text.includes("422") || e.text.includes("ERR_CONNECTION_RESET"));
+      // The lost-answer step cuts one create-design response on purpose, and the mid-job reload
+      // cuts one job poll.
+      const savePath = e.url?.endsWith("/api/customizer/designs");
+      const pollPath = e.url?.includes("/api/customizer/generation-jobs/");
+      const expected = e.source === "network" && ((savePath && (e.text.includes("422") || e.text.includes("ERR_CONNECTION_RESET"))) || (pollPath && e.text.includes("ERR_CONNECTION_RESET")));
       if (!expected) problems.push(`log: ${e.text}${e.url ? ` (${e.url})` : ""}`);
     }
   });
@@ -256,18 +260,45 @@ async function run() {
   const first = await fillAndSave(photos.big, { checkLocked: true });
   console.log(`smoke: saved design ${first.designId} (3000×2000 photo, shrunk in the browser)`);
 
-  // A reload keeps the saved panel for the chosen template. Wait first: one page load is about
-  // a dozen requests, and the local .env rate limit (10/s, burst 20 per IP) would refuse a
-  // reload this soon with 429; a person does not reload that fast.
+  // Reload in the middle of generation: hold the first job poll, drop it, reload. The page must
+  // resume the same job (S3), not start another attempt. Wait before the reload: one page load
+  // is about a dozen requests, and the local .env rate limit (10/s, burst 20 per IP) would
+  // refuse a reload this soon with 429; a person does not reload that fast.
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/customizer/generation-jobs/*", requestStage: "Request" }] });
+  const firstPoll = await held(15_000);
+  await screenshot("generating");
+  const remaining = () => evaluate(`fetch("/api/customizer/designs/" + ${JSON.stringify(first.designId)}, { headers: { Authorization: "Bearer " + ${JSON.stringify(first.ownerToken)} } }).then((r) => r.json()).then((d) => d.generation_attempts_remaining)`);
+  const before = await remaining();
+  await send("Fetch.failRequest", { requestId: firstPoll, errorReason: "ConnectionReset" });
+  await send("Fetch.disable", {});
   await sleep(3000);
   await send("Page.reload", {});
-  await waitFor("the saved panel after reload", `document.querySelector("#saved")`);
-  await screenshot("saved");
+  await waitFor("the ready view after reload", `document.querySelector("#progress-heading")?.textContent === ${JSON.stringify(copy.genReadyHeading)}`, 60_000);
+  await screenshot("ready");
+  const after = await remaining();
+  if (typeof before !== "number" || after !== before) throw new Error(`the reload spent another attempt: ${before} left before, ${after} after`);
+  console.log("smoke: generation finished after a reload mid-job, on one attempt");
 
   await click("#start-over");
   const second = await fillAndSave(photos.small, { dropAnswer: true });
   if (second.designId === first.designId) throw new Error("start over reused the first design");
   console.log(`smoke: saved design ${second.designId} (512×512 photo, sent as is; answer lost once, the retry got the same design)`);
+
+  // A failed generation: answer the first job poll with a failed job (the fake provider cannot
+  // be told to fail). The page must word it and offer another try.
+  await send("Fetch.enable", { patterns: [{ urlPattern: "*/api/customizer/generation-jobs/*", requestStage: "Request" }] });
+  const poll = await held(15_000);
+  const failedJob = { id: "smoke", design_id: second.designId, status: "failed", attempt: 1, error_code: "not_monochrome", terminal_reason: "validation_failed", retry_after: 0 };
+  await send("Fetch.fulfillRequest", {
+    requestId: poll,
+    responseCode: 200,
+    responseHeaders: [{ name: "Content-Type", value: "application/json" }],
+    body: Buffer.from(JSON.stringify(failedJob)).toString("base64"),
+  });
+  await send("Fetch.disable", {});
+  await waitFor("the failure view", `document.querySelector("#progress-status")?.textContent === ${JSON.stringify(copy.genFailedArtwork)} && document.querySelector("#retry-generate")`, 15_000);
+  await screenshot("failed");
+  console.log("smoke: a failed job shows its reason and another try");
 
   if (problems.length > 0) throw new Error(`page problems:\n  ${problems.join("\n  ")}`);
 }

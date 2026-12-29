@@ -273,7 +273,8 @@ h2 {
 
 .design-form input:focus-visible,
 .design-form select:focus-visible,
-.saved:focus-visible {
+.progress:focus-visible,
+.progress h2:focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 2px;
 }
@@ -329,12 +330,24 @@ h2 {
   cursor: progress;
 }
 
-.saved {
+.progress {
   margin-top: 1rem;
 }
 
-.saved h2 {
+.progress h2 {
   margin-top: 0;
+}
+
+.progress-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1rem;
+}
+
+.progress-actions .button:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 
 @media (min-width: 560px) {

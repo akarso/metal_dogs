@@ -4,9 +4,10 @@ import { copy, teeLabels } from "./copy.pl.js";
 import { badgesFor } from "./catalog.js";
 import { validateText, textLength } from "./texts.js";
 import { preparePhoto } from "./photo.js";
-import { uploadPhoto, createDesign } from "./api.js";
+import { uploadPhoto, createDesign, startGeneration, getJob, getDesign, patchDesignPhoto, ApiError } from "./api.js";
 import { uploadErrorKey, designErrorOutcome, fieldMessage } from "./errors.js";
-import { loadDesign, saveDesign, clearDesign } from "./state.js";
+import { loadDesign, saveDesign, clearDesign, loadPending, savePending, clearPending } from "./state.js";
+import { mountProgress } from "./progress.js";
 import { newOwnerToken } from "./token.js";
 
 const OTHER = "__other__";
@@ -29,15 +30,34 @@ function savedFor(storage, templateId) {
   return d && d.templateId === templateId ? d : null;
 }
 
-const defaultApi = { preparePhoto, uploadPhoto, createDesign };
+const defaultApi = { preparePhoto, uploadPhoto, createDesign, startGeneration, getJob, getDesign, patchDesignPhoto };
+const defaultTimers = { setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: (t) => globalThis.clearTimeout(t) };
 
-// mountForm renders the form, or the saved panel when this tab already saved a design for the
-// template. onBusy(true|false) tells the page a save or photo is in progress, so it can lock the
-// design choice. destroy() empties root; work still in flight then stores nothing. api is
-// replaced in tests only.
-export function mountForm(root, template, { storage, onBusy = () => {}, api = defaultApi }) {
+// mountForm renders, for the chosen template: the progress of the design this tab saved (S3), or
+// a pending save replayed after a reload (C3b), or the form. onBusy(true|false) tells the page a
+// save or photo is in progress, so it can lock the design choice. destroy() empties root; work
+// still in flight then stores nothing. api, timers, now, random and newKey are replaced in tests.
+export function mountForm(
+  root,
+  template,
+  { storage, onBusy = () => {}, api = defaultApi, timers = defaultTimers, now = Date.now, random = Math.random, newKey = () => crypto.randomUUID() },
+) {
   let alive = true;
   let busy = false;
+  let progress = null;
+  // The saved design, page memory first (storage may throw or hold an older one).
+  const store = {
+    get: () => memorySaved ?? loadDesign(storage),
+    update(patch) {
+      memorySaved = { ...store.get(), ...patch };
+      saveDesign(storage, memorySaved);
+    },
+    clear() {
+      memorySaved = null;
+      clearDesign(storage);
+      clearPending(storage);
+    },
+  };
   const ctx = {
     storage,
     api,
@@ -46,40 +66,73 @@ export function mountForm(root, template, { storage, onBusy = () => {}, api = de
       busy = on;
       onBusy(on);
     },
+    saved(d) {
+      memorySaved = { designId: d.designId, ownerToken: d.ownerToken, templateId: template.id, jobId: "", generateKey: "" };
+      saveDesign(storage, memorySaved);
+      clearPending(storage);
+      showProgress(true);
+    },
   };
-  const show = () => {
-    if (!alive) return;
-    if (savedFor(storage, template.id)) renderSaved(root, storage, show);
-    else renderForm(root, template, ctx, show);
-  };
-  show();
+  function showForm(message = "") {
+    progress?.destroy();
+    progress = null;
+    renderForm(root, template, ctx, message);
+  }
+  function showProgress(autoStart) {
+    progress?.destroy();
+    progress = mountProgress(root, {
+      store,
+      api,
+      timers,
+      now,
+      random,
+      newKey,
+      autoStart,
+      onStartOver: () => {
+        if (!alive) return;
+        showForm();
+        root.querySelector("input, select, button")?.focus();
+      },
+      onGone: () => {
+        if (alive) showForm(copy.designGone);
+      },
+      changePhoto: (d, slot) => changePhotoInto(slot, template, d, api, () => alive, ctx.setPageBusy),
+    });
+  }
+  // A save whose answer was lost before a reload: the same token and upload get its design back.
+  async function replayPending(p) {
+    const note = el("p", "form-status", copy.resuming);
+    note.setAttribute("role", "status");
+    root.replaceChildren(note);
+    let d;
+    try {
+      d = await api.createDesign({ templateId: p.templateId, uploadId: p.uploadId, texts: p.texts, teeColour: p.teeColour, ownerToken: p.ownerToken });
+    } catch (err) {
+      if (!alive) return;
+      const offline = err instanceof ApiError && err.kind === "network";
+      if (!offline) clearPending(storage); // refused: this save cannot be finished
+      showForm(offline ? copy.errorNetwork : "");
+      return;
+    }
+    if (alive) ctx.saved(d);
+  }
+  const d = savedFor(storage, template.id);
+  if (d) {
+    clearPending(storage); // a stored design wins: its save is done, never replay it
+    showProgress(false);
+  } else {
+    const p = loadPending(storage);
+    if (p && p.templateId === template.id) replayPending(p);
+    else showForm();
+  }
   return {
     destroy() {
       alive = false;
+      progress?.destroy();
       if (busy) ctx.setPageBusy(false);
       root.replaceChildren();
     },
   };
-}
-
-function renderSaved(root, storage, show) {
-  const section = el("section", "saved");
-  section.id = "saved";
-  section.tabIndex = -1;
-  section.setAttribute("aria-labelledby", "saved-heading");
-  const h = el("h2", "", copy.savedHeading);
-  h.id = "saved-heading";
-  const again = el("button", "button button-secondary", copy.startOver);
-  again.type = "button";
-  again.id = "start-over";
-  again.addEventListener("click", () => {
-    clearDesign(storage);
-    memorySaved = null;
-    show();
-    root.querySelector("input, select, button")?.focus();
-  });
-  section.append(h, el("p", "hint", copy.savedLead), again);
-  root.replaceChildren(section);
 }
 
 // A field's error and counter nodes, linked to its control for screen readers.
@@ -268,7 +321,7 @@ function photoField(template, onPicked) {
   };
 }
 
-function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show) {
+function renderForm(root, template, { storage, api, isAlive, setPageBusy, saved }, message) {
   const form = el("form", "design-form");
   form.id = "design-form";
   form.noValidate = true;
@@ -398,9 +451,13 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
   async function create(values, { canResend }) {
     status.textContent = copy.saving;
     let d;
+    const request = { templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value(), ownerToken: uploaded.ownerToken };
+    // Kept until this save succeeds or is refused, so a reload after a lost answer can replay it.
+    savePending(storage, request);
     try {
-      d = await api.createDesign({ templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value(), ownerToken: uploaded.ownerToken });
+      d = await api.createDesign(request);
     } catch (err) {
+      if (!(err instanceof ApiError && err.kind === "network")) clearPending(storage);
       const out = designErrorOutcome(err);
       if (out.dropUpload) uploaded = null;
       if (out.resend && canResend) return RESEND;
@@ -419,13 +476,12 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     // Closed meanwhile (cannot happen while the page honours onBusy): store nothing, so a newer
     // design is never replaced. The design stays on the server, unreachable: say so, without ids.
     if (!isAlive()) {
+      clearPending(storage);
       console.warn("metaldogs customizer: a design saved after its form was closed was not kept");
       return;
     }
-    memorySaved = { ...d, templateId: template.id };
-    saveDesign(storage, memorySaved);
-    show();
-    root.querySelector("#saved")?.focus();
+    saved(d);
+    root.querySelector("#progress")?.focus();
   }
 
   form.addEventListener("submit", (e) => {
@@ -438,5 +494,114 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
   body.append(tee.node, ...texts.map((t) => t.node), photoUI.node);
   form.append(body, progress, status, save);
   setBusy(false);
+  status.textContent = message;
   root.replaceChildren(form);
+}
+
+// changePhotoInto renders a photo picker into slot (S3 "Zmień zdjęcie"): prepare, upload, then
+// PATCH the design's photo. Resolves {retryAfter} (the design's cooldown) once the design took
+// it, false on "Anuluj". An upload that worked is reused when only the PATCH failed. setPageBusy
+// locks the template choice while a photo is prepared or sent, as the S2 form does.
+function changePhotoInto(slot, template, design, api, isAlive, setPageBusy) {
+  return new Promise((resolve) => {
+    let photo = null;
+    let uploaded = null; // {photo, uploadId}
+    let busy = false;
+    const status = el("p", "form-status");
+    status.id = "photo-status";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    const progress = document.createElement("progress");
+    progress.max = 1;
+    progress.hidden = true;
+    progress.setAttribute("aria-label", copy.uploading);
+    const send = el("button", "button", copy.photoSend);
+    send.type = "button";
+    send.id = "photo-send";
+    const cancel = el("button", "button button-secondary", copy.photoCancel);
+    cancel.type = "button";
+    cancel.id = "photo-cancel";
+    const setBusy = (on) => {
+      busy = on;
+      send.disabled = on;
+      cancel.disabled = on;
+      setPageBusy(on);
+    };
+    const ui = photoField(template, async (file) => {
+      if (busy) return;
+      ui.setError("");
+      status.textContent = copy.preparing;
+      setBusy(true);
+      let prepared;
+      try {
+        prepared = await api.preparePhoto(file);
+      } catch {
+        prepared = { error: "unreadable" };
+      }
+      if (!isAlive()) return;
+      setBusy(false);
+      status.textContent = "";
+      if (prepared.error) {
+        photo = null;
+        ui.clearPreview();
+        ui.setError(copy[prepared.error === "too_small" ? "photoTooSmall" : "photoUnreadable"]);
+        return;
+      }
+      photo = prepared;
+      ui.showPreview(prepared.dataUrl);
+    });
+    send.addEventListener("click", async () => {
+      if (busy) return;
+      if (!photo) {
+        ui.setError(copy.photoMissing);
+        ui.focus();
+        return;
+      }
+      setBusy(true);
+      try {
+        if (!uploaded || uploaded.photo !== photo) {
+          status.textContent = copy.uploading;
+          progress.hidden = false;
+          const sending = photo;
+          const res = await api.uploadPhoto(sending.blob, {
+            onProgress: (f) => {
+              progress.value = f;
+            },
+            filename: sending.blob.type === "image/png" ? "photo.png" : "photo.jpg",
+          });
+          uploaded = { photo: sending, uploadId: res.uploadId };
+        }
+      } catch (err) {
+        if (!isAlive()) return;
+        const key = uploadErrorKey(err);
+        if (photoFieldKeys.has(key)) ui.setError(copy[key]);
+        status.textContent = photoFieldKeys.has(key) ? copy.fixErrors : copy[key];
+        progress.hidden = true;
+        setBusy(false);
+        return;
+      }
+      if (!isAlive()) return; // closed meanwhile: keep the design's photo as it was
+      progress.hidden = true;
+      status.textContent = copy.saving;
+      let patched;
+      try {
+        patched = await api.patchDesignPhoto({ designId: design.designId, ownerToken: design.ownerToken, uploadId: uploaded.uploadId });
+      } catch (err) {
+        if (!isAlive()) return;
+        const network = err instanceof ApiError && err.kind === "network";
+        status.textContent = network ? copy.errorNetwork : copy.saveFailed;
+        if (err instanceof ApiError && err.code === "upload_unavailable") uploaded = null;
+        setBusy(false);
+        return;
+      }
+      if (!isAlive()) return;
+      setBusy(false);
+      resolve({ retryAfter: patched?.retryAfter || 0 });
+    });
+    cancel.addEventListener("click", () => {
+      if (!busy) resolve(false);
+    });
+    slot.replaceChildren(ui.node, progress, status, send, cancel);
+    ui.focus();
+  });
 }

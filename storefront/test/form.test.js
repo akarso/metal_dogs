@@ -1,94 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fakeDocument, isDisabled } from "./fakedom.js";
+import { isDisabled } from "./fakedom.js";
+import { mount, filled, flush, deferred, memoryStorage, server } from "./harness.js";
 import { ApiError } from "../js/api.js";
 import { copy } from "../js/copy.pl.js";
 import { DESIGN_KEY, loadDesign } from "../js/state.js";
-
-const template = {
-  id: "t1",
-  teeColours: ["black"],
-  photoRequirements: {},
-  textFields: [{ key: "dog_name", role: "top_name", maxLength: 12, allowedCharset: "latin_polish", options: [], allowCustom: false }],
-};
-
-const flush = async () => {
-  for (let i = 0; i < 5; i++) await new Promise((r) => setImmediate(r));
-};
-
-function deferred() {
-  let resolve;
-  let reject;
-  const promise = new Promise((res, rej) => {
-    resolve = res;
-    reject = rej;
-  });
-  return { promise, resolve, reject };
-}
-
-const memoryStorage = (entries = []) => {
-  const m = new Map(entries);
-  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k), map: m };
-};
-
-const server = (status, code = "", extra = {}) => new ApiError("server", "x", undefined, { status, code, ...extra });
-
-let instance = 0;
-
-// mount renders a fresh form.js (its page memory included) against the fake DOM and a fake API
-// whose every call waits until the test settles it.
-async function mount({ storage = memoryStorage(), prepare } = {}) {
-  globalThis.document = fakeDocument();
-  const { mountForm } = await import(`../js/form.js?case=${++instance}`);
-  const calls = { upload: [], create: [], prepare: [] };
-  const api = {
-    preparePhoto:
-      prepare ??
-      (async () => ({ blob: { type: "image/jpeg" }, dataUrl: `data:,p${calls.prepare.push(1)}`, width: 800, height: 800 })),
-    uploadPhoto: (blob) => {
-      const d = deferred();
-      calls.upload.push({ blob, ...d });
-      return d.promise;
-    },
-    createDesign: (body) => {
-      const d = deferred();
-      calls.create.push({ body, ...d });
-      return d.promise;
-    },
-  };
-  const busy = [];
-  const root = document.createElement("div");
-  const handle = mountForm(root, template, { storage, api, onBusy: (on) => busy.push(on) });
-  const $ = (id) => root.querySelector(`#${id}`);
-  const status = () => root.querySelector(".form-status")?.textContent;
-  const typeName = (v) => {
-    $("field-dog_name").value = v;
-    $("field-dog_name").dispatch("input");
-  };
-  const pickPhoto = async () => {
-    const input = $("photo-gallery");
-    input.files = [{ name: "dog.jpg" }];
-    input.dispatch("change");
-    await flush();
-  };
-  const submit = async () => {
-    $("design-form").dispatch("submit");
-    await flush();
-  };
-  const settle = async (call, value) => {
-    if (value instanceof Error) call.reject(value);
-    else call.resolve(value);
-    await flush();
-  };
-  return { root, handle, calls, busy, storage, $, status, typeName, pickPhoto, submit, settle };
-}
-
-async function filled(opts) {
-  const f = await mount(opts);
-  f.typeName("Rex");
-  await f.pickPhoto();
-  return f;
-}
 
 test("a server text error shows at its field; fixing it reuses the upload", async () => {
   const f = await filled();
@@ -104,8 +20,9 @@ test("a server text error shows at its field; fixing it reuses the upload", asyn
   assert.equal(f.calls.upload.length, 1, "the photo was uploaded again");
   assert.equal(f.calls.create[1].body.uploadId, "u1");
   await f.settle(f.calls.create[1], { designId: "d1", ownerToken: "tok" });
-  assert.ok(f.root.querySelector("#saved"));
-  assert.deepEqual(loadDesign(f.storage), { designId: "d1", ownerToken: "tok", templateId: "t1" });
+  assert.ok(f.root.querySelector("#progress"));
+  assert.equal(f.calls.generate.at(-1).body.key, "key-1", "saving starts generation");
+  assert.deepEqual(loadDesign(f.storage), { designId: "d1", ownerToken: "tok", templateId: "t1", jobId: "", generateKey: "key-1" });
 });
 
 test("an expired upload, or one already in a design, is sent again on the next save", async () => {
@@ -270,7 +187,8 @@ test("a lost answer then a changed text saves in one click, with a new upload", 
   assert.equal(f.calls.create[2].body.uploadId, "u2");
   assert.notEqual(f.calls.create[2].body.ownerToken, f.calls.create[1].body.ownerToken);
   await f.settle(f.calls.create[2], { designId: "d2", ownerToken: f.calls.create[2].body.ownerToken });
-  assert.ok(f.root.querySelector("#saved"));
+  assert.ok(f.root.querySelector("#progress"));
+  assert.equal(f.calls.generate.at(-1).body.key, "key-1", "saving starts generation");
 });
 
 test("upload_already_attached twice in one save stops with a message", async () => {

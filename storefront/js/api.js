@@ -1,7 +1,7 @@
 // Same-origin customizer API. All network access goes through fetchFn (injected in tests).
 
 export class ApiError extends Error {
-  constructor(kind, message, cause, { status = 0, code = "", field = "", reason = "" } = {}) {
+  constructor(kind, message, cause, { status = 0, code = "", field = "", reason = "", retryAfter = 0, jobId = "" } = {}) {
     super(message, cause === undefined ? undefined : { cause });
     this.name = "ApiError";
     /** @type {"network" | "server"} */
@@ -10,13 +10,15 @@ export class ApiError extends Error {
     this.code = code; // the body's "error" code, "" when the body had none
     this.field = field;
     this.reason = reason;
+    this.retryAfter = retryAfter; // seconds: JSON retry_after, else the Retry-After header; 0 when absent
+    this.jobId = jobId; // generate: the active or prior job, when the server names it
   }
 }
 
 const str = (v) => (typeof v === "string" ? v : "");
 
 // A stalled API or proxy must end in the error state (with retry), never an endless "loading".
-export const LIST_TIMEOUT_MS = 10_000;
+export const REQUEST_TIMEOUT_MS = 10_000;
 
 // AbortSignal.timeout needs Safari 16 / Chrome 103; the page supports Safari 15.4 / Chrome 93,
 // so fall back to an AbortController with the same TimeoutError reason.
@@ -67,7 +69,7 @@ function toTemplate(dto) {
   };
 }
 
-export async function listTemplates(fetchFn = globalThis.fetch, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+export async function listTemplates(fetchFn = globalThis.fetch, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const timeout = timeoutSignal(timeoutMs);
   try {
     return await fetchTemplates(fetchFn, timeout.signal);
@@ -105,14 +107,18 @@ async function fetchTemplates(fetchFn, signal) {
 }
 
 // The error fields of a JSON error body; a body that is not JSON (a proxy page) gives none.
-function errorFields(status, body) {
+function errorFields(status, body, headers) {
   return {
     status,
     code: str(body?.error),
     field: str(body?.field),
     reason: str(body?.reason),
+    retryAfter: seconds(body?.retry_after) || seconds(Number.parseInt(headers?.get?.("Retry-After") ?? "", 10)),
+    jobId: str(body?.job_id),
   };
 }
+
+const seconds = (v) => (Number.isFinite(v) && v > 0 ? v : 0);
 
 function parseJSON(text) {
   try {
@@ -146,7 +152,7 @@ export function uploadPhoto(
     xhr.onload = () => {
       const body = parseJSON(xhr.responseText);
       if (xhr.status !== 201) {
-        const fields = errorFields(xhr.status, body);
+        const fields = errorFields(xhr.status, body, { get: (h) => xhr.getResponseHeader(h) });
         reject(new ApiError("server", `status ${xhr.status}`, undefined, fields));
         return;
       }
@@ -162,7 +168,7 @@ export function uploadPhoto(
   });
 }
 
-export async function createDesign({ templateId, uploadId, texts, teeColour, ownerToken }, fetchFn = globalThis.fetch, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+export async function createDesign({ templateId, uploadId, texts, teeColour, ownerToken }, fetchFn = globalThis.fetch, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const timeout = timeoutSignal(timeoutMs);
   try {
     return await postDesign(fetchFn, timeout.signal, {
@@ -199,11 +205,83 @@ async function postDesign(fetchFn, signal, payload) {
   }
   // 201 created; 200 a retry the server matched to the design it already made (C3b).
   if (res.status !== 201 && res.status !== 200) {
-    const fields = errorFields(res.status, body);
+    const fields = errorFields(res.status, body, res.headers);
     throw new ApiError("server", `status ${res.status}`, undefined, fields);
   }
   if (typeof body?.id !== "string" || body.id === "" || typeof body?.owner_token !== "string" || body.owner_token === "") {
     throw new ApiError("server", "missing id or owner_token", undefined, { status: res.status });
   }
   return { designId: body.id, ownerToken: body.owner_token };
+}
+
+// Design-scoped calls (S3). The owner token goes in Authorization only, never in the URL.
+async function authed(fetchFn, method, path, ownerToken, { headers = {}, body, ok = [200] } = {}) {
+  const timeout = timeoutSignal(REQUEST_TIMEOUT_MS);
+  let res;
+  try {
+    res = await fetchFn(path, {
+      method,
+      credentials: "same-origin",
+      headers: {
+        Accept: "application/json",
+        Authorization: `Bearer ${ownerToken}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+        ...headers,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+      signal: timeout.signal,
+    });
+  } catch (err) {
+    timeout.clear();
+    throw new ApiError("network", String(err?.message ?? err), err);
+  }
+  let data;
+  try {
+    data = await res.json();
+  } catch (err) {
+    if (isAbort(err)) throw new ApiError("network", "body timed out", err);
+    data = undefined;
+  } finally {
+    timeout.clear();
+  }
+  if (!ok.includes(res.status)) throw new ApiError("server", `status ${res.status}`, undefined, errorFields(res.status, data, res.headers));
+  return data;
+}
+
+const designPath = (id) => `/api/customizer/designs/${encodeURIComponent(id)}`;
+const missing = (status) => new ApiError("server", "unexpected body", undefined, { status });
+
+function toDesignState(data) {
+  if (typeof data?.status !== "string" || data.status === "") throw missing(200);
+  return {
+    status: data.status,
+    attemptsRemaining: Number.isFinite(data.generation_attempts_remaining) ? data.generation_attempts_remaining : 0,
+    retryAfter: seconds(data.retry_after),
+  };
+}
+
+// startGeneration asks for a generation job. key is the Idempotency-Key: the same key returns the
+// same job, so a retry or a resume never spends a second attempt.
+export async function startGeneration({ designId, ownerToken, key }, fetchFn = globalThis.fetch) {
+  const data = await authed(fetchFn, "POST", `${designPath(designId)}/generate`, ownerToken, {
+    headers: { "Idempotency-Key": key },
+    ok: [202],
+  });
+  if (typeof data?.job_id !== "string" || data.job_id === "") throw missing(202);
+  return { jobId: data.job_id, status: str(data.status), retryAfter: seconds(data.retry_after) };
+}
+
+export async function getJob({ jobId, ownerToken }, fetchFn = globalThis.fetch) {
+  const data = await authed(fetchFn, "GET", `/api/customizer/generation-jobs/${encodeURIComponent(jobId)}`, ownerToken);
+  if (typeof data?.status !== "string" || data.status === "") throw missing(200);
+  return { status: data.status, terminalReason: str(data.terminal_reason), errorCode: str(data.error_code), retryAfter: seconds(data.retry_after) };
+}
+
+export async function getDesign({ designId, ownerToken }, fetchFn = globalThis.fetch) {
+  return toDesignState(await authed(fetchFn, "GET", designPath(designId), ownerToken));
+}
+
+// patchDesignPhoto replaces the design's photo; the design returns to draft.
+export async function patchDesignPhoto({ designId, ownerToken, uploadId }, fetchFn = globalThis.fetch) {
+  return toDesignState(await authed(fetchFn, "PATCH", designPath(designId), ownerToken, { body: { upload_id: uploadId } }));
 }
