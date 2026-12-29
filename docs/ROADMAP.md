@@ -407,7 +407,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 #### C3b · Create retry returns the same design — size S — **DONE** ([CR-51](cr-rounds/CR-51-c3b-create-retry.md), 2026-12-28)
 
-- **Goal:** A create whose answer was lost and is sent again returns the design it made, not `upload_already_attached` and a second design (found in S2 review, CR-50).
+- **Goal:** A create whose answer was lost and is sent again **from the same page** returns the design it made, not `upload_already_attached` and a second design (found in S2 review, CR-50). After a reload the token is gone: S3 keeps the pending create.
 - **Scope:** Optional client-minted `owner_token` on create; replay when the token authorizes the upload's design and the inputs match (`200`); the customizer mints a token per upload. No migration.
 - **Tests:** Application replay rules; DSN: concurrent creates with one token make one design; page token, retry and smoke with a cut create response.
 - **Docs:** ADR-0007 amendment; api.md; CR-51.
@@ -474,7 +474,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### S3 · Generation progress and resume — size S
 
-- **Goal:** Polling with backoff and jitter against C4; progress copy per job status; resume on page reload from stored design token; failure states with actionable options (retry within limit, change photo).
+- **Goal:** Polling with backoff and jitter against C4; progress copy per job status; resume on page reload from stored design token; failure states with actionable options (retry within limit, change photo). From C3b (CR-51): keep the pending create (`upload_id`, `owner_token`, texts, tee colour) in `sessionStorage` until the save succeeds, and on reload replay it, so a lost answer followed by a reload also gets its design back.
 - **Tests:** Unit tests for the polling state machine (timers injected); E2E failure path with fake provider forced to fail.
 
 #### S4 · Preview and approve — size M

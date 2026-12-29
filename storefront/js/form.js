@@ -352,6 +352,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     try {
       await upload();
       if ((await create(values, { canResend: true })) === RESEND) {
+        if (!isAlive()) return; // closed meanwhile: no second photo, no second design
         await upload();
         await create(values, { canResend: false });
       }
@@ -403,6 +404,8 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
       const out = designErrorOutcome(err);
       if (out.dropUpload) uploaded = null;
       if (out.resend && canResend) return RESEND;
+      // Refused again with a photo sent just now: not a lost answer. Say so, without ids.
+      if (out.resend) console.warn("metaldogs customizer: a new upload was refused as already attached");
       const field = out.fieldKey ? texts.find((t) => t.key === out.fieldKey) : undefined;
       if (field) {
         field.showServer(out.reason);

@@ -27,7 +27,9 @@ The answer to a create can be lost after the server committed (a phone drops the
 
 - `POST /designs` takes an optional `owner_token`: 32 bytes from the client's CSPRNG (`crypto.getRandomValues` in the customizer), base64url without padding. Anything else is `400 bad_request`. Without it the server mints one, as in point 1. Either way only `SHA-256` of the bytes is stored.
 - When the upload is already attached (at the first lookup, or as a bind conflict from a racing request), the create is a **replay** only if the presented token authorizes the design that owns the upload (constant-time hash compare, not expired) and the template, upload, validated texts and tee colour are the same. Then the design is returned with `200`. Otherwise `422 upload_already_attached`, exactly as before, so a retry never reveals whether, or to whom, an upload belongs.
-- The customizer mints a new token for every upload and sends it with every create for that upload.
+- The replayed design must still be `draft`: a replay answers a lost create, and a design that moved on was reached with its id.
+- The customizer mints a new token for every upload and sends it with every create for that upload. The token lives in page memory until the save succeeds, so this covers a retry **on the same page**; a reload or a discarded tab loses it (S3 adds the pending create to `sessionStorage`).
+- Clients MUST mint the token with a CSPRNG. The token is a bearer secret in the request body: nothing may log request bodies on this route (the platform access log records method, route pattern and status only).
 
 A weak client token only weakens that client's own design. The server cannot measure entropy; it checks the length.
 

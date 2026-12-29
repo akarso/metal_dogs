@@ -284,3 +284,36 @@ test("upload_already_attached twice in one save stops with a message", async () 
   assert.equal(f.status(), copy.saveFailed);
   assert.ok(!isDisabled(f.$("field-dog_name")));
 });
+
+test("a form closed before the resend sends no second photo", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  f.handle.destroy();
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  assert.equal(f.calls.upload.length, 1);
+});
+
+test("a resend whose upload fails shows the upload error, and the next save uploads again", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  await f.settle(f.calls.upload[1], server(413, "payload_too_large"));
+  assert.equal(f.$("photo-error").textContent, copy.photoTooLarge);
+  assert.ok(!isDisabled(f.$("field-dog_name")));
+  await f.submit();
+  assert.equal(f.calls.upload.length, 3);
+});
+
+test("upload_already_attached twice in one save is logged without ids", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  await f.settle(f.calls.upload[1], { uploadId: "u2" });
+  await f.settle(f.calls.create[1], server(422, "upload_already_attached"));
+  assert.equal(warn.mock.callCount(), 1);
+  assert.doesNotMatch(warn.mock.calls[0].arguments.join(" "), /u1|u2/);
+});

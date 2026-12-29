@@ -6,6 +6,8 @@
 
 ## What shipped
 
+Scope: a retry **from the same page**. The token lives in page memory until the save succeeds; a reload or a tab the phone discarded loses it, and the next save makes a second design as before. S3 keeps the pending create in `sessionStorage` (ROADMAP S3).
+
 Found in the S2 review (CR-50): when the answer to `POST /api/customizer/designs` was lost after the server committed, the page's retry got `upload_already_attached`, uploaded the photo again and created a second design. The first was left on the server with nobody able to reach it.
 
 - **The client may mint the owner token** (ADR-0007, amendment C3b). `owner_token` in the create body: 32 bytes base64url without padding, else `400`. The server stores only `SHA-256` of the bytes, as before; without the field it mints one.
@@ -30,6 +32,19 @@ Deferred (minor):
 - If the upload is soft-deleted between the first lookup and the bind, the answer is `upload_already_attached` instead of `upload_unavailable` (as before C3b; the page drops the upload either way).
 - A replay adds one design read before a `422`; a database error there is a `500`. It reveals only that the upload has an owner, which the `422` already said; a wrong token and an expired design both read the row, so timing does not tell them apart.
 
+## PR review (2026-12-29)
+
+No blockers. Fixed:
+
+- **Claim narrowed** to "retry on the same page" (PR, ADR-0007, ROADMAP, this record); keeping the pending create across a reload moves to S3. *Ruling:* S3 is the slice that resumes on reload; doing it here would split resume logic over two slices. Cost if wrong: until S3, a lost answer plus a reload still leaves an unreachable design.
+- **Replay only a `draft`** (code, not only a comment): `TestCreate_RetryOfADesignThatMovedOnIsRefused`, failed first.
+- **No resend after the form closed**: `submit()` checks `isAlive()` before the second upload (form test failed first). A second refusal within one save logs one `console.warn` without ids.
+- **Token in the request body**: the platform access log records method, route pattern and status only (checked in `shared/middleware.go` and the dev log); the HTTP test pins that no answer echoes a refused token. `api.md`: clients MUST use a CSPRNG; never log bodies on this route.
+- **Tests**: the race test fails after 20 s instead of hanging, and adds a sequential retry (lookup path) against Postgres; the HTTP test pins the exact `upload_already_attached` body; a `200` without `id` or `owner_token` is a server error; a resend whose upload fails shows the upload error and the next save uploads again.
+- **Smoke rerun** after the resend change (verification below).
+
+Also noted: a lost answer plus a text edit uploads the photo twice in one click; the first upload stays bound to the unreachable design and is kept with it (source retention 7 days after activity, the design 30 days). `Create` does not trim `owner_token` while `loadAuthorized` trims the bearer: a padded token is `400` before any replay, so the paths cannot disagree.
+
 ## Verification
 
 | Item | Result |
@@ -38,7 +53,7 @@ Deferred (minor):
 | HTTP | `designs_replay_test.go`: malformed `400`, create `201` echoing the client token, retry `200` with the same id, another token `422` |
 | DSN | `design_create_replay_test.go`: eight concurrent creates with one token, held until all reach `CreateBound`, make one design and all get it (one `Replayed=false`). With the bind-conflict path disabled it fails (`upload already attached`); before the barrier was added the requests ran one after another and never reached the race |
 | Page | `node --test`: token format and randomness; create sends `owner_token`; `200` is success; a retry after a lost answer sends the same upload and token; a dropped upload gets a new token |
-| Page smoke | 2026-12-28 against `./app dev`: the second save's create response is held after the server committed, its id read, the connection cut (`ConnectionReset`); saving again stores that same id. Server log: `201` for the cut answer, then `200` |
+| Page smoke | 2026-12-28, and again 2026-12-29 on the final code (after the resend change), against `./app dev`: the second save's create response is held after the server committed, its id read, the connection cut (`ConnectionReset`); saving again stores that same id. Server log: `201` for the cut answer, then `200` |
 
 ## Notes
 
