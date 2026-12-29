@@ -21,7 +21,8 @@ function el(tag, className, text) {
 // mountProgress renders the progress of store.get()'s design. store: {get, update(patch), clear()}.
 // autoStart: generate at once (right after a save); otherwise resume from the design's status.
 // onStartOver / onGone: the design is dropped (by the customer / expired on the server).
-// changePhoto(design) → Promise<boolean>: replaces the photo; true when the design took it.
+// changePhoto(design, slot) → Promise<boolean>: renders a picker into slot and replaces the
+// design's photo; true when the design took it, false when the customer cancelled.
 export function mountProgress(root, { store, api, timers, now, random, newKey, autoStart, onStartOver, onGone, changePhoto }) {
   let alive = true;
   let timer = null;
@@ -245,12 +246,15 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
         "change-photo",
         copy.genChangePhoto,
         async () => {
-          // The picker and upload own the screen until they report back.
+          // The picker and upload own the actions area until they report back.
           timers.clearTimeout(timer);
           timer = null;
-          if (await changePhoto(store.get())) {
-            if (alive) generate(newKey());
-          }
+          status.textContent = copy.genPickPhoto;
+          hint.textContent = "";
+          const replaced = await changePhoto(store.get(), actions);
+          if (!alive) return;
+          if (replaced) generate(newKey());
+          else resume();
         },
         secondary,
       ),

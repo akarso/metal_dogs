@@ -239,3 +239,75 @@ test("a save that finishes after its form closed leaves no pending save to repla
   assert.equal(loadPending(f.storage), null);
   assert.equal(loadDesign(f.storage), null);
 });
+
+// failedOnPhoto: a stored design whose job was refused for its photo.
+async function failedOnPhoto() {
+  const f = await mount({ storage: memoryStorage([stored({ jobId: "j1" })]) });
+  await f.settle(f.calls.design[0], design("generation_failed"));
+  await f.settle(f.calls.job[0], job("failed", { terminalReason: "provider_rejected_input" }));
+  return f;
+}
+
+async function pickNewPhoto(f) {
+  const input = f.$("photo-gallery");
+  input.files = [{ name: "other.jpg" }];
+  input.dispatch("change");
+  await (await import("./harness.js")).flush();
+}
+
+test("a photo the generator refused suggests another photo first", async () => {
+  const f = await failedOnPhoto();
+  assert.equal(text(f, "progress-status"), copy.genFailedPhoto);
+  const buttons = f.root.querySelectorAll("button").map((b) => b.id);
+  assert.deepEqual(buttons.slice(0, 2), ["change-photo", "retry-generate"]);
+});
+
+test("changing the photo uploads it, replaces it on the design and generates with a new key", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  assert.ok(f.$("photo-gallery"));
+  await f.click("photo-send");
+  assert.equal(f.$("photo-error").textContent, copy.photoMissing);
+  await pickNewPhoto(f);
+  await f.click("photo-send");
+  await f.settle(f.calls.upload[0], { uploadId: "u2" });
+  assert.deepEqual(f.calls.patch[0].body, { designId: "d1", ownerToken: "tok", uploadId: "u2" });
+  await f.settle(f.calls.patch[0], design("draft"));
+  assert.equal(f.calls.generate.length, 1);
+  assert.equal(f.calls.generate[0].body.key, "key-1");
+});
+
+test("a refused upload while changing the photo stays on the picker with the error", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  await pickNewPhoto(f);
+  await f.click("photo-send");
+  await f.settle(f.calls.upload[0], server(415, "unsupported_media_type"));
+  assert.equal(f.$("photo-error").textContent, copy.photoUnsupported);
+  assert.equal(f.calls.patch.length, 0);
+  assert.ok(!f.$("photo-send").disabled);
+});
+
+test("a refused photo replacement says so and lets the customer try again", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  await pickNewPhoto(f);
+  await f.click("photo-send");
+  await f.settle(f.calls.upload[0], { uploadId: "u2" });
+  await f.settle(f.calls.patch[0], server(409, "conflict"));
+  assert.equal(text(f, "photo-status"), copy.saveFailed);
+  assert.equal(f.calls.generate.length, 0);
+  await f.click("photo-send");
+  assert.equal(f.calls.upload.length, 1, "the uploaded photo is reused");
+  assert.equal(f.calls.patch.length, 2);
+});
+
+test("cancelling the photo change goes back to the design's state", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  await f.click("photo-cancel");
+  assert.equal(f.calls.design.length, 2);
+  await f.settle(f.calls.design[1], design("generation_failed"));
+  await f.settle(f.calls.job[1], job("failed", { terminalReason: "provider_rejected_input" }));
+  assert.equal(text(f, "progress-status"), copy.genFailedPhoto);
+});

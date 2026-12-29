@@ -96,6 +96,7 @@ export function mountForm(
       onGone: () => {
         if (alive) showForm(copy.designGone);
       },
+      changePhoto: (d, slot) => changePhotoInto(slot, template, d, api, () => alive),
     });
   }
   // A save whose answer was lost before a reload: the same token and upload get its design back.
@@ -495,4 +496,106 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy, saved 
   setBusy(false);
   status.textContent = message;
   root.replaceChildren(form);
+}
+
+// changePhotoInto renders a photo picker into slot (S3 "Zmień zdjęcie"): prepare, upload, then
+// PATCH the design's photo. Resolves true once the design took it, false on "Anuluj". An upload
+// that worked is reused when only the PATCH failed.
+function changePhotoInto(slot, template, design, api, isAlive) {
+  return new Promise((resolve) => {
+    let photo = null;
+    let uploaded = null; // {photo, uploadId}
+    let busy = false;
+    const status = el("p", "form-status");
+    status.id = "photo-status";
+    status.setAttribute("role", "status");
+    status.setAttribute("aria-live", "polite");
+    const progress = document.createElement("progress");
+    progress.max = 1;
+    progress.hidden = true;
+    progress.setAttribute("aria-label", copy.uploading);
+    const send = el("button", "button", copy.photoSend);
+    send.type = "button";
+    send.id = "photo-send";
+    const cancel = el("button", "button button-secondary", copy.photoCancel);
+    cancel.type = "button";
+    cancel.id = "photo-cancel";
+    const setBusy = (on) => {
+      busy = on;
+      send.disabled = on;
+      cancel.disabled = on;
+    };
+    const ui = photoField(template, async (file) => {
+      if (busy) return;
+      ui.setError("");
+      status.textContent = copy.preparing;
+      setBusy(true);
+      let prepared;
+      try {
+        prepared = await api.preparePhoto(file);
+      } catch {
+        prepared = { error: "unreadable" };
+      }
+      if (!isAlive()) return;
+      setBusy(false);
+      status.textContent = "";
+      if (prepared.error) {
+        photo = null;
+        ui.clearPreview();
+        ui.setError(copy[prepared.error === "too_small" ? "photoTooSmall" : "photoUnreadable"]);
+        return;
+      }
+      photo = prepared;
+      ui.showPreview(prepared.dataUrl);
+    });
+    send.addEventListener("click", async () => {
+      if (busy) return;
+      if (!photo) {
+        ui.setError(copy.photoMissing);
+        ui.focus();
+        return;
+      }
+      setBusy(true);
+      try {
+        if (!uploaded || uploaded.photo !== photo) {
+          status.textContent = copy.uploading;
+          progress.hidden = false;
+          const sending = photo;
+          const res = await api.uploadPhoto(sending.blob, {
+            onProgress: (f) => {
+              progress.value = f;
+            },
+            filename: sending.blob.type === "image/png" ? "photo.png" : "photo.jpg",
+          });
+          uploaded = { photo: sending, uploadId: res.uploadId };
+        }
+      } catch (err) {
+        if (!isAlive()) return;
+        const key = uploadErrorKey(err);
+        if (photoFieldKeys.has(key)) ui.setError(copy[key]);
+        status.textContent = photoFieldKeys.has(key) ? copy.fixErrors : copy[key];
+        progress.hidden = true;
+        setBusy(false);
+        return;
+      }
+      progress.hidden = true;
+      status.textContent = copy.saving;
+      try {
+        await api.patchDesignPhoto({ designId: design.designId, ownerToken: design.ownerToken, uploadId: uploaded.uploadId });
+      } catch (err) {
+        if (!isAlive()) return;
+        const network = err instanceof ApiError && err.kind === "network";
+        status.textContent = network ? copy.errorNetwork : copy.saveFailed;
+        if (err instanceof ApiError && err.code === "upload_unavailable") uploaded = null;
+        setBusy(false);
+        return;
+      }
+      if (isAlive()) resolve(true);
+    });
+    cancel.addEventListener("click", () => {
+      if (!busy) resolve(false);
+    });
+    slot.replaceChildren(ui.node, progress, status, send, cancel);
+    ui.focus();
+  });
 }

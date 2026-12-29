@@ -69,6 +69,9 @@ export const copy = Object.freeze({
   genRetryPlain: "Spróbuj ponownie",
   genRetryIn: "Spróbuj ponownie za {s} s",
   genChangePhoto: "Zmień zdjęcie",
+  genPickPhoto: "Wybierz nowe zdjęcie psa.",
+  photoSend: "Wyślij zdjęcie",
+  photoCancel: "Anuluj",
   // Errors (errors.js keys)
   photoTooLarge: "Zdjęcie jest za duże (maks. 20 MB). Wybierz inne.",
   photoUnsupported: "Tego formatu nie obsługujemy. Wybierz zdjęcie JPG lub PNG.",

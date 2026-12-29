@@ -15,6 +15,7 @@ const formKeys = [
   "genSlow", "genOffline", "genReadyHeading", "genReadyLead", "genAttemptsLeft", "genFailedHeading",
   "genFailedPhoto", "genFailedArtwork", "genFailed", "genPaused", "genCooldown", "genNoAttempts",
   "genUnavailable", "genPhotoGone", "genRetry", "genRetryPlain", "genRetryIn", "genChangePhoto",
+  "genPickPhoto", "photoSend", "photoCancel",
 ];
 
 test("every form and error key has non-empty copy", () => {
