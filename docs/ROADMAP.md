@@ -386,7 +386,7 @@ Each slice uses the same card. "Safe delivery" explains why the site does not br
 
 - **Goal:** Ingest one preview image per template version (operator CLI, private storage); `thumbnail_url` in the templates API becomes a short-TTL signed URL instead of `null`; the S1 gallery shows it in place of the placeholder block.
 - **Tests:** Ingest validation (type, size, dimensions), signed URL TTL, `null` when absent, DTO contract.
-- **Safe delivery:** Gallery keeps the placeholder while `thumbnail_url` is null. Required before `customizer_public` is turned on in production. The `/customize` CSP allows images only from `'self'` and `data:`; C1b adds the storage host to `img-src` (not all of `https:`).
+- **Safe delivery:** Gallery keeps the placeholder while `thumbnail_url` is null. Required before `customizer_public` is turned on in production. The `/customize` CSP allows images from `'self'`, `data:` and the hosts in `plugins.metaldogs.customizer_image_hosts` (S4), so thumbnails signed on the bucket need no further CSP change.
 - **Docs:** `architecture/api.md`, template publishing runbook.
 
 #### C2 · Uploads — size M — **DONE** (CR-12 / PR #24)
@@ -479,7 +479,9 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 - **Goal:** Polling with backoff and jitter against C4; progress copy per job status; resume on page reload from stored design token; failure states with actionable options (retry within limit, change photo). From C3b (CR-51): keep the pending create (`upload_id`, `owner_token`, texts, tee colour) in `sessionStorage` until the save succeeds, and on reload replay it, so a lost answer followed by a reload also gets its design back. Before replaying, if a design id is stored, `GET /designs/{id}` first: a design that is no longer `draft` is refused as a replay (`upload_already_attached`), and resending the photo would make the duplicate C3b prevents.
 - **Tests:** Unit tests for the polling state machine (timers injected); E2E failure path with fake provider forced to fail.
 
-#### S4 · Preview and approve — size M
+#### S4 · Preview and approve — size M — **DONE** ([CR-53](cr-rounds/CR-53-s4-preview-approve.md), 2026-12-29)
+
+- **As shipped:** "Podgląd gotowy" shows two labelled pictures, *Na koszulce* (the mockup) and *Grafika* (the artwork on the tee's colour). "Wygeneruj ponownie (zostało: n)" while attempts remain, with the cooldown counted down. "Zatwierdź projekt" opens an inline confirmation that the artwork is final; the approved (or ordered) view is locked and survives a reload. Pictures load in production through `plugins.metaldogs.customizer_image_hosts` in the page CSP `img-src`, required with S3 media.
 
 - **Goal:** Side-by-side or tabbed views clearly labelled *Artwork* and *On the tee* (the tee in the design's colour, G6); regenerate (remaining count); approve with explicit confirmation copy that the artwork is final; approved view locked.
 - **Tests:** E2E approve; unit tests for view state.

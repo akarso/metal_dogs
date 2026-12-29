@@ -279,6 +279,23 @@ async function run() {
   if (typeof before !== "number" || after !== before) throw new Error(`the reload spent another attempt: ${before} left before, ${after} after`);
   console.log("smoke: generation finished after a reload mid-job, on one attempt");
 
+  // S4: both pictures load (the CSP lets the preview links in), approve asks first, and the
+  // approved design stays locked after a reload.
+  const loaded = `["#preview-mockup", "#preview-artwork"].every((s) => { const i = document.querySelector(s); return i && i.complete && i.naturalWidth > 0; })`;
+  await waitFor("both preview pictures", loaded, 15_000);
+  await click("#approve");
+  await waitFor("the approve confirmation", `document.querySelector("#progress-status")?.textContent === ${JSON.stringify(copy.approveConfirm)}`);
+  await screenshot("confirm");
+  await click("#approve-confirm");
+  const approved = `document.querySelector("#progress-heading")?.textContent === ${JSON.stringify(copy.approvedHeading)}`;
+  await waitFor("the approved view", approved);
+  await sleep(3000); // the per-IP rate limit, as before the first reload
+  await send("Page.reload", {});
+  await waitFor("the approved view after reload", `${approved} && !document.querySelector("#approve") && !document.querySelector("#regenerate")`);
+  await waitFor("both pictures after reload", loaded, 15_000);
+  await screenshot("approved");
+  console.log("smoke: both pictures shown; approved after the confirmation, locked after a reload");
+
   await click("#start-over");
   const second = await fillAndSave(photos.small, { dropAnswer: true });
   if (second.designId === first.designId) throw new Error("start over reused the first design");
