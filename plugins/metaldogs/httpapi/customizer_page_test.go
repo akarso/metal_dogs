@@ -149,3 +149,21 @@ func emptyHash() string {
 	sum := sha256.Sum256(nil)
 	return hex.EncodeToString(sum[:])
 }
+
+func TestCustomizerCSP_ImageHosts(t *testing.T) {
+	t.Parallel()
+	if got := httpapi.CustomizerCSP(nil); got != wantCSP {
+		t.Fatalf("no hosts: %q", got)
+	}
+	want := "default-src 'self'; img-src 'self' data: https://a.example.com https://b.example.com; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+	if got := httpapi.CustomizerCSP([]string{"a.example.com", "b.example.com"}); got != want {
+		t.Fatalf("hosts: %q", got)
+	}
+	files := fstest.MapFS{"index.html": {Data: []byte("x")}}
+	h := httpapi.CustomizerPage(files, httpapi.CustomizerGate{Public: true, ImageHosts: []string{"a.example.com"}})
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/customize", nil))
+	if got := rec.Header().Get("Content-Security-Policy"); !strings.Contains(got, "img-src 'self' data: https://a.example.com;") {
+		t.Fatalf("page CSP = %q", got)
+	}
+}

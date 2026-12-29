@@ -105,3 +105,44 @@ func TestCustomizerRoutes_BadSettingClosesPageOnly(t *testing.T) {
 		})
 	}
 }
+
+// With S3 media the preview links point at the bucket, which the page CSP must name (S4).
+func TestCustomizerRoutes_ImageHostsForMedia(t *testing.T) {
+	t.Parallel()
+	files := fstest.MapFS{"index.html": {Data: []byte("x")}}
+	for name, tc := range map[string]struct {
+		storage string
+		hosts   string
+		open    bool
+	}{
+		"s3 without hosts": {storage: "s3", open: false},
+		"s3 with hosts":    {storage: "s3", hosts: "bucket.s3.eu-central-1.amazonaws.com", open: true},
+		"local":            {storage: "local", open: true},
+		"bad host":         {storage: "local", hosts: "https://x.com", open: false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			log := logger.NewWithWriter(&buf, "warn")
+			extra := map[string]string{"customizer_public": "true"}
+			if tc.hosts != "" {
+				extra["customizer_image_hosts"] = tc.hosts
+			}
+			app := &plugin.App{
+				Logger: log,
+				Bus:    event.NewBus(log),
+				Config: &config.Config{Media: config.MediaConfig{Storage: tc.storage}, Plugins: metalDogsPlugins(true, extra)},
+			}
+			app.RegisterMediaStorage(&fakeSigned{})
+			app.SetPermissionRegistry(rbac.NewRegistry())
+			initMetalDogsWith(t, app, metaldogs.WithCustomizerFiles(files))
+			got := customizerPatterns(app)
+			if got[metaldogs.CustomizerPageRoute] != tc.open {
+				t.Fatalf("page open = %v, want %v (log %q)", got[metaldogs.CustomizerPageRoute], tc.open, buf.String())
+			}
+			if !tc.open && !strings.Contains(buf.String(), "metaldogs.customizer_page.disabled") {
+				t.Fatalf("log = %q, want metaldogs.customizer_page.disabled", buf.String())
+			}
+		})
+	}
+}
