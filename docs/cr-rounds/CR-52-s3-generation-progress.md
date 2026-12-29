@@ -9,7 +9,7 @@
 The page now goes from the design form to a finished preview: "Utwórz podgląd" saves the design and starts generation at once. The flow ends at a "Podgląd gotowy" panel, without the picture. Showing it needs the storage host in CSP `img-src`, which belongs to S4 (user's call).
 
 - **Start.** `POST /designs/{id}/generate` with an `Idempotency-Key` from `crypto.randomUUID()`, stored with the design *before* the request. A retry or a resume sends the same key, so it never spends a second attempt. "Spróbuj ponownie" and a changed photo mint a new key. A `409 invalid_transition` that names a `job_id` means a job is already running, and the page polls it. Any other `409` (`conflict`: the key belongs to another start, such as an older photo; or no job named) makes the page read the design again and follow its status, once; a `conflict` also drops the stored key. It never starts a new attempt on its own.
-- **Progress.** The page polls `GET /generation-jobs/{id}` every `max(retry_after, backoff)`, with backoff 1, 2, 4, 8 s capped at 10 s and ±20 % jitter. The copy follows the job: queued, creating, checking. A network error keeps polling and says "Brak połączenia". After 3 minutes the page adds a slow notice. When the job is done, the page reads the design for the final state.
+- **Progress.** The page polls `GET /generation-jobs/{id}` every `max(retry_after, backoff)`, with backoff 1, 2, 4, 8 s capped at 10 s and ±20 % jitter. The copy follows the job: queued, creating, checking. A network error keeps polling and says "Brak połączenia"; after 8 failed requests in a row the page stops at a view that keeps the design, and carries on by itself when the browser reports the connection back. After 3 minutes the page adds a slow notice. When the job is done, the page reads the design for the final state.
 - **Resume on reload.** The design in `sessionStorage` now carries `jobId` and `generateKey`, and the page reads `GET /designs/{id}` on mount:
   - `generating`: polls the stored job, or starts again with the stored key, which returns the same job.
   - `draft` with a stored key: starts with that key.
@@ -59,12 +59,21 @@ The test counts differ by run command: `node --test` in `storefront/` also loads
 
 Deferred (minor): `form.js` is about 600 lines, and `changePhotoInto` repeats the prepare and upload code from `renderForm`. A shared photo-send helper is a refactor for S4, which touches the same panel. `memorySaved` lives in the module, shared by every `mountForm`: the page has one form at a time and `clear()` resets it.
 
+Second PR review (2026-12-29): no blockers. Fixed, each with a test that failed first:
+
+- **"Spróbuj ponownie" on the stuck view** switched nothing on the poll and final-read paths, and each press sent another request. Pressing it now shows the working view at once, which removes the button.
+- **A refusal is an answer.** A `4xx` from start (other than the limiter's code-less `429`) resets the failure count, so "Mamy kłopot…" does not hang on after a `409` that names the job.
+- **Offline no longer stops for good.** Stuck after network failures, the page listens for the browser's `online` event and carries on once; the listener is removed when the view goes.
+- **The wait after a photo change** counts down ("Zaczniemy za {s} s.") from the same deadline as "Spróbuj ponownie", with "Zacznij od nowa" kept.
+- **A `conflict` no longer stores the job it names**: it may be the stale key's old job. A design still `generating` then asks with a new key, which gets `invalid_transition` naming the running job.
+- **A job's end on a design generating again** (another tab started one) re-reads the design instead of showing that job's failure.
+
 ## Verification
 
 | Item | Result |
 | --- | --- |
 | Page | `node --test`, run by `go test ./storefront/`:<br>- phases, failure outcomes and poll delay (pure);<br>- API calls send Bearer and `Idempotency-Key`, and read `retry_after` from JSON or the header;<br>- storage keeps the job and the key, and old entries still load;<br>- progress view on a fake DOM with fake timers covers the phases, the slow notice, offline, a same-key retry, a new key after a failure, the cooldown countdown, server cooldown and limit, resume of a job, resume with a stored key and a `409` `job_id`, ready after reload, `404`, pending replay, refusal and offline, stored design over pending, destroy stops polling, start over, and the change-photo paths |
-| Page smoke | 2026-12-29 against `./app dev` (fake provider, embedded worker), and again after the final-review and PR-review fixes:<br>- the first job poll is cut and the page reloaded; it reaches "Podgląd gotowy" with `generation_attempts_remaining` unchanged across the reload;<br>- the second save's create answer is lost once;<br>- one job poll answered as `failed` / `validation_failed` shows "Grafika nie wyszła" and "Spróbuj ponownie" |
+| Page smoke | 2026-12-29 against `./app dev` (fake provider, embedded worker), and again after the final-review and both PR-review rounds of fixes:<br>- the first job poll is cut and the page reloaded; it reaches "Podgląd gotowy" with `generation_attempts_remaining` unchanged across the reload;<br>- the second save's create answer is lost once;<br>- one job poll answered as `failed` / `validation_failed` shows "Grafika nie wyszła" and "Spróbuj ponownie" |
 
 ## Notes
 

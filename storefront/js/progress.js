@@ -102,9 +102,17 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     timers.clearTimeout(timer);
     timer = null;
   }
+  // While stuck offline, the browser's "online" event carries on once (where there is one).
+  const events = typeof globalThis.addEventListener === "function" ? globalThis : null;
+  let onOnline = null;
+  function unlisten() {
+    if (onOnline) events?.removeEventListener("online", onOnline);
+    onOnline = null;
+  }
   function stop() {
     alive = false;
     clearTimer();
+    unlisten();
   }
 
   // A failed read or start: expired → onGone; transient → try again later, up to a ceiling; a
@@ -118,6 +126,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     }
     if (!(err instanceof ApiError)) {
       console.error("metaldogs customizer: generation view failed", err);
+      offline = false; // a fault, not the connection: nothing to wait for
       showStuck(again);
       return;
     }
@@ -138,13 +147,22 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   }
 
   // showStuck: given up for now; the design is kept. "Spróbuj ponownie" runs again().
+  // Offline, it also carries on by itself when the connection comes back.
   function showStuck(again) {
     clearTimer();
-    const retry = button("retry-generate", copy.genRetryPlain, () => {
+    unlisten();
+    const carryOn = () => {
+      unlisten();
       failures = 0;
+      working(copy.genStarting); // replaces the button: a second press cannot send another request
       again();
-    });
+    };
+    const retry = button("retry-generate", copy.genRetryPlain, carryOn);
     view(copy.genStuckHeading, copy.genStuck, "", [retry, leave], { focus: true });
+    if (offline && events) {
+      onOnline = carryOn;
+      events.addEventListener("online", onOnline);
+    }
   }
 
   // resume reads the design and continues from its status. rechecked: this read follows a 409
@@ -186,18 +204,21 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       res = await api.startGeneration({ ...auth(), key });
     } catch (err) {
       if (!alive) return;
+      // A refusal is an answer: the trouble is over, whatever comes next.
+      if (err instanceof ApiError && err.status >= 400 && err.status < 500 && !(err.status === 429 && err.code === "")) answered();
       if (err instanceof ApiError && err.status === 409 && err.code === "invalid_transition" && err.jobId) {
         store.update({ jobId: err.jobId }); // a job already runs for this design
         poll(err.jobId, 0);
       } else if (err instanceof ApiError && err.status === 409) {
         // conflict: the key belongs to another start (an older photo, or a start this one raced),
-        // so drop it; the job it names may be the one running. Either way, or with no job named,
-        // the design's status says what to do. Starting anew here could spend an unasked attempt.
+        // so drop it, and the job it names too: it may be the old one. Either way, or with no job
+        // named, the design's status says what to do (a generating design then asks with a new
+        // key, which names the running job). Starting anew here could spend an unasked attempt.
         if (rechecked) {
           showStuck(() => resume());
           return;
         }
-        if (err.code === "conflict") store.update({ generateKey: "", jobId: err.jobId || "" });
+        if (err.code === "conflict") store.update({ generateKey: "", jobId: "" });
         resume(0, true);
       } else if (err instanceof ApiError && err.code === "cooldown") {
         showRetry(copy.genFailedHeading, copy.genCooldown, err.retryAfter, () => generate(key));
@@ -263,6 +284,8 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     }
     if (!alive) return;
     answered();
+    // Generating again (another job, from another tab): this job's end is not the design's.
+    if (s.status === "generating") return resume();
     if (failedJob) showFailed(failedJob, s);
     else showReady(s);
   }
@@ -294,14 +317,22 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     const retry = button("retry-generate", label(), onRetry, photoFirst);
     const buttons = photoFirst ? [...photoButton(false), retry, leave] : [retry, ...photoButton(), leave];
     view(headingText, text, "", buttons, { focus: true });
-    // Counted from a deadline: a throttled tab fires its timers late, the clock does not lie.
+    countdown(waitSeconds, (left) => {
+      retry.disabled = left > 0;
+      setText(retry, left > 0 ? fill(copy.genRetryIn, { s: left }) : label());
+    });
+  }
+
+  // countdown calls show(seconds left) now and each second until 0, then done(). Counted from a
+  // deadline: a throttled tab fires its timers late, the clock does not lie.
+  function countdown(waitSeconds, show, done = () => {}) {
     const until = now() + Math.ceil(waitSeconds || 0) * 1000;
     const tick = () => {
       const ms = Math.max(0, until - now());
       const left = Math.ceil(ms / 1000);
-      retry.disabled = left > 0;
-      setText(retry, left > 0 ? fill(copy.genRetryIn, { s: left }) : label());
+      show(left);
       if (left > 0) later(ms % 1000 || 1000, tick);
+      else done();
     };
     tick();
   }
@@ -323,8 +354,11 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
           // The design's cooldown still runs after a photo change: wait it out, then start.
           const wait = replaced.retryAfter || 0;
           if (wait > 0) {
-            working(copy.genCooldown);
-            later(wait * 1000, () => generate(newKey()));
+            countdown(
+              wait,
+              (left) => left > 0 && view(copy.genHeading, copy.genCooldown, fill(copy.genStartIn, { s: left }), [leave]),
+              () => generate(newKey()),
+            );
           } else {
             generate(newKey());
           }

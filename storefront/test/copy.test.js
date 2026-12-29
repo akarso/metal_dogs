@@ -12,7 +12,7 @@ const formKeys = [
   "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
   "teeUnavailable", "templateGone", "saveBusy",
   "generate", "resuming", "designGone", "genHeading", "genStarting", "genQueued", "genCreating", "genChecking",
-  "genSlow", "genOffline", "genServerTrouble", "genStuckHeading", "genStuck", "genReadyHeading", "genReadyLead", "genAttemptsLeft", "genFailedHeading",
+  "genSlow", "genOffline", "genServerTrouble", "genStuckHeading", "genStuck", "genStartIn", "genReadyHeading", "genReadyLead", "genAttemptsLeft", "genFailedHeading",
   "genFailedPhoto", "genFailedArtwork", "genFailed", "genPaused", "genCooldown", "genNoAttempts",
   "genUnavailable", "genPhotoGone", "genRetry", "genRetryPlain", "genRetryIn", "genChangePhoto",
   "genPickPhoto", "photoSend", "photoCancel",
@@ -41,4 +41,5 @@ test("the may-already-be-saved message is gone (C3b: a retry now returns the des
 test("counted copy takes its number", () => {
   for (const k of ["genAttemptsLeft", "genRetry"]) assert.ok(copy[k].includes("{n}"), k);
   assert.ok(copy.genRetryIn.includes("{s}"));
+  assert.ok(copy.genStartIn.includes("{s}"));
 });

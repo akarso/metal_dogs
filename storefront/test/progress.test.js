@@ -403,11 +403,15 @@ test("a stored key the server knows for other inputs reads the design again inst
   assert.equal(f.calls.job.length, 0, "polled the old job");
 });
 
-test("a conflict naming a running job follows that job", async () => {
+test("a conflict on a design generating under another job asks the server which job runs", async () => {
+  // The job the conflict names is the stale key's old one, not necessarily the running one.
   const f = await mount({ storage: memoryStorage([stored({ generateKey: "key-0" })]) });
   await f.settle(f.calls.design[0], design("draft"));
-  await f.settle(f.calls.generate[0], server(409, "conflict", { jobId: "j8" }));
+  await f.settle(f.calls.generate[0], server(409, "conflict", { jobId: "j-old" }));
   await f.settle(f.calls.design[1], design("generating"));
+  assert.equal(f.calls.job.length, 0, "polled the job the conflict named");
+  assert.equal(f.calls.generate[1].body.key, "key-1");
+  await f.settle(f.calls.generate[1], server(409, "invalid_transition", { jobId: "j8" }));
   await f.timers.advance(1000);
   assert.deepEqual(f.calls.job.map((c) => c.body.jobId), ["j8"]);
 });
@@ -457,4 +461,101 @@ test("the photo upload locks the page, and a picker closed meanwhile replaces no
   await f.settle(f.calls.upload[0], { uploadId: "u2" });
   assert.equal(f.calls.patch.length, 0, "replaced the photo after the view closed");
   assert.equal(f.busy.at(-1), false, "page left locked");
+});
+
+// polling: a saved design whose job j1 is being polled.
+async function polling() {
+  const f = await saved();
+  await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
+  return f;
+}
+const failPolls = async (f, n, err = () => server(503, "unavailable")) => {
+  for (let i = 0; i < n; i++) {
+    await f.timers.advance(10_000);
+    await f.settle(f.calls.job.at(-1), err());
+  }
+};
+
+test("retry from the stuck view on a poll switches the view and sends one request", async () => {
+  const f = await polling();
+  await failPolls(f, 8);
+  assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+  const before = f.calls.job.length;
+  await f.click("retry-generate");
+  assert.equal(text(f, "progress-heading"), copy.genHeading, "the stuck view stayed up");
+  assert.equal(f.$("retry-generate"), null, "the button can be pressed again");
+  assert.equal(f.calls.job.length, before + 1);
+  assert.equal(f.calls.job.at(-1).body.jobId, "j1");
+});
+
+test("retry from the stuck view after the final design read switches the view", async () => {
+  const f = await polling();
+  await f.timers.advance(10_000);
+  await f.settle(f.calls.job[0], job("succeeded"));
+  for (let i = 0; i < 8; i++) {
+    await f.settle(f.calls.design.at(-1), server(503, "unavailable"));
+    if (i < 7) await f.timers.advance(10_000);
+  }
+  assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+  await f.click("retry-generate");
+  assert.equal(text(f, "progress-heading"), copy.genHeading);
+  assert.equal(f.$("retry-generate"), null);
+});
+
+test("a refusal after failed requests clears the trouble text", async () => {
+  const f = await saved();
+  await failStarts(f, 2);
+  await f.timers.advance(10_000);
+  await f.settle(f.calls.generate[2], server(409, "invalid_transition", { jobId: "j9" }));
+  assert.equal(text(f, "progress-status"), copy.genQueued);
+});
+
+test("stuck while offline carries on by itself once the connection is back", async () => {
+  const listeners = {};
+  const origAdd = globalThis.addEventListener;
+  const origRemove = globalThis.removeEventListener;
+  globalThis.addEventListener = (type, fn) => {
+    listeners[type] = fn;
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    if (listeners[type] === fn) delete listeners[type];
+  };
+  try {
+    const f = await polling();
+    await failPolls(f, 8, () => new ApiError("network", "x"));
+    assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+    assert.ok(listeners.online, "does not listen for the connection");
+    const before = f.calls.job.length;
+    listeners.online();
+    assert.equal(f.calls.job.length, before + 1);
+    assert.equal(f.calls.job.at(-1).body.jobId, "j1");
+    assert.equal(listeners.online, undefined, "the listener stayed");
+  } finally {
+    globalThis.addEventListener = origAdd;
+    globalThis.removeEventListener = origRemove;
+  }
+});
+
+test("the wait after a photo change counts down and keeps a way out", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  await pickNewPhoto(f);
+  await f.click("photo-send");
+  await f.settle(f.calls.upload[0], { uploadId: "u2" });
+  await f.settle(f.calls.patch[0], design("draft", { retryAfter: 5 }));
+  assert.equal(text(f, "progress-hint"), copy.genStartIn.replace("{s}", "5"));
+  assert.ok(f.$("start-over"));
+  await f.timers.advance(2000);
+  assert.equal(text(f, "progress-hint"), copy.genStartIn.replace("{s}", "3"));
+  await f.timers.advance(3000);
+  assert.equal(f.calls.generate.length, 1);
+});
+
+test("a failed job on a design that is generating again follows the design", async () => {
+  const f = await polling();
+  await f.timers.advance(10_000);
+  await f.settle(f.calls.job[0], job("failed", { terminalReason: "provider_error" }));
+  await f.settle(f.calls.design[0], design("generating"));
+  assert.notEqual(text(f, "progress-heading"), copy.genFailedHeading, "showed the old job's failure");
+  assert.equal(f.calls.design.length, 2, "did not resume from the design");
 });

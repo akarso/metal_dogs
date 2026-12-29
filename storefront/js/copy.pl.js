@@ -65,6 +65,7 @@ export const copy = Object.freeze({
   genFailed: "Coś poszło nie tak po naszej stronie. Spróbuj jeszcze raz.",
   genPaused: "Tworzenie grafik jest chwilowo wstrzymane. Wróć za jakiś czas.",
   genCooldown: "Chwila przerwy przed kolejną próbą.",
+  genStartIn: "Zaczniemy za {s} s.",
   genNoAttempts: "Wykorzystano wszystkie próby dla tego projektu. Zacznij od nowa, aby spróbować jeszcze raz.",
   genUnavailable: "Tego projektu nie da się teraz utworzyć. Zacznij od nowa.",
   genPhotoGone: "Zdjęcie do tego projektu wygasło. Wybierz zdjęcie jeszcze raz.",
