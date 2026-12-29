@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/akarso/shopanda/pkg/extapi"
@@ -331,6 +332,11 @@ func mountCustomizerPage(h pluginsdk.Host, files fs.FS) error {
 		return nil
 	}
 	cs, err := CustomizerSettingsFrom(h.ConfigValue)
+	if err == nil && len(cs.ImageHosts) == 0 && strings.TrimSpace(h.PlatformConfig("media.storage")) == "s3" {
+		// S3 signs preview links on the bucket's host; without it in img-src the page would
+		// fail at its last step, the picture. Local media signs same-origin links.
+		err = fmt.Errorf("metaldogs plugin: plugins.metaldogs.customizer_image_hosts is required with media.storage s3 (the hosts preview links are signed for)")
+	}
 	if err != nil {
 		h.Logger().Warn("metaldogs.customizer_page.disabled", map[string]interface{}{
 			"reason": err.Error(),
@@ -340,6 +346,7 @@ func mountCustomizerPage(h pluginsdk.Host, files fs.FS) error {
 	page := httpapi.CustomizerPage(files, httpapi.CustomizerGate{
 		Public:       cs.Public,
 		PreviewToken: cs.PreviewToken,
+		ImageHosts:   cs.ImageHosts,
 	})
 	if err := h.RegisterPublicRoute(CustomizerPageRoute, page, pluginsdk.NoCache()); err != nil {
 		return err

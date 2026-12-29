@@ -3,6 +3,7 @@ package metaldogs
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -619,5 +620,32 @@ func TestSettingsFrom_WhiteTeeEnabled(t *testing.T) {
 		return ""
 	}); err == nil {
 		t.Fatal("a non-bool must fail config load")
+	}
+}
+
+func TestCustomizerSettingsFrom_ImageHosts(t *testing.T) {
+	get := func(v string) func(string) string {
+		return func(key string) string {
+			if key == metalDogsKey("customizer_image_hosts") {
+				return v
+			}
+			return ""
+		}
+	}
+	got, err := CustomizerSettingsFrom(get(" Bucket.s3.eu-central-1.amazonaws.com , cdn.example.com,, "))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"bucket.s3.eu-central-1.amazonaws.com", "cdn.example.com"}
+	if !slices.Equal(got.ImageHosts, want) {
+		t.Fatalf("hosts = %v, want %v", got.ImageHosts, want)
+	}
+	if got, err := CustomizerSettingsFrom(get("")); err != nil || got.ImageHosts != nil {
+		t.Fatalf("unset: %v err=%v", got.ImageHosts, err)
+	}
+	for _, bad := range []string{"https://x.com", "x.com:443", "x.com/p", "*.x.com", "localhost", "a b.com", "x.com;script-src", "-x.com", "x..com", "x.com."} {
+		if _, err := CustomizerSettingsFrom(get(bad)); err == nil || !strings.Contains(err.Error(), "customizer_image_hosts") {
+			t.Fatalf("%q: err = %v, want a customizer_image_hosts error", bad, err)
+		}
 	}
 }

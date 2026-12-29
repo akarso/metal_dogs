@@ -136,6 +136,9 @@ type CustomizerSettings struct {
 	Public bool
 	// PreviewToken unlocks /customize while it is not public; empty means no preview access.
 	PreviewToken string
+	// ImageHosts are added to the page's img-src as https://<host> (S4): the hosts the
+	// storage signs preview links for (plugins.metaldogs.customizer_image_hosts).
+	ImageHosts []string
 }
 
 // CustomizerSettingsFrom reads the customizer page settings. Errors never include a token value.
@@ -148,7 +151,47 @@ func CustomizerSettingsFrom(get func(string) string) (CustomizerSettings, error)
 	if err != nil {
 		return CustomizerSettings{}, err
 	}
-	return CustomizerSettings{Public: public, PreviewToken: token}, nil
+	hosts, err := parseCustomizerImageHosts(get)
+	if err != nil {
+		return CustomizerSettings{}, err
+	}
+	return CustomizerSettings{Public: public, PreviewToken: token, ImageHosts: hosts}, nil
+}
+
+// parseCustomizerImageHosts reads comma-separated host names: lower-cased, letters, digits,
+// dots and hyphens only, at least one dot, no empty or hyphen-edged label. No scheme, port,
+// path or wildcard: each host goes into the CSP as https://<host>, so nothing else may.
+func parseCustomizerImageHosts(get func(string) string) ([]string, error) {
+	var out []string
+	for _, part := range strings.Split(get(metalDogsKey("customizer_image_hosts")), ",") {
+		host := strings.ToLower(strings.TrimSpace(part))
+		if host == "" {
+			continue
+		}
+		if !validImageHost(host) {
+			return nil, fmt.Errorf("metaldogs plugin: plugins.metaldogs.customizer_image_hosts must be host names like bucket.s3.eu-central-1.amazonaws.com (no scheme, port, path or wildcard)")
+		}
+		out = append(out, host)
+	}
+	return out, nil
+}
+
+func validImageHost(host string) bool {
+	labels := strings.Split(host, ".")
+	if len(labels) < 2 || len(host) > 253 {
+		return false
+	}
+	for _, l := range labels {
+		if l == "" || len(l) > 63 || l[0] == '-' || l[len(l)-1] == '-' {
+			return false
+		}
+		for _, c := range l {
+			if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '-') {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 const customizerPreviewTokenMinLen = 32

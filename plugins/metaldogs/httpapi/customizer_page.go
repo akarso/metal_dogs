@@ -15,10 +15,18 @@ import (
 // CustomizerPreviewCookie holds the SHA-256 hex of the preview token, never the token itself.
 const CustomizerPreviewCookie = "md_customizer_preview"
 
-const (
-	customizerPrefix = "/customize"
-	customizerCSP    = "default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
-)
+const customizerPrefix = "/customize"
+
+// CustomizerCSP is the page's Content-Security-Policy. Images come from the page itself, data:
+// URLs and https://<host> for each host the storage signs preview links for (S4); hosts must
+// already be validated host names.
+func CustomizerCSP(imageHosts []string) string {
+	img := "img-src 'self' data:"
+	for _, h := range imageHosts {
+		img += " https://" + h
+	}
+	return "default-src 'self'; " + img + "; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+}
 
 // CustomizerGate decides who may load the customizer page (ADR-0002).
 // Public opens it to everyone; otherwise a matching ?preview= token or preview cookie is needed.
@@ -26,6 +34,8 @@ const (
 type CustomizerGate struct {
 	Public       bool
 	PreviewToken string
+	// ImageHosts go into the CSP img-src (see CustomizerCSP).
+	ImageHosts []string
 }
 
 // CustomizerPage serves the embedded page files under /customize behind the gate.
@@ -39,9 +49,10 @@ func CustomizerPage(files fs.FS, gate CustomizerGate) http.Handler {
 	if gate.PreviewToken != "" {
 		tokenHash = hashHex(gate.PreviewToken)
 	}
+	csp := CustomizerCSP(gate.ImageHosts)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
-		h.Set("Content-Security-Policy", customizerCSP)
+		h.Set("Content-Security-Policy", csp)
 		h.Set("X-Content-Type-Options", "nosniff")
 		if r.URL.Path != customizerPrefix && !strings.HasPrefix(r.URL.Path, customizerPrefix+"/") {
 			customizerNotFound(w)
