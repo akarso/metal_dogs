@@ -105,7 +105,7 @@ test("a server text error shows at its field; fixing it reuses the upload", asyn
   assert.equal(f.calls.create[1].body.uploadId, "u1");
   await f.settle(f.calls.create[1], { designId: "d1", ownerToken: "tok" });
   assert.ok(f.root.querySelector("#saved"));
-  assert.deepEqual(loadDesign(f.storage), { designId: "d1", ownerToken: "tok", templateId: "t1" });
+  assert.deepEqual(loadDesign(f.storage), { designId: "d1", ownerToken: "tok", templateId: "t1", jobId: "", generateKey: "" });
 });
 
 test("an expired upload, or one already in a design, is sent again on the next save", async () => {
