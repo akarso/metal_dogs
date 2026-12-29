@@ -66,8 +66,8 @@ export function fakeTimers() {
   };
 }
 
-const recorded = ["uploadPhoto", "createDesign", "startGeneration", "getJob", "getDesign", "patchDesignPhoto"];
-const callName = { uploadPhoto: "upload", createDesign: "create", startGeneration: "generate", getJob: "job", getDesign: "design", patchDesignPhoto: "patch" };
+const recorded = ["uploadPhoto", "createDesign", "startGeneration", "getJob", "getDesign", "patchDesignPhoto", "approveDesign"];
+const callName = { uploadPhoto: "upload", createDesign: "create", startGeneration: "generate", getJob: "job", getDesign: "design", patchDesignPhoto: "patch", approveDesign: "approve" };
 
 let instance = 0;
 

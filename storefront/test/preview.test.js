@@ -1,0 +1,186 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mount, memoryStorage, server } from "./harness.js";
+import { ApiError } from "../js/api.js";
+import { copy } from "../js/copy.pl.js";
+import { DESIGN_KEY, loadDesign } from "../js/state.js";
+
+const stored = (extra = {}) => [DESIGN_KEY, JSON.stringify({ designId: "d1", ownerToken: "tok", templateId: "t1", ...extra })];
+const links = { artworkUrl: "/media/signed/art-1", mockupUrl: "/media/signed/mock-1" };
+const design = (status, extra = {}) => ({ status, attemptsRemaining: 2, retryAfter: 0, ...links, ...extra });
+const text = (f, id) => f.$(id)?.textContent;
+const fill = (s, vars) => s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k]));
+
+// ready: a reload of a design whose preview is ready.
+async function ready(extra = {}) {
+  const f = await mount({ storage: memoryStorage([stored()]) });
+  await f.settle(f.calls.design[0], design("preview_ready", extra));
+  return f;
+}
+
+test("a ready design shows the tee and the artwork, labelled, with approve and regenerate", async () => {
+  const f = await ready();
+  assert.equal(text(f, "progress-heading"), copy.genReadyHeading);
+  assert.equal(f.$("preview-mockup").src, "/media/signed/mock-1");
+  assert.equal(f.$("preview-artwork").src, "/media/signed/art-1");
+  assert.equal(f.$("preview-mockup").alt, copy.previewMockupAlt);
+  const captions = f.root.querySelectorAll("figcaption").map((c) => c.textContent);
+  assert.deepEqual(captions, [copy.previewMockup, copy.previewArtwork]);
+  assert.equal(text(f, "approve"), copy.approve);
+  assert.equal(text(f, "regenerate"), fill(copy.regenerate, { n: 2 }));
+  assert.ok(f.$("start-over"));
+});
+
+test("a picture whose link expired gets fresh links once, then offers to load again", async () => {
+  const f = await ready();
+  f.$("preview-mockup").dispatch("error");
+  assert.equal(f.calls.design.length, 2, "did not ask for fresh links");
+  await f.settle(f.calls.design[1], design("preview_ready", { mockupUrl: "/media/signed/mock-2", artworkUrl: "/media/signed/art-2" }));
+  assert.equal(f.$("preview-mockup").src, "/media/signed/mock-2");
+  assert.equal(f.$("preview-artwork").src, "/media/signed/art-2");
+  f.$("preview-mockup").dispatch("error");
+  assert.equal(f.calls.design.length, 2, "asked again in a loop");
+  assert.equal(text(f, "preview-status"), copy.previewFailed);
+  await f.click("preview-reload");
+  assert.equal(f.calls.design.length, 3);
+  await f.settle(f.calls.design[2], design("preview_ready", { mockupUrl: "/media/signed/mock-3" }));
+  assert.equal(f.$("preview-mockup").src, "/media/signed/mock-3");
+  assert.equal(f.$("preview-reload"), null);
+});
+
+test("a design without links tries fresh ones, then says the preview did not load", async () => {
+  const f = await ready({ artworkUrl: "", mockupUrl: "" });
+  assert.equal(f.calls.design.length, 2);
+  await f.settle(f.calls.design[1], design("preview_ready", { artworkUrl: "", mockupUrl: "" }));
+  assert.equal(text(f, "preview-status"), copy.previewFailed);
+  assert.ok(f.$("preview-reload"));
+});
+
+test("regenerate waits out the cooldown, then starts with a new key", async () => {
+  const f = await ready({ retryAfter: 4 });
+  assert.ok(f.$("regenerate").disabled);
+  assert.equal(text(f, "regenerate"), fill(copy.regenerateIn, { s: 4 }));
+  await f.timers.advance(4000);
+  assert.ok(!f.$("regenerate").disabled);
+  await f.click("regenerate");
+  assert.equal(f.calls.generate.length, 1);
+  assert.equal(f.calls.generate[0].body.key, "key-1");
+  assert.equal(text(f, "progress-heading"), copy.genHeading);
+});
+
+test("with no attempts left there is no regenerate, and the hint says so", async () => {
+  const f = await ready({ attemptsRemaining: 0 });
+  assert.equal(f.$("regenerate"), null);
+  assert.equal(text(f, "progress-hint"), copy.noMoreAttempts);
+  assert.ok(f.$("approve"));
+});
+
+test("approve asks first; back sends nothing", async () => {
+  const f = await ready();
+  await f.click("approve");
+  assert.equal(text(f, "progress-status"), copy.approveConfirm);
+  assert.equal(f.calls.approve.length, 0);
+  assert.equal(f.$("regenerate"), null, "regenerate offered inside the confirmation");
+  assert.ok(f.$("preview-mockup"), "the pictures went away while confirming");
+  await f.click("approve-back");
+  assert.equal(f.calls.approve.length, 0);
+  assert.ok(f.$("approve"));
+});
+
+test("confirming approves once, even pressed twice, and locks the design", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.click("approve-confirm");
+  assert.equal(f.calls.approve.length, 1);
+  assert.deepEqual(f.calls.approve[0].body, { designId: "d1", ownerToken: "tok" });
+  await f.settle(f.calls.approve[0], design("approved", { mockupUrl: "/media/signed/mock-9" }));
+  assert.equal(text(f, "progress-heading"), copy.approvedHeading);
+  assert.equal(f.$("preview-mockup").src, "/media/signed/mock-9");
+  for (const id of ["approve", "regenerate", "change-photo", "retry-generate"]) assert.equal(f.$(id), null, `${id} on an approved design`);
+  assert.ok(f.$("start-over"));
+  assert.equal(loadDesign(f.storage).designId, "d1");
+});
+
+test("an approve that failed keeps the confirmation with the error; again works", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], server(503, "unavailable", { versionId: "v1" }));
+  assert.equal(text(f, "progress-status"), copy.approveFailed);
+  assert.ok(!f.$("approve-confirm").disabled);
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[1], design("approved"));
+  assert.equal(text(f, "progress-heading"), copy.approvedHeading);
+});
+
+test("an approve lost on the way keeps the confirmation and says so", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], new ApiError("network", "x"));
+  assert.equal(text(f, "progress-status"), copy.approveFailed);
+  assert.ok(f.$("approve-confirm"));
+});
+
+test("an approve refused as out of date follows the design", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], server(409, "invalid_transition"));
+  assert.equal(f.calls.design.length, 2);
+  await f.settle(f.calls.design[1], design("approved"));
+  assert.equal(text(f, "progress-heading"), copy.approvedHeading);
+});
+
+test("artwork that cannot be approved says so and offers to regenerate", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], server(422, "checksum_mismatch"));
+  assert.equal(text(f, "progress-status"), copy.approveRefused);
+  assert.ok(f.$("regenerate"));
+  assert.equal(f.$("approve-confirm"), null);
+});
+
+test("an expired design on approve clears storage and shows the form", async () => {
+  const f = await ready();
+  await f.click("approve");
+  await f.click("approve-confirm");
+  await f.settle(f.calls.approve[0], server(404, "not_found"));
+  assert.equal(loadDesign(f.storage), null);
+  assert.ok(f.$("design-form"));
+});
+
+test("a reload of an approved or ordered design shows the approved view", async () => {
+  for (const status of ["approved", "ordered"]) {
+    const f = await mount({ storage: memoryStorage([stored()]) });
+    await f.settle(f.calls.design[0], design(status));
+    assert.equal(text(f, "progress-heading"), copy.approvedHeading, status);
+    assert.equal(f.$("approve"), null);
+    assert.ok(f.$("preview-artwork"));
+  }
+});
+
+test("a job that ends well shows the pictures", async () => {
+  const f = await mount({ storage: memoryStorage([stored({ jobId: "j1" })]) });
+  await f.settle(f.calls.design[0], design("generating"));
+  await f.timers.advance(1000);
+  await f.settle(f.calls.job[0], { status: "succeeded", terminalReason: "", errorCode: "", retryAfter: 0 });
+  await f.settle(f.calls.design[1], design("preview_ready"));
+  assert.equal(f.$("preview-artwork").src, "/media/signed/art-1");
+});
+
+test("leaving the preview clears the pictures", async () => {
+  const f = await ready();
+  await f.click("regenerate");
+  assert.equal(f.$("preview-mockup"), null);
+});
+
+test("the artwork sits on the tee's colour, so black ink stays visible", async () => {
+  const f = await ready({ teeColour: "white" });
+  const fig = f.root.querySelectorAll("figure")[1];
+  assert.ok(fig.classList.contains("preview-on-white"));
+  const g = await ready({ teeColour: "black" });
+  assert.ok(g.root.querySelectorAll("figure")[1].classList.contains("preview-on-black"));
+});

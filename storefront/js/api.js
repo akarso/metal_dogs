@@ -272,6 +272,7 @@ function toDesignState(data) {
     retryAfter: seconds(data.retry_after),
     artworkUrl: previewUrl(data.artwork_preview_url),
     mockupUrl: previewUrl(data.mockup_preview_url),
+    teeColour: str(data.tee_colour),
   };
 }
 

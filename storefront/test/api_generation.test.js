@@ -83,14 +83,14 @@ test("getJob reads status, terminal reason and retry_after", async () => {
 
 test("getDesign reads status, attempts left and cooldown", async () => {
   const r = recorder(200, { id: "d", status: "generation_failed", generation_attempts_remaining: 2, retry_after: 12 });
-  assert.deepEqual(await getDesign(auth, r.fetchFn), { status: "generation_failed", attemptsRemaining: 2, retryAfter: 12, artworkUrl: "", mockupUrl: "" });
+  assert.deepEqual(await getDesign(auth, r.fetchFn), { status: "generation_failed", attemptsRemaining: 2, retryAfter: 12, artworkUrl: "", mockupUrl: "", teeColour: "" });
   assert.equal(r.calls[0].url, "/api/customizer/designs/d%2F1");
   assert.equal(r.calls[0].init.method, "GET");
 });
 
 test("patchDesignPhoto sends only upload_id and reads the design back", async () => {
   const r = recorder(200, { id: "d", status: "draft", generation_attempts_remaining: 1, retry_after: 0 });
-  assert.deepEqual(await patchDesignPhoto({ ...auth, uploadId: "u2" }, r.fetchFn), { status: "draft", attemptsRemaining: 1, retryAfter: 0, artworkUrl: "", mockupUrl: "" });
+  assert.deepEqual(await patchDesignPhoto({ ...auth, uploadId: "u2" }, r.fetchFn), { status: "draft", attemptsRemaining: 1, retryAfter: 0, artworkUrl: "", mockupUrl: "", teeColour: "" });
   assert.equal(r.calls[0].init.method, "PATCH");
   assert.deepEqual(JSON.parse(r.calls[0].init.body), { upload_id: "u2" });
   const refused = recorder(409, { error: "invalid_transition" });
@@ -130,4 +130,11 @@ test("approveDesign posts with the bearer token and no body, and reads the desig
   await rejectsWith(approveDesign(auth, refused.fetchFn), (err) => assert.equal(err.code, "checksum_mismatch"));
   const odd = recorder(200, { version: { id: "v1" } });
   await rejectsWith(approveDesign(auth, odd.fetchFn), (err) => assert.equal(err.status, 200));
+});
+
+test("getDesign reads the tee colour the artwork is printed on", async () => {
+  const r = recorder(200, { status: "preview_ready", tee_colour: "white" });
+  assert.equal((await getDesign(auth, r.fetchFn)).teeColour, "white");
+  const none = recorder(200, { status: "draft", tee_colour: null });
+  assert.equal((await getDesign(auth, none.fetchFn)).teeColour, "");
 });

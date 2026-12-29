@@ -4,6 +4,7 @@
 import { copy } from "./copy.pl.js";
 import { ApiError } from "./api.js";
 import { jobPhase, failureOutcome, nextPollDelay, SLOW_AFTER_MS } from "./generation.js";
+import { createPreview } from "./preview.js";
 
 const phaseKeys = { queued: "genQueued", creating: "genCreating", checking: "genChecking" };
 const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
@@ -64,10 +65,14 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   const hint = el("p", "hint");
   hint.id = "progress-hint";
   const actions = el("div", "progress-actions");
-  section.append(heading, status, hint, actions);
+  const preview = createPreview({ fresh: () => api.getDesign(auth()), isAlive: () => alive });
+  section.append(heading, status, hint, preview.node, actions);
   root.replaceChildren(section);
 
-  function view(headingText, statusText, hintText, buttons, { focus = false } = {}) {
+  // view sets the texts and buttons; pictures: the design whose preview to show (else none).
+  function view(headingText, statusText, hintText, buttons, { focus = false, pictures = null } = {}) {
+    if (pictures) preview.show(pictures);
+    else preview.clear();
     setText(heading, headingText);
     setText(status, statusText);
     setText(hint, hintText ?? "");
@@ -190,6 +195,8 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     } else if (s.status === "generation_failed") {
       if (cur.jobId) failedFromJob(cur.jobId, s);
       else showFailed({ terminalReason: "" }, s);
+    } else if (s.status === "approved" || s.status === "ordered") {
+      showApproved(s);
     } else {
       showReady(s);
     }
@@ -295,8 +302,64 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     else showReady(s);
   }
 
+  // showReady: the pictures, "Zatwierdź projekt" and, while attempts remain, regenerate.
   function showReady(s) {
-    view(copy.genReadyHeading, copy.genReadyLead, fill(copy.genAttemptsLeft, { n: s.attemptsRemaining }), [leave], { focus: true });
+    const hintText = s.attemptsRemaining > 0 ? fill(copy.genAttemptsLeft, { n: s.attemptsRemaining }) : copy.noMoreAttempts;
+    const approve = button("approve", copy.approve, () => showConfirm(s));
+    view(copy.genReadyHeading, copy.genReadyLead, hintText, [approve, ...regenerate(s), leave], { focus: true, pictures: s });
+  }
+
+  // regenerate: the button while attempts remain, disabled with a countdown during the cooldown.
+  function regenerate(s) {
+    if (!(s.attemptsRemaining > 0)) return [];
+    const label = () => fill(copy.regenerate, { n: s.attemptsRemaining });
+    const b = button("regenerate", label(), () => generate(newKey()), true);
+    countdown(s.retryAfter, (left) => {
+      b.disabled = left > 0;
+      setText(b, left > 0 ? fill(copy.regenerateIn, { s: left }) : label());
+    });
+    return [b];
+  }
+
+  // showConfirm: approving is final, so it is said first; one request however often pressed.
+  function showConfirm(s) {
+    let sending = false;
+    const yes = button("approve-confirm", copy.approveYes, async () => {
+      if (sending) return;
+      sending = true;
+      yes.disabled = true;
+      back.disabled = true;
+      setText(status, copy.approving);
+      let d;
+      try {
+        d = await api.approveDesign(auth());
+      } catch (err) {
+        if (!alive) return;
+        sending = false;
+        if (isGone(err)) return onError(err, () => {}, 0);
+        if (err instanceof ApiError && err.status === 409) return resume(); // moved on: follow it
+        if (err instanceof ApiError && (err.code === "checksum_mismatch" || err.code === "payload_too_large")) return showApproveRefused(s);
+        // Lost or failed: approving an approved design answers the same, so again is safe.
+        yes.disabled = false;
+        back.disabled = false;
+        setText(status, copy.approveFailed);
+        return;
+      }
+      if (alive) showApproved(d);
+    });
+    const back = button("approve-back", copy.approveBack, () => showReady(s), true);
+    view(copy.genReadyHeading, copy.approveConfirm, "", [yes, back], { pictures: s });
+    back.focus(); // the pressed button is gone; the safe choice takes focus, not "Tak"
+  }
+
+  function showApproveRefused(s) {
+    const hintText = s.attemptsRemaining > 0 ? "" : copy.noMoreAttempts;
+    view(copy.genFailedHeading, copy.approveRefused, hintText, [...regenerate(s), leave], { focus: true });
+  }
+
+  // showApproved: locked; only the pictures and a way to start another design.
+  function showApproved(s) {
+    view(copy.approvedHeading, copy.approvedLead, "", [leave], { focus: true, pictures: s });
   }
 
   function showDraft() {
