@@ -135,7 +135,7 @@ test("a reload before the job id arrived asks again with the stored key", async 
   const f = await mount({ storage: memoryStorage([stored({ generateKey: "key-0" })]) });
   await f.settle(f.calls.design[0], design("draft"));
   assert.equal(f.calls.generate[0].body.key, "key-0");
-  await f.settle(f.calls.generate[0], server(409, "conflict", { jobId: "j7" }));
+  await f.settle(f.calls.generate[0], server(409, "invalid_transition", { jobId: "j7" }));
   await f.timers.advance(1000);
   assert.equal(f.calls.job[0].body.jobId, "j7");
   assert.equal(loadDesign(f.storage).jobId, "j7");
@@ -310,4 +310,27 @@ test("cancelling the photo change goes back to the design's state", async () => 
   await f.settle(f.calls.design[1], design("generation_failed"));
   await f.settle(f.calls.job[1], job("failed", { terminalReason: "provider_rejected_input" }));
   assert.equal(text(f, "progress-status"), copy.genFailedPhoto);
+});
+
+test("a stored key the server knows for other inputs starts with a new key, not the old job", async () => {
+  // The photo changed, then a reload came before the new start: the old key names the old job.
+  const f = await mount({ storage: memoryStorage([stored({ generateKey: "key-0" })]) });
+  await f.settle(f.calls.design[0], design("draft"));
+  await f.settle(f.calls.generate[0], server(409, "conflict", { jobId: "j-old" }));
+  assert.equal(f.calls.generate.length, 2, "did not start again");
+  assert.equal(f.calls.generate[1].body.key, "key-1");
+  assert.equal(loadDesign(f.storage).generateKey, "key-1");
+  await f.settle(f.calls.generate[1], server(409, "invalid_transition", { jobId: "j8" }));
+  await f.timers.advance(1000);
+  assert.deepEqual(f.calls.job.map((c) => c.body.jobId), ["j8"], "polled the old job");
+});
+
+test("a server error that keeps coming retries but offers start over", async () => {
+  const f = await saved();
+  await f.settle(f.calls.generate[0], server(503, "unavailable"));
+  assert.ok(f.$("start-over"), "no way out while the server keeps failing");
+  assert.ok(f.timers.pending() > 0, "stopped retrying");
+  await f.timers.advance(10_000);
+  assert.equal(f.calls.generate[1].body.key, "key-1", "retry changed the key");
+  assert.ok(f.$("start-over"), "the way out went away on the retry");
 });

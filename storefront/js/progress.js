@@ -26,6 +26,8 @@ function el(tag, className, text) {
 export function mountProgress(root, { store, api, timers, now, random, newKey, autoStart, onStartOver, onGone, changePhoto }) {
   let alive = true;
   let timer = null;
+  // Set once a request failed and is being tried again: the working view then keeps a way out.
+  let troubled = false;
   const later = (ms, fn) => {
     timers.clearTimeout(timer);
     timer = timers.setTimeout(() => {
@@ -77,7 +79,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       },
       true,
     );
-  const working = (statusText, hintText = "") => view(copy.genHeading, statusText, hintText, []);
+  const working = (statusText, hintText = "") => view(copy.genHeading, statusText, hintText, troubled ? [startOver()] : []);
   function stop() {
     alive = false;
     timers.clearTimeout(timer);
@@ -94,6 +96,10 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     }
     if (isTransient(err)) {
       if (err instanceof ApiError && err.kind === "network") status.textContent = copy.genOffline;
+      // A server error may never clear up (generation not configured, a broken row): keep trying,
+      // but let the customer leave.
+      troubled = true;
+      if (!section.querySelector("#start-over")) actions.replaceChildren(startOver());
       later(nextPollDelay({ attempt, retryAfter: retryAfter || err?.retryAfter || 0, random }), again);
       return;
     }
@@ -128,7 +134,8 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   }
 
   // generate starts a job with key, stored first so a reload resumes this request, not a new one.
-  async function generate(key, attempt = 0) {
+  // renewed: this key replaced one the server knew for other inputs (only once per start).
+  async function generate(key, attempt = 0, renewed = false) {
     store.update({ generateKey: key, jobId: "" });
     working(copy.genStarting);
     let res;
@@ -136,7 +143,11 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       res = await api.startGeneration({ ...auth(), key });
     } catch (err) {
       if (!alive) return;
-      if (err instanceof ApiError && err.status === 409 && err.jobId) {
+      if (err instanceof ApiError && err.status === 409 && err.code === "conflict" && !renewed) {
+        // The key belongs to an older start (the photo changed since), or the start raced another.
+        // A new key either starts the job or gets invalid_transition naming the running one.
+        generate(newKey(), 0, true);
+      } else if (err instanceof ApiError && err.status === 409 && err.code === "invalid_transition" && err.jobId) {
         store.update({ jobId: err.jobId }); // a job already runs for this design
         poll(err.jobId, 0);
       } else if (err instanceof ApiError && err.code === "cooldown") {
@@ -146,7 +157,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       } else if (err instanceof ApiError && err.code === "upload_unavailable") {
         view(copy.genFailedHeading, copy.genPhotoGone, "", [...photoButton(), startOver()], { focus: true });
       } else {
-        onError(err, () => generate(key, attempt + 1), attempt); // same key: never a second attempt
+        onError(err, () => generate(key, attempt + 1, renewed), attempt); // same key: never a second attempt
       }
       return;
     }
