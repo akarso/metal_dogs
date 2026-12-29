@@ -474,7 +474,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### S3 · Generation progress and resume — size S
 
-- **Goal:** Polling with backoff and jitter against C4; progress copy per job status; resume on page reload from stored design token; failure states with actionable options (retry within limit, change photo). From C3b (CR-51): keep the pending create (`upload_id`, `owner_token`, texts, tee colour) in `sessionStorage` until the save succeeds, and on reload replay it, so a lost answer followed by a reload also gets its design back.
+- **Goal:** Polling with backoff and jitter against C4; progress copy per job status; resume on page reload from stored design token; failure states with actionable options (retry within limit, change photo). From C3b (CR-51): keep the pending create (`upload_id`, `owner_token`, texts, tee colour) in `sessionStorage` until the save succeeds, and on reload replay it, so a lost answer followed by a reload also gets its design back. Before replaying, if a design id is stored, `GET /designs/{id}` first: a design that is no longer `draft` is refused as a replay (`upload_already_attached`), and resending the photo would make the duplicate C3b prevents.
 - **Tests:** Unit tests for the polling state machine (timers injected); E2E failure path with fake provider forced to fail.
 
 #### S4 · Preview and approve — size M

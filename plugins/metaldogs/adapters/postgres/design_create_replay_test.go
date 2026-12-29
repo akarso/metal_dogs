@@ -7,6 +7,7 @@ import (
 	"io"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -80,12 +81,14 @@ func TestDesignCreate_ConcurrentRetriesWithOneTokenMakeOneDesign(t *testing.T) {
 
 	views := make([]application.DesignView, n)
 	errs := make([]error, n)
+	var finished atomic.Int32
 	var wg sync.WaitGroup
 	for i := range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			views[i], errs[i] = svc.Create(ctx, in)
+			finished.Add(1)
 		}()
 	}
 	done := make(chan struct{})
@@ -97,7 +100,8 @@ func TestDesignCreate_ConcurrentRetriesWithOneTokenMakeOneDesign(t *testing.T) {
 	select {
 	case <-done:
 	case <-time.After(20 * time.Second):
-		t.Fatalf("creates did not finish; errors so far: %v", errs)
+		// Only a count: the blocked goroutines may still write errs (and leak until exit).
+		t.Fatalf("%d of %d creates finished: a request failed before CreateBound", finished.Load(), n)
 	}
 	fresh := 0
 	for i := range n {

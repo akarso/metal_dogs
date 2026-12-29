@@ -45,6 +45,8 @@ No blockers. Fixed:
 
 Also noted: a lost answer plus a text edit uploads the photo twice in one click; the first upload stays bound to the unreachable design and is kept with it (source retention 7 days after activity, the design 30 days). `Create` does not trim `owner_token` while `loadAuthorized` trims the bearer: a padded token is `400` before any replay, so the paths cannot disagree.
 
+Second PR review (2026-12-29): no blockers. The race test's timeout reports a count instead of reading `errs` (race-free under `-race`); the HTTP test decodes the `422` and checks `error` only; the closed-form test also checks one create and no status write after close. ROADMAP S3: a stored design that is no longer `draft` is fetched with `GET`, not replayed. ADR-0007: before launch, check that whatever fronts production does not log request bodies (no proxy config in this repo).
+
 ## Verification
 
 | Item | Result |

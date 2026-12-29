@@ -289,9 +289,13 @@ test("a form closed before the resend sends no second photo", async () => {
   const f = await filled();
   await f.submit();
   await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  const status = f.root.querySelector(".form-status");
   f.handle.destroy();
+  const before = status.textContent;
   await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
   assert.equal(f.calls.upload.length, 1);
+  assert.equal(f.calls.create.length, 1);
+  assert.equal(status.textContent, before, "the closed form's status was written");
 });
 
 test("a resend whose upload fails shows the upload error, and the next save uploads again", async () => {

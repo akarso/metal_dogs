@@ -59,8 +59,12 @@ func TestDesigns_Create_RetryWithClientTokenReturnsTheDesign(t *testing.T) {
 	}
 	other := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
 	// The page resends the photo on exactly this code; another 422 must not look like it.
-	if rec := post(other); rec.Code != http.StatusUnprocessableEntity ||
-		strings.TrimSpace(rec.Body.String()) != `{"error":"upload_already_attached"}` || strings.Contains(rec.Body.String(), other) {
+	rec := post(other)
+	var refused struct {
+		Error string `json:"error"`
+	}
+	if rec.Code != http.StatusUnprocessableEntity || json.Unmarshal(rec.Body.Bytes(), &refused) != nil ||
+		refused.Error != "upload_already_attached" || strings.Contains(rec.Body.String(), other) {
 		t.Fatalf("other token %d %s", rec.Code, rec.Body.String())
 	}
 }
