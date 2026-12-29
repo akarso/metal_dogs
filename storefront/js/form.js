@@ -7,8 +7,10 @@ import { preparePhoto } from "./photo.js";
 import { uploadPhoto, createDesign } from "./api.js";
 import { uploadErrorKey, designErrorOutcome, fieldMessage } from "./errors.js";
 import { loadDesign, saveDesign, clearDesign } from "./state.js";
+import { newOwnerToken } from "./token.js";
 
 const OTHER = "__other__";
+const RESEND = "resend"; // create() asks submit() to upload the photo again and retry once
 const photoFieldKeys = new Set(["photoTooLarge", "photoUnsupported", "photoUnreadable", "photoTooSmall"]);
 
 // The design saved on this page: kept here too, so a tab whose storage throws still shows it.
@@ -286,7 +288,9 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
   const tee = teeField(template);
   const texts = template.textFields.map(textField);
   let photo = null; // {blob, dataUrl, width, height} of the chosen photo
-  let uploaded = null; // {photo, uploadId}: kept so fixing a text does not upload again
+  // {photo, uploadId, ownerToken}: kept so fixing a text does not upload again. Every save of
+  // this upload sends the same token, so a retry after a lost answer gets its design back.
+  let uploaded = null;
   let busy = false;
   let focusAfter = null; // where focus goes when the lock ends: the field or photo at fault
 
@@ -347,7 +351,11 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     setBusy(true);
     try {
       await upload();
-      await create(values);
+      if ((await create(values, { canResend: true })) === RESEND) {
+        if (!isAlive()) return; // closed meanwhile: no second photo, no second design
+        await upload();
+        await create(values, { canResend: false });
+      }
     } finally {
       if (isAlive()) {
         setBusy(false);
@@ -371,7 +379,7 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
         },
         filename: sending.blob.type === "image/png" ? "photo.png" : "photo.jpg",
       });
-      uploaded = { photo: sending, uploadId: res.uploadId };
+      uploaded = { photo: sending, uploadId: res.uploadId, ownerToken: newOwnerToken() };
     } catch (err) {
       const key = uploadErrorKey(err);
       if (photoFieldKeys.has(key)) {
@@ -387,14 +395,17 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy }, show
     }
   }
 
-  async function create(values) {
+  async function create(values, { canResend }) {
     status.textContent = copy.saving;
     let d;
     try {
-      d = await api.createDesign({ templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value() });
+      d = await api.createDesign({ templateId: template.id, uploadId: uploaded.uploadId, texts: values, teeColour: tee.value(), ownerToken: uploaded.ownerToken });
     } catch (err) {
       const out = designErrorOutcome(err);
       if (out.dropUpload) uploaded = null;
+      if (out.resend && canResend) return RESEND;
+      // Refused again with a photo sent just now: not a lost answer. Say so, without ids.
+      if (out.resend) console.warn("metaldogs customizer: a new upload was refused as already attached");
       const field = out.fieldKey ? texts.find((t) => t.key === out.fieldKey) : undefined;
       if (field) {
         field.showServer(out.reason);

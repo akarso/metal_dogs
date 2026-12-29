@@ -109,10 +109,7 @@ test("a server text error shows at its field; fixing it reuses the upload", asyn
 });
 
 test("an expired upload, or one already in a design, is sent again on the next save", async () => {
-  for (const [code, message] of [
-    ["upload_unavailable", copy.photoExpired],
-    ["upload_already_attached", copy.designMaybeSaved],
-  ]) {
+  for (const [code, message] of [["upload_unavailable", copy.photoExpired]]) {
     const f = await filled();
     await f.submit();
     await f.settle(f.calls.upload[0], { uploadId: "u1" });
@@ -231,4 +228,96 @@ test("after a photo is prepared, focus goes back to the button that opened the p
   input.dispatch("change");
   await flush();
   assert.equal(document.activeElement?.id, "photo-take");
+});
+
+test("a retry after a lost answer sends the same upload and owner token", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], new ApiError("network", "lost"));
+  await f.submit();
+  const [first, retry] = f.calls.create.map((c) => c.body);
+  assert.match(first.ownerToken, /^[A-Za-z0-9_-]{43}$/);
+  assert.equal(retry.ownerToken, first.ownerToken);
+  assert.equal(retry.uploadId, "u1");
+  assert.equal(f.calls.upload.length, 1);
+});
+
+test("a dropped upload gets a new owner token with the new upload", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_unavailable"));
+  assert.equal(f.status(), copy.photoExpired);
+  await f.submit();
+  await f.settle(f.calls.upload[1], { uploadId: "u2" });
+  const [first, second] = f.calls.create.map((c) => c.body);
+  assert.equal(second.uploadId, "u2");
+  assert.notEqual(second.ownerToken, first.ownerToken);
+});
+
+test("a lost answer then a changed text saves in one click, with a new upload", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], new ApiError("network", "lost"));
+  f.typeName("Azor");
+  await f.submit();
+  await f.settle(f.calls.create[1], server(422, "upload_already_attached"));
+  assert.equal(f.calls.upload.length, 2, "the photo was not sent again within the same save");
+  assert.notEqual(f.status(), copy.photoExpired);
+  await f.settle(f.calls.upload[1], { uploadId: "u2" });
+  assert.equal(f.calls.create[2].body.uploadId, "u2");
+  assert.notEqual(f.calls.create[2].body.ownerToken, f.calls.create[1].body.ownerToken);
+  await f.settle(f.calls.create[2], { designId: "d2", ownerToken: f.calls.create[2].body.ownerToken });
+  assert.ok(f.root.querySelector("#saved"));
+});
+
+test("upload_already_attached twice in one save stops with a message", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  await f.settle(f.calls.upload[1], { uploadId: "u2" });
+  await f.settle(f.calls.create[1], server(422, "upload_already_attached"));
+  assert.equal(f.calls.upload.length, 2);
+  assert.equal(f.status(), copy.saveFailed);
+  assert.ok(!isDisabled(f.$("field-dog_name")));
+});
+
+test("a form closed before the resend sends no second photo", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  const status = f.root.querySelector(".form-status");
+  f.handle.destroy();
+  const before = status.textContent;
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  assert.equal(f.calls.upload.length, 1);
+  assert.equal(f.calls.create.length, 1);
+  assert.equal(status.textContent, before, "the closed form's status was written");
+});
+
+test("a resend whose upload fails shows the upload error, and the next save uploads again", async () => {
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  await f.settle(f.calls.upload[1], server(413, "payload_too_large"));
+  assert.equal(f.$("photo-error").textContent, copy.photoTooLarge);
+  assert.ok(!isDisabled(f.$("field-dog_name")));
+  await f.submit();
+  assert.equal(f.calls.upload.length, 3);
+});
+
+test("upload_already_attached twice in one save is logged without ids", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const f = await filled();
+  await f.submit();
+  await f.settle(f.calls.upload[0], { uploadId: "u1" });
+  await f.settle(f.calls.create[0], server(422, "upload_already_attached"));
+  await f.settle(f.calls.upload[1], { uploadId: "u2" });
+  await f.settle(f.calls.create[1], server(422, "upload_already_attached"));
+  assert.equal(warn.mock.callCount(), 1);
+  assert.doesNotMatch(warn.mock.calls[0].arguments.join(" "), /u1|u2/);
 });

@@ -74,6 +74,8 @@ type createDesignBody struct {
 	UploadID   string            `json:"upload_id"`
 	Texts      map[string]string `json:"texts"`
 	TeeColour  *string           `json:"tee_colour"`
+	// OwnerToken is optional and minted by the client: a retry with it returns the same design.
+	OwnerToken string `json:"owner_token"`
 }
 
 type patchDesignBody struct {
@@ -128,12 +130,17 @@ func CreateDesign(svc *application.DesignService) http.Handler {
 			UploadID:   body.UploadID,
 			Texts:      body.Texts,
 			TeeColour:  body.TeeColour,
+			OwnerToken: body.OwnerToken,
 		})
 		if err != nil {
 			writeDesignError(w, err)
 			return
 		}
-		w.WriteHeader(http.StatusCreated)
+		if view.Replayed {
+			w.WriteHeader(http.StatusOK)
+		} else {
+			w.WriteHeader(http.StatusCreated)
+		}
 		_ = json.NewEncoder(w).Encode(toDesignResponse(view))
 	})
 }

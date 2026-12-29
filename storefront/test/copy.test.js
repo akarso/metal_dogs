@@ -10,7 +10,7 @@ const formKeys = [
   "errorNetwork", "photoTooLarge", "photoUnsupported", "photoUnreadable", "photoTooSmall", "photoBusy",
   "photoFailed", "photoExpired", "textMissing", "textTooLong", "textCharset", "textCharset_ascii",
   "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
-  "teeUnavailable", "templateGone", "saveBusy", "designMaybeSaved",
+  "teeUnavailable", "templateGone", "saveBusy",
 ];
 
 test("every form and error key has non-empty copy", () => {
@@ -27,4 +27,8 @@ test("both tee colours have a label", () => {
 
 test("the S1 placeholder hint is gone", () => {
   assert.equal(copy.nextSoon, undefined);
+});
+
+test("the may-already-be-saved message is gone (C3b: a retry now returns the design)", () => {
+  assert.equal(copy.designMaybeSaved, undefined);
 });

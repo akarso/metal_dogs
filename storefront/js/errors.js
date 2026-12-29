@@ -33,10 +33,7 @@ const designKeys = {
   invalid_tee_colour: "teeUnavailable",
   template_unavailable: "templateGone",
   upload_unavailable: "photoExpired",
-  // The photo is already in a design: almost always this one, saved before the answer was lost.
-  upload_already_attached: "designMaybeSaved",
 };
-const dropsUpload = new Set(["photoExpired", "designMaybeSaved"]);
 
 // designErrorOutcome says where a failed create shows: at a field (fieldKey + reason) or as a
 // general message. dropUpload: the uploaded photo can no longer be used; the next save uploads again.
@@ -49,8 +46,12 @@ export function designErrorOutcome(err) {
     if (key && err.field) return { fieldKey: err.field, reason: err.reason, messageKey: key, dropUpload: false };
     return { messageKey: "saveFailed", dropUpload: false };
   }
+  // A retry of the same save gets its design back (C3b); this is left for a save whose texts
+  // changed after a lost answer. The form sends the photo again within the same save (resend);
+  // saveFailed only shows if that happens twice.
+  if (code === "upload_already_attached") return { messageKey: "saveFailed", dropUpload: true, resend: true };
   const key = designKeys[code];
-  if (key) return { messageKey: key, dropUpload: dropsUpload.has(key) };
+  if (key) return { messageKey: key, dropUpload: key === "photoExpired" };
   return { messageKey: "saveFailed", dropUpload: false };
 }
 
