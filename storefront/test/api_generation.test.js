@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { startGeneration, getJob, getDesign, patchDesignPhoto, ApiError } from "../js/api.js";
+import { startGeneration, getJob, getDesign, patchDesignPhoto, approveDesign, ApiError } from "../js/api.js";
 
 const respond = (status, body, headers = {}) => ({
   ok: status >= 200 && status < 300,
@@ -82,17 +82,52 @@ test("getJob reads status, terminal reason and retry_after", async () => {
 });
 
 test("getDesign reads status, attempts left and cooldown", async () => {
-  const r = recorder(200, { id: "d", status: "generation_failed", generation_attempts_remaining: 2, retry_after: 12, artwork_preview_url: "https://x" });
-  assert.deepEqual(await getDesign(auth, r.fetchFn), { status: "generation_failed", attemptsRemaining: 2, retryAfter: 12 });
+  const r = recorder(200, { id: "d", status: "generation_failed", generation_attempts_remaining: 2, retry_after: 12 });
+  assert.deepEqual(await getDesign(auth, r.fetchFn), { status: "generation_failed", attemptsRemaining: 2, retryAfter: 12, artworkUrl: "", mockupUrl: "" });
   assert.equal(r.calls[0].url, "/api/customizer/designs/d%2F1");
   assert.equal(r.calls[0].init.method, "GET");
 });
 
 test("patchDesignPhoto sends only upload_id and reads the design back", async () => {
   const r = recorder(200, { id: "d", status: "draft", generation_attempts_remaining: 1, retry_after: 0 });
-  assert.deepEqual(await patchDesignPhoto({ ...auth, uploadId: "u2" }, r.fetchFn), { status: "draft", attemptsRemaining: 1, retryAfter: 0 });
+  assert.deepEqual(await patchDesignPhoto({ ...auth, uploadId: "u2" }, r.fetchFn), { status: "draft", attemptsRemaining: 1, retryAfter: 0, artworkUrl: "", mockupUrl: "" });
   assert.equal(r.calls[0].init.method, "PATCH");
   assert.deepEqual(JSON.parse(r.calls[0].init.body), { upload_id: "u2" });
   const refused = recorder(409, { error: "invalid_transition" });
   await rejectsWith(patchDesignPhoto({ ...auth, uploadId: "u2" }, refused.fetchFn), (err) => assert.equal(err.code, "invalid_transition"));
+});
+
+test("getDesign reads the preview links: https or a same-origin path only", async () => {
+  const ok = recorder(200, {
+    status: "preview_ready",
+    generation_attempts_remaining: 1,
+    retry_after: 0,
+    artwork_preview_url: "https://bucket.example.com/a.png?X-Amz-Signature=s",
+    mockup_preview_url: "/media/signed/t0k",
+  });
+  const d = await getDesign(auth, ok.fetchFn);
+  assert.equal(d.artworkUrl, "https://bucket.example.com/a.png?X-Amz-Signature=s");
+  assert.equal(d.mockupUrl, "/media/signed/t0k");
+  for (const bad of ["//evil.example.com/x", "javascript:alert(1)", "http://bucket.example.com/a", "data:image/png;base64,AA", " ", 7, "/\\evil.example.com"]) {
+    const r = recorder(200, { status: "preview_ready", artwork_preview_url: bad, mockup_preview_url: bad });
+    const got = await getDesign(auth, r.fetchFn);
+    assert.equal(got.artworkUrl, "", `kept ${bad}`);
+    assert.equal(got.mockupUrl, "", `kept ${bad}`);
+  }
+});
+
+test("approveDesign posts with the bearer token and no body, and reads the design", async () => {
+  const r = recorder(200, { design: { id: "d", status: "approved", generation_attempts_remaining: 1, retry_after: 0, artwork_preview_url: "/media/signed/a" }, version: { id: "v1" } });
+  const d = await approveDesign(auth, r.fetchFn);
+  assert.equal(d.status, "approved");
+  assert.equal(d.artworkUrl, "/media/signed/a");
+  const { url, init } = r.calls[0];
+  assert.equal(url, "/api/customizer/designs/d%2F1/approve");
+  assert.equal(init.method, "POST");
+  assert.equal(init.body, undefined);
+  assert.equal(init.headers.Authorization, "Bearer secret-tok");
+  const refused = recorder(422, { error: "checksum_mismatch" });
+  await rejectsWith(approveDesign(auth, refused.fetchFn), (err) => assert.equal(err.code, "checksum_mismatch"));
+  const odd = recorder(200, { version: { id: "v1" } });
+  await rejectsWith(approveDesign(auth, odd.fetchFn), (err) => assert.equal(err.status, 200));
 });

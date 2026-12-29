@@ -251,12 +251,27 @@ async function authed(fetchFn, method, path, ownerToken, { headers = {}, body, o
 const designPath = (id) => `/api/customizer/designs/${encodeURIComponent(id)}`;
 const missing = (status) => new ApiError("server", "unexpected body", undefined, { status });
 
+// previewUrl keeps a signed preview link only if it is a same-origin path (local media) or an
+// https URL (the bucket, allowed by the page CSP); anything else is not used as an image src.
+function previewUrl(v) {
+  if (typeof v !== "string") return "";
+  const s = v.trim();
+  if (s.startsWith("/")) return s[1] === "/" || s[1] === "\\" ? "" : s;
+  try {
+    return new URL(s).protocol === "https:" ? s : "";
+  } catch {
+    return "";
+  }
+}
+
 function toDesignState(data) {
   if (typeof data?.status !== "string" || data.status === "") throw missing(200);
   return {
     status: data.status,
     attemptsRemaining: Number.isFinite(data.generation_attempts_remaining) ? data.generation_attempts_remaining : 0,
     retryAfter: seconds(data.retry_after),
+    artworkUrl: previewUrl(data.artwork_preview_url),
+    mockupUrl: previewUrl(data.mockup_preview_url),
   };
 }
 
@@ -284,4 +299,11 @@ export async function getDesign({ designId, ownerToken }, fetchFn = globalThis.f
 // patchDesignPhoto replaces the design's photo; the design returns to draft.
 export async function patchDesignPhoto({ designId, ownerToken, uploadId }, fetchFn = globalThis.fetch) {
   return toDesignState(await authed(fetchFn, "PATCH", designPath(designId), ownerToken, { body: { upload_id: uploadId } }));
+}
+
+// approveDesign freezes the design's artwork as final (C6). Approving an approved design again
+// answers the same, so a retry after a lost answer is safe.
+export async function approveDesign({ designId, ownerToken }, fetchFn = globalThis.fetch) {
+  const data = await authed(fetchFn, "POST", `${designPath(designId)}/approve`, ownerToken);
+  return toDesignState(data?.design);
 }
