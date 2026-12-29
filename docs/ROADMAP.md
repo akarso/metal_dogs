@@ -472,7 +472,9 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 - **Tests:** Unit tests for validation mirror and error mapping; E2E happy path with fake provider. Adds the opt-in page smoke E2E moved from S1 (headless browser against `./app dev`, fake provider).
 - **Safe delivery:** Hidden route.
 
-#### S3 · Generation progress and resume — size S
+#### S3 · Generation progress and resume — size S — **DONE** ([CR-52](cr-rounds/CR-52-s3-generation-progress.md), 2026-12-29)
+
+- **As shipped:** "Utwórz podgląd" saves and starts generation; the flow ends at "Podgląd gotowy" without the picture (CSP `img-src` for the storage host is S4). A reload resumes the same job (stored `Idempotency-Key`), and a pending create is replayed. Failures offer "Spróbuj ponownie" (cooldown countdown, attempts left) or "Zmień zdjęcie". The smoke's failure path answers one job poll as failed through DevTools; the fake provider has no failure switch.
 
 - **Goal:** Polling with backoff and jitter against C4; progress copy per job status; resume on page reload from stored design token; failure states with actionable options (retry within limit, change photo). From C3b (CR-51): keep the pending create (`upload_id`, `owner_token`, texts, tee colour) in `sessionStorage` until the save succeeds, and on reload replay it, so a lost answer followed by a reload also gets its design back. Before replaying, if a design id is stored, `GET /designs/{id}` first: a design that is no longer `draft` is refused as a replay (`upload_already_attached`), and resending the photo would make the duplicate C3b prevents.
 - **Tests:** Unit tests for the polling state machine (timers injected); E2E failure path with fake provider forced to fail.
