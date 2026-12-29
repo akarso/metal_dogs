@@ -2,8 +2,9 @@
 // Each picture keeps its own state (loading, loaded, failed). Preview links are signed for 60 s,
 // so a picture that fails asks the design for fresh links once; a picture that fails again, or
 // whose link came back unchanged, makes the preview say so and offer "Wczytaj ponownie".
-// onArtwork(loaded) reports whether the artwork is on screen: approving needs it. Text via
-// textContent.
+// onArtwork(loaded) reports whether the artwork is on screen: approving needs it. Each set of
+// pictures gets new <img> elements, so a new result never shows the previous one while it
+// loads. Text via textContent.
 import { copy } from "./copy.pl.js";
 
 function el(tag, className, text) {
@@ -13,9 +14,10 @@ function el(tag, className, text) {
   return node;
 }
 
-// createPreview: fresh() → Promise<design state | null> with new links; null means the view took
-// the answer over (the design moved on or expired). isAlive() false once the view has gone.
-export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
+// createPreview: fresh() → Promise<design state> with new links. accept(s, err) runs only for an
+// answer that still belongs to the pictures on screen, and returns false when the view takes it
+// over (the design moved on or expired). isAlive() false once the view has gone.
+export function createPreview({ fresh, isAlive, onArtwork = () => {}, accept = () => true }) {
   const node = el("div", "preview");
   node.id = "preview";
   const status = el("p", "preview-status");
@@ -29,16 +31,22 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
   let given = null; // the design last passed to show: the same one again keeps fresher links
 
   function figure(id, caption, alt) {
-    const img = el("img");
-    img.id = id;
-    img.alt = alt;
-    img.decoding = "async";
     const fig = el("figure", "preview-figure");
-    fig.append(img, el("figcaption", "", caption));
-    const pic = { fig, img, url: null, state: "idle" };
-    img.addEventListener("load", () => settle(pic, "loaded"));
-    img.addEventListener("error", () => settle(pic, "failed"));
+    const pic = { id, alt, fig, caption: el("figcaption", "", caption), img: null, url: null, state: "idle" };
+    freshImg(pic);
     return pic;
+  }
+  // freshImg gives pic a new, empty <img>: events from the old one can no longer reach it.
+  function freshImg(pic) {
+    const img = el("img");
+    img.id = pic.id;
+    img.alt = pic.alt;
+    img.decoding = "async";
+    img.addEventListener("load", () => img === pic.img && settle(pic, "loaded"));
+    img.addEventListener("error", () => img === pic.img && settle(pic, "failed"));
+    pic.img = img;
+    pic.url = null;
+    pic.fig.replaceChildren(img, pic.caption);
   }
   const mockup = figure("preview-mockup", copy.previewMockup, copy.previewMockupAlt);
   const artwork = figure("preview-artwork", copy.previewArtwork, copy.previewArtworkAlt);
@@ -50,6 +58,7 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
   function setState(pic, state) {
     pic.state = state;
     if (pic === artwork) onArtwork(state === "loaded");
+    render();
   }
   function settle(pic, state) {
     if (!shown || pic.state !== "loading") return; // a late event for a link no longer shown
@@ -57,9 +66,9 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
     if (state === "failed") problem();
   }
 
-  // setLinks loads the links that changed. An empty link is a failure, except the mockup's once
-  // fresh links were tried: the server omits it when the job has none, and the artwork alone is
-  // what gets approved. unchanged: a failed picture with the same link stays failed.
+  // setLinks loads the links that changed. An empty artwork link is a failure; an empty mockup
+  // link means none (the server omits it when the job has no mockup), and the artwork alone is
+  // what gets approved. A failed picture whose link came back the same stays failed.
   function setLinks(s) {
     // The artwork is ink on transparency: show it on the tee's colour (black when unknown).
     artwork.fig.className = `preview-figure preview-on-${s.teeColour === "white" ? "white" : "black"}`;
@@ -70,7 +79,7 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
       pic.fig.hidden = false;
       if (!url) {
         pic.url = "";
-        if (pic === mockup && refreshed) {
+        if (pic === mockup) {
           pic.fig.hidden = true;
           setState(pic, "absent");
         } else {
@@ -92,31 +101,43 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
   function problem() {
     if (!shown || busyRound === round) return;
     if (mockup.state !== "failed" && artwork.state !== "failed") return;
-    if (!refreshed) {
-      refresh();
+    if (!refreshed) refresh();
+    else render();
+  }
+
+  // render: the failure with "Wczytaj ponownie", or "Wczytujemy podgląd…" while the artwork
+  // (or fresh links) are on the way, or the pictures alone.
+  function render() {
+    if (!shown) return;
+    const fetching = busyRound === round;
+    const failed = refreshed && !fetching && (mockup.state === "failed" || artwork.state === "failed");
+    if (failed) {
+      status.textContent = copy.previewFailed;
+      node.replaceChildren(mockup.fig, artwork.fig, status, reload);
       return;
     }
-    status.textContent = copy.previewFailed;
-    node.replaceChildren(mockup.fig, artwork.fig, status, reload);
+    const loading = fetching || artwork.state === "loading";
+    status.textContent = loading ? copy.previewLoading : "";
+    node.replaceChildren(mockup.fig, artwork.fig, ...(loading ? [status] : []));
   }
 
   async function refresh() {
     const mine = round;
     refreshed = true;
     busyRound = mine;
-    status.textContent = "";
-    node.replaceChildren(mockup.fig, artwork.fig);
+    render();
     let s;
+    let err;
     try {
       s = await fresh();
-    } catch {
-      s = undefined;
+    } catch (e) {
+      err = e;
     }
     if (busyRound === mine) busyRound = -1;
     if (!isAlive() || !shown || mine !== round) return; // newer pictures since: not ours
-    if (s === null) return; // the view followed the design instead
-    if (!s) {
-      problem();
+    if (!accept(s, err)) return; // the view followed the design instead
+    if (err) {
+      render();
       return;
     }
     setLinks(s);
@@ -132,11 +153,10 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {} }) {
         round++;
         refreshed = false;
         for (const pic of [mockup, artwork]) {
-          pic.url = null;
-          setState(pic, "idle");
+          freshImg(pic);
+          pic.state = "idle";
         }
-        status.textContent = "";
-        node.replaceChildren(mockup.fig, artwork.fig);
+        onArtwork(false);
       }
       setLinks(s);
     },

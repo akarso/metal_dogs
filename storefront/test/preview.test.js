@@ -67,6 +67,7 @@ test("regenerate waits out the cooldown, then starts with a new key", async () =
   await f.timers.advance(4000);
   assert.ok(!f.$("regenerate").disabled);
   await f.click("regenerate");
+  await f.click("regenerate-confirm");
   assert.equal(f.calls.generate.length, 1);
   assert.equal(f.calls.generate[0].body.key, "key-1");
   assert.equal(text(f, "progress-heading"), copy.genHeading);
@@ -180,6 +181,7 @@ test("a job that ends well shows the pictures", async () => {
 test("leaving the preview clears the pictures", async () => {
   const f = await ready();
   await f.click("regenerate");
+  await f.click("regenerate-confirm");
   assert.equal(f.$("preview-mockup"), null);
 });
 
@@ -216,6 +218,7 @@ test("a slow refresh from earlier pictures does not overwrite a newer generation
   const f = await ready({}, { load: false });
   f.$("preview-mockup").dispatch("error"); // design[1]: fresh links, still pending
   await f.click("regenerate");
+  await f.click("regenerate-confirm");
   await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
   await f.timers.advance(1000);
   await f.settle(f.calls.job[0], { status: "succeeded", terminalReason: "", errorCode: "", retryAfter: 0 });
@@ -258,10 +261,10 @@ test("a picture whose own link came back unchanged counts as failed", async () =
 
 test("a design without a mockup link shows the artwork alone and can be approved", async () => {
   const f = await ready({ mockupUrl: "" }, { load: false });
-  await f.settle(f.calls.design[1], design("preview_ready", { mockupUrl: "" }));
+  assert.equal(f.calls.design.length, 1, "an absent mockup cost a refresh");
   assert.ok(f.$("preview-mockup").parent.hidden, "the empty mockup is still shown");
-  assert.equal(text(f, "preview-status") ?? "", "");
   f.$("preview-artwork").dispatch("load");
+  assert.equal(text(f, "preview-status") ?? "", "");
   assert.ok(!f.$("approve").disabled);
 });
 
@@ -288,8 +291,10 @@ test("a rate-limited approve holds the confirm button for the wait", async () =>
   await f.settle(f.calls.approve[0], server(429, "", { retryAfter: 5 }));
   assert.equal(text(f, "progress-hint"), copy.approveFailed);
   assert.ok(f.$("approve-confirm").disabled, "a second press would hit the limit again");
+  assert.equal(text(f, "approve-confirm"), fill(copy.approveYesIn, { s: 5 }));
   await f.timers.advance(5000);
   assert.ok(!f.$("approve-confirm").disabled);
+  assert.equal(text(f, "approve-confirm"), copy.approveYes);
 });
 
 test("a fault in the page during approve is logged", async () => {
@@ -306,4 +311,58 @@ test("a fault in the page during approve is logged", async () => {
   } finally {
     console.error = orig;
   }
+});
+
+test("regenerate asks first: the current artwork will be replaced; back sends nothing", async () => {
+  const f = await ready();
+  await f.click("regenerate");
+  assert.equal(text(f, "progress-status"), fill(copy.regenerateConfirm, { n: 1 }));
+  assert.equal(f.calls.generate.length, 0);
+  assert.equal(document.activeElement?.id, "regenerate-back");
+  assert.ok(f.$("preview-artwork"), "the pictures went away while confirming");
+  assert.equal(f.$("approve"), null);
+  await f.click("regenerate-back");
+  assert.equal(f.calls.generate.length, 0);
+  assert.ok(f.$("approve"));
+});
+
+test("a refresh that answers after the view moved on does nothing", async () => {
+  const f = await ready({}, { load: false });
+  f.$("preview-artwork").dispatch("error"); // design[1]: fresh links, pending
+  await f.click("regenerate");
+  await f.click("regenerate-confirm");
+  await f.settle(f.calls.design[1], design("generating"));
+  assert.equal(f.calls.design.length, 2, "a stale refresh resumed");
+  assert.equal(f.$("approve"), null, "a stale refresh brought the ready view back");
+  await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
+  await f.timers.advance(10_000);
+  assert.equal(f.calls.job.length, 1, "two poll loops");
+});
+
+test("a stale refresh answering 404 leaves the design alone", async () => {
+  const f = await ready({}, { load: false });
+  f.$("preview-artwork").dispatch("error");
+  await f.click("regenerate");
+  await f.click("regenerate-confirm");
+  await f.settle(f.calls.design[1], server(404, "not_found"));
+  assert.equal(loadDesign(f.storage).designId, "d1");
+});
+
+test("a new set of pictures never starts from the previous artwork", async () => {
+  const f = await ready();
+  await f.click("regenerate");
+  await f.click("regenerate-confirm");
+  await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
+  await f.timers.advance(1000);
+  await f.settle(f.calls.job[0], { status: "succeeded", terminalReason: "", errorCode: "", retryAfter: 0 });
+  await f.settle(f.calls.design[1], design("preview_ready", { artworkUrl: "" }));
+  assert.ok(!f.$("preview-artwork").src, `the old artwork is still on screen: ${f.$("preview-artwork").src}`);
+});
+
+test("pictures still loading say so", async () => {
+  const f = await ready({}, { load: false });
+  assert.equal(text(f, "preview-status"), copy.previewLoading);
+  f.$("preview-mockup").dispatch("load");
+  f.$("preview-artwork").dispatch("load");
+  assert.equal(text(f, "preview-status") ?? "", "");
 });

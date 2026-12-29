@@ -12,7 +12,7 @@
   - *Grafika*, the artwork alone on the tee's colour, because it is ink on transparency.
 
   They stack on a phone and sit side by side from 40rem. A link is used only if it is a same-origin path or an `https:` URL. Links last 60 s: a picture that fails to load fetches fresh links once, then shows "Nie udało się wczytać podglądu" with "Wczytaj ponownie".
-- **Regenerate.** "Wygeneruj ponownie (zostało: n)" appears while attempts remain, with the design's cooldown counted down, and starts with a new key through S3's start and poll. With no attempts left the hint says this is the last version.
+- **Regenerate.** "Wygeneruj ponownie (zostało: n)" appears while attempts remain, with the design's cooldown counted down. It asks first: the current artwork is replaced and cannot be brought back, and the confirmation shows how many attempts will be left. Focus goes to "Wróć". It then starts with a new key through S3's start and poll. With no attempts left the hint says this is the last version.
 - **Approve.** "Zatwierdź projekt" opens an inline confirmation that the artwork cannot be changed. Focus goes to "Wróć", not to "Tak". "Tak, zatwierdzam" sends one request however often it is pressed. The answers are handled like this:
   - `200`: the approved view.
   - `409`: the page re-reads the design and follows it.
@@ -65,7 +65,15 @@ Moved to ROADMAP O4 as hard gates before `customizer_public`:
 - **Approve pinned to the artwork shown.** Two tabs on one design (a duplicated tab copies `sessionStorage`): regenerate in one, approve in the other, and the server approves the newer artwork. Fixing it changes the approve contract: the design answer names its artwork and approve sends it back, `409` on a mismatch.
 - **Check the image host.** A health check that signs a probe key and compares its host with `customizer_image_hosts`. Until then, one smoke against an https S3 endpoint before turning the page on.
 
-Deferred (minor): no reserved size for the pictures (the buttons move as they load); "Zacznij od nowa" on the approved view drops the owner token, which is fine until S5 needs the design for the cart. Regenerate has no confirmation; that is a product call, raised with the owner.
+Second PR review (2026-12-29): no blockers. Fixed, each with a test that failed first:
+
+- **A stale refresh acted before its round was checked.** The previous fix followed the design inside the fetch, before the preview knew whether the answer still belonged to the pictures on screen. A refresh in flight when the customer pressed regenerate could start a second poll loop, or bring the ready view back before the start landed. Now the preview checks its round first and only then lets the view take the answer over (`accept`). A stale `404` leaves the design alone.
+- **The previous artwork as the new result.** Each set of pictures gets new `<img>` elements, so a regenerated result never shows the old picture while it loads, and an empty link shows nothing.
+- **Regenerate asks first** (the owner's call via the review). Inline, like approve: the current artwork is replaced for good, with the attempts left after this one, and focus on "Wróć".
+- **An empty mockup link is absent on first sight**, with no refresh and no flicker of the approve gate. Only an empty artwork link needs the retry.
+- "Wczytujemy podgląd…" while the artwork loads. The `429` hold counts down on the button ("Tak, zatwierdzam (za 5 s)"). The approve gate uses `WeakSet`s, not ad-hoc properties on the buttons.
+
+Deferred (minor): signing failures are still dropped without a server log line (the application layer has no logger); no reserved size for the pictures (the buttons move as they load); "Zacznij od nowa" on the approved view drops the owner token, which is fine until S5 needs the design for the cart. Regenerate has no confirmation; that is a product call, raised with the owner.
 
 ## Verification
 

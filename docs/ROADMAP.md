@@ -481,7 +481,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 
 #### S4 · Preview and approve — size M — **DONE** ([CR-53](cr-rounds/CR-53-s4-preview-approve.md), 2026-12-29)
 
-- **As shipped:** "Podgląd gotowy" shows two labelled pictures, *Na koszulce* (the mockup) and *Grafika* (the artwork on the tee's colour). "Wygeneruj ponownie (zostało: n)" while attempts remain, with the cooldown counted down. "Zatwierdź projekt" opens an inline confirmation that the artwork is final; the approved (or ordered) view is locked and survives a reload. Pictures load in production through `plugins.metaldogs.customizer_image_hosts` in the page CSP `img-src`, required with S3 media.
+- **As shipped:** "Podgląd gotowy" shows two labelled pictures, *Na koszulce* (the mockup) and *Grafika* (the artwork on the tee's colour). "Wygeneruj ponownie (zostało: n)" while attempts remain, with the cooldown counted down and a confirmation that the current artwork is replaced for good. "Zatwierdź projekt" opens an inline confirmation that the artwork is final; the approved (or ordered) view is locked and survives a reload. Pictures load in production through `plugins.metaldogs.customizer_image_hosts` in the page CSP `img-src`, required with S3 media.
 
 - **Goal:** Side-by-side or tabbed views clearly labelled *Artwork* and *On the tee* (the tee in the design's colour, G6); regenerate (remaining count); approve with explicit confirmation copy that the artwork is final; approved view locked.
 - **Tests:** E2E approve; unit tests for view state.

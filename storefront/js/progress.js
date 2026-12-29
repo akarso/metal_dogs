@@ -67,30 +67,26 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   const actions = el("div", "progress-actions");
   // pictured: the status of the design the pictures are shown for. Fresh links for a design that
   // moved on (generating in another tab) or expired hand over to that flow instead.
+  // The preview calls accept only for an answer that still belongs to the pictures on screen.
   let pictured = "";
-  const fresh = async () => {
-    let s;
-    try {
-      s = await api.getDesign(auth());
-    } catch (err) {
-      if (alive && isGone(err)) {
-        onError(err, () => {}, 0);
-        return null;
-      }
-      throw err;
+  const accept = (s, err) => {
+    if (err) {
+      if (!isGone(err)) return true; // the preview says it did not load
+      onError(err, () => {}, 0);
+      return false;
     }
-    if (!alive) return null;
-    if (s.status !== pictured) {
-      resume();
-      return null;
-    }
-    return s;
+    if (s.status === pictured) return true;
+    resume();
+    return false;
   };
-  // Approve buttons (needsArtwork) are enabled only while the artwork picture is on screen.
+  // Approve buttons are enabled only while the artwork picture is on screen; held: busy or
+  // waiting out a limit, so the gate leaves them off.
+  const needsArtwork = new WeakSet();
+  const held = new WeakSet();
   const gate = (loaded) => {
-    for (const b of actions.children) if (b.needsArtwork && !b.busy) b.disabled = !loaded;
+    for (const b of actions.children) if (needsArtwork.has(b) && !held.has(b)) b.disabled = !loaded;
   };
-  const preview = createPreview({ fresh, isAlive: () => alive, onArtwork: gate });
+  const preview = createPreview({ fresh: () => api.getDesign(auth()), isAlive: () => alive, onArtwork: gate, accept });
   section.append(heading, status, hint, preview.node, actions);
   root.replaceChildren(section);
 
@@ -334,15 +330,17 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   function showReady(s) {
     const hintText = s.attemptsRemaining > 0 ? fill(copy.genAttemptsLeft, { n: s.attemptsRemaining }) : copy.noMoreAttempts;
     const approve = button("approve", copy.approve, () => showConfirm(s));
-    approve.needsArtwork = true; // never approve artwork the customer cannot see
+    needsArtwork.add(approve); // never approve artwork the customer cannot see
     view(copy.genReadyHeading, copy.genReadyLead, hintText, [approve, ...regenerate(s), leave], { focus: true, pictures: s });
   }
 
   // regenerate: the button while attempts remain, disabled with a countdown during the cooldown.
-  function regenerate(s) {
+  // It asks first: a new attempt replaces the current artwork for good. back: the view to return
+  // to (the ready view, or the refusal).
+  function regenerate(s, back = () => showReady(s)) {
     if (!(s.attemptsRemaining > 0)) return [];
     const label = () => fill(copy.regenerate, { n: s.attemptsRemaining });
-    const b = button("regenerate", label(), () => generate(newKey()), true);
+    const b = button("regenerate", label(), () => showRegenerateConfirm(s, back), true);
     countdown(s.retryAfter, (left) => {
       b.disabled = left > 0;
       setText(b, left > 0 ? fill(copy.regenerateIn, { s: left }) : label());
@@ -356,7 +354,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     const yes = button("approve-confirm", copy.approveYes, async () => {
       if (sending) return;
       sending = true;
-      yes.busy = true;
+      held.add(yes);
       yes.disabled = true;
       back.disabled = true;
       setText(hint, copy.approving); // the status keeps saying that this is final
@@ -366,7 +364,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       } catch (err) {
         if (!alive) return;
         sending = false;
-        yes.busy = false;
+        held.delete(yes);
         if (!(err instanceof ApiError)) console.error("metaldogs customizer: approve failed", err);
         if (isGone(err)) return onError(err, () => {}, 0);
         // 409: moved on (follow it), or still ready but not approvable (the artwork is gone or
@@ -377,12 +375,18 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
         back.disabled = false;
         setText(hint, copy.approveFailed);
         if (err instanceof ApiError && err.status === 429) {
-          // Pressing again at once would hit the limit again: hold it for the wait.
-          yes.busy = true;
-          later(Math.max(1, err.retryAfter || 0) * 1000, () => {
-            yes.busy = false;
-            gate(preview.artworkLoaded());
-          });
+          // Pressing again at once would hit the limit again: hold it, counting the wait down.
+          held.add(yes);
+          yes.disabled = true;
+          countdown(
+            Math.max(1, err.retryAfter || 0),
+            (left) => left > 0 && setText(yes, fill(copy.approveYesIn, { s: left })),
+            () => {
+              held.delete(yes);
+              setText(yes, copy.approveYes);
+              gate(preview.artworkLoaded());
+            },
+          );
           back.focus();
           return;
         }
@@ -392,7 +396,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       }
       if (alive) showApproved(d);
     });
-    yes.needsArtwork = true;
+    needsArtwork.add(yes);
     const back = button("approve-back", copy.approveBack, () => showReady(s), true);
     view(copy.genReadyHeading, copy.approveConfirm, "", [yes, back], { pictures: s });
     back.focus(); // the pressed button is gone; the safe choice takes focus, not "Tak"
@@ -400,7 +404,16 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
 
   function showApproveRefused(s) {
     const hintText = s.attemptsRemaining > 0 ? "" : copy.noMoreAttempts;
-    view(copy.genFailedHeading, copy.approveRefused, hintText, [...regenerate(s), leave], { focus: true });
+    view(copy.genFailedHeading, copy.approveRefused, hintText, [...regenerate(s, () => showApproveRefused(s)), leave], { focus: true });
+  }
+
+  // showRegenerateConfirm: the current artwork goes for good, and an attempt is spent.
+  function showRegenerateConfirm(s, back) {
+    const yes = button("regenerate-confirm", copy.regenerateYes, () => generate(newKey()));
+    const no = button("regenerate-back", copy.regenerateBack, back, true);
+    const left = Math.max(0, s.attemptsRemaining - 1);
+    view(copy.genReadyHeading, fill(copy.regenerateConfirm, { n: left }), "", [yes, no], { pictures: s });
+    no.focus(); // the safe choice takes focus
   }
 
   // showApproved: locked; only the pictures and a way to start another design.
