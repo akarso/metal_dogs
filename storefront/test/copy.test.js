@@ -11,6 +11,10 @@ const formKeys = [
   "photoFailed", "photoExpired", "textMissing", "textTooLong", "textCharset", "textCharset_ascii",
   "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
   "teeUnavailable", "templateGone", "saveBusy",
+  "generate", "resuming", "designGone", "genHeading", "genStarting", "genQueued", "genCreating", "genChecking",
+  "genSlow", "genOffline", "genReadyHeading", "genReadyLead", "genAttemptsLeft", "genFailedHeading",
+  "genFailedPhoto", "genFailedArtwork", "genFailed", "genPaused", "genCooldown", "genNoAttempts",
+  "genUnavailable", "genPhotoGone", "genRetry", "genRetryPlain", "genRetryIn", "genChangePhoto",
 ];
 
 test("every form and error key has non-empty copy", () => {
@@ -31,4 +35,9 @@ test("the S1 placeholder hint is gone", () => {
 
 test("the may-already-be-saved message is gone (C3b: a retry now returns the design)", () => {
   assert.equal(copy.designMaybeSaved, undefined);
+});
+
+test("counted copy takes its number", () => {
+  for (const k of ["genAttemptsLeft", "genRetry"]) assert.ok(copy[k].includes("{n}"), k);
+  assert.ok(copy.genRetryIn.includes("{s}"));
 });

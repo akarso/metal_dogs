@@ -1,0 +1,264 @@
+// Generation progress (S3): start or resume the design's job, poll it, and end in "Podgląd gotowy"
+// or a failure with actions. DOM wiring only; decisions live in generation.js. Every string is
+// set with textContent. One timer at a time; destroy() stops it.
+import { copy } from "./copy.pl.js";
+import { ApiError } from "./api.js";
+import { jobPhase, failureOutcome, nextPollDelay, SLOW_AFTER_MS } from "./generation.js";
+
+const phaseKeys = { queued: "genQueued", creating: "genCreating", checking: "genChecking" };
+const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
+const isGone = (err) => err instanceof ApiError && err.status === 404;
+// Worth trying again by itself: no answer, a server error, or a refusal for load.
+const isTransient = (err) => !(err instanceof ApiError) || err.kind === "network" || err.status >= 500 || (err.status === 429 && err.code === "");
+
+function el(tag, className, text) {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
+
+// mountProgress renders the progress of store.get()'s design. store: {get, update(patch), clear()}.
+// autoStart: generate at once (right after a save); otherwise resume from the design's status.
+// onStartOver / onGone: the design is dropped (by the customer / expired on the server).
+// changePhoto(design) → Promise<boolean>: replaces the photo; true when the design took it.
+export function mountProgress(root, { store, api, timers, now, random, newKey, autoStart, onStartOver, onGone, changePhoto }) {
+  let alive = true;
+  let timer = null;
+  const later = (ms, fn) => {
+    timers.clearTimeout(timer);
+    timer = timers.setTimeout(() => {
+      timer = null;
+      if (alive) fn();
+    }, ms);
+  };
+  const auth = () => ({ designId: store.get().designId, ownerToken: store.get().ownerToken });
+
+  const section = el("section", "progress");
+  section.id = "progress";
+  section.tabIndex = -1;
+  section.setAttribute("aria-labelledby", "progress-heading");
+  const heading = el("h2");
+  heading.id = "progress-heading";
+  heading.tabIndex = -1;
+  const status = el("p", "progress-status");
+  status.id = "progress-status";
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  const hint = el("p", "hint");
+  hint.id = "progress-hint";
+  const actions = el("div", "progress-actions");
+  section.append(heading, status, hint, actions);
+  root.replaceChildren(section);
+
+  function view(headingText, statusText, hintText, buttons, { focus = false } = {}) {
+    heading.textContent = headingText;
+    status.textContent = statusText;
+    hint.textContent = hintText ?? "";
+    actions.replaceChildren(...buttons);
+    if (focus) heading.focus();
+  }
+  function button(id, text, onClick, secondary = false) {
+    const b = el("button", secondary ? "button button-secondary" : "button", text);
+    b.type = "button";
+    b.id = id;
+    b.addEventListener("click", onClick);
+    return b;
+  }
+  const startOver = () =>
+    button(
+      "start-over",
+      copy.startOver,
+      () => {
+        stop();
+        store.clear();
+        onStartOver();
+      },
+      true,
+    );
+  const working = (statusText, hintText = "") => view(copy.genHeading, statusText, hintText, []);
+  function stop() {
+    alive = false;
+    timers.clearTimeout(timer);
+    timer = null;
+  }
+
+  // A failed read or start: expired → onGone; transient → try again later; else a dead end.
+  function onError(err, again, attempt, retryAfter = 0) {
+    if (isGone(err)) {
+      stop();
+      store.clear();
+      onGone();
+      return;
+    }
+    if (isTransient(err)) {
+      if (err instanceof ApiError && err.kind === "network") status.textContent = copy.genOffline;
+      later(nextPollDelay({ attempt, retryAfter: retryAfter || err?.retryAfter || 0, random }), again);
+      return;
+    }
+    view(copy.genFailedHeading, copy.genUnavailable, "", [startOver()], { focus: true });
+  }
+
+  // resume reads the design and continues from its status.
+  async function resume(attempt = 0) {
+    working(copy.genStarting);
+    let s;
+    try {
+      s = await api.getDesign(auth());
+    } catch (err) {
+      if (alive) onError(err, () => resume(attempt + 1), attempt);
+      return;
+    }
+    if (!alive) return;
+    const cur = store.get();
+    if (s.status === "generating") {
+      if (cur.jobId) poll(cur.jobId, 0);
+      else generate(cur.generateKey || newKey());
+    } else if (s.status === "draft") {
+      // A stored key is a start whose answer was lost: the same key finds its job.
+      if (cur.generateKey) generate(cur.generateKey);
+      else showDraft();
+    } else if (s.status === "generation_failed") {
+      if (cur.jobId) failedFromJob(cur.jobId, s);
+      else showFailed({ terminalReason: "" }, s);
+    } else {
+      showReady(s);
+    }
+  }
+
+  // generate starts a job with key, stored first so a reload resumes this request, not a new one.
+  async function generate(key, attempt = 0) {
+    store.update({ generateKey: key, jobId: "" });
+    working(copy.genStarting);
+    let res;
+    try {
+      res = await api.startGeneration({ ...auth(), key });
+    } catch (err) {
+      if (!alive) return;
+      if (err instanceof ApiError && err.status === 409 && err.jobId) {
+        store.update({ jobId: err.jobId }); // a job already runs for this design
+        poll(err.jobId, 0);
+      } else if (err instanceof ApiError && err.code === "cooldown") {
+        showRetry(copy.genFailedHeading, copy.genCooldown, err.retryAfter, () => generate(key));
+      } else if (err instanceof ApiError && err.code === "limit_reached") {
+        view(copy.genFailedHeading, copy.genNoAttempts, "", [startOver()], { focus: true });
+      } else if (err instanceof ApiError && err.code === "upload_unavailable") {
+        view(copy.genFailedHeading, copy.genPhotoGone, "", [...photoButton(), startOver()], { focus: true });
+      } else {
+        onError(err, () => generate(key, attempt + 1), attempt); // same key: never a second attempt
+      }
+      return;
+    }
+    if (!alive) return;
+    store.update({ jobId: res.jobId });
+    poll(res.jobId, res.retryAfter);
+  }
+
+  function poll(jobId, firstRetryAfter) {
+    const startedAt = now();
+    let attempt = 0;
+    working(copy.genQueued);
+    const tick = async () => {
+      let job;
+      try {
+        job = await api.getJob({ jobId, ownerToken: auth().ownerToken });
+      } catch (err) {
+        if (alive) onError(err, tick, attempt++);
+        return;
+      }
+      if (!alive) return;
+      const phase = jobPhase(job);
+      if (phase === "succeeded") return finish(null);
+      if (phase === "failed") return finish(job);
+      working(copy[phaseKeys[phase]], now() - startedAt > SLOW_AFTER_MS ? copy.genSlow : "");
+      later(nextPollDelay({ attempt: attempt++, retryAfter: job.retryAfter, random }), tick);
+    };
+    later(nextPollDelay({ attempt: attempt++, retryAfter: firstRetryAfter, random }), tick);
+  }
+
+  // failedFromJob reads the failed job for its reason; s is the design already read.
+  async function failedFromJob(jobId, s, attempt = 0) {
+    let job;
+    try {
+      job = await api.getJob({ jobId, ownerToken: auth().ownerToken });
+    } catch (err) {
+      if (alive) onError(err, () => failedFromJob(jobId, s, attempt + 1), attempt);
+      return;
+    }
+    if (alive) showFailed(jobPhase(job) === "failed" ? job : { terminalReason: "" }, s);
+  }
+
+  // finish reads the design for its attempts and cooldown; failedJob null means success.
+  async function finish(failedJob, attempt = 0) {
+    let s;
+    try {
+      s = await api.getDesign(auth());
+    } catch (err) {
+      if (alive) onError(err, () => finish(failedJob, attempt + 1), attempt);
+      return;
+    }
+    if (!alive) return;
+    if (failedJob) showFailed(failedJob, s);
+    else showReady(s);
+  }
+
+  function showReady(s) {
+    view(copy.genReadyHeading, copy.genReadyLead, fill(copy.genAttemptsLeft, { n: s.attemptsRemaining }), [startOver()], { focus: true });
+  }
+
+  function showDraft() {
+    view(copy.savedHeading, copy.savedLead, "", [button("generate", copy.generate, () => generate(newKey())), startOver()]);
+  }
+
+  function showFailed(job, s) {
+    const out = failureOutcome(job, s);
+    if (!out.canRetry) {
+      const text = out.noAttempts ? copy.genNoAttempts : copy[out.messageKey];
+      view(copy.genFailedHeading, text, out.noAttempts ? copy[out.messageKey] : "", [startOver()], { focus: true });
+      return;
+    }
+    showRetry(copy.genFailedHeading, copy[out.messageKey], s.retryAfter, () => generate(newKey()), {
+      attemptsLeft: s.attemptsRemaining,
+      photoFirst: out.suggestPhoto,
+    });
+  }
+
+  // showRetry offers "Spróbuj ponownie", disabled with a countdown while the cooldown lasts.
+  function showRetry(headingText, text, waitSeconds, onRetry, { attemptsLeft, photoFirst = false } = {}) {
+    const label = () => (attemptsLeft === undefined ? copy.genRetryPlain : fill(copy.genRetry, { n: attemptsLeft }));
+    const retry = button("retry-generate", label(), onRetry, photoFirst);
+    const buttons = photoFirst ? [...photoButton(false), retry, startOver()] : [retry, ...photoButton(), startOver()];
+    view(headingText, text, "", buttons, { focus: true });
+    let left = Math.ceil(waitSeconds || 0);
+    const tick = () => {
+      retry.disabled = left > 0;
+      retry.textContent = left > 0 ? fill(copy.genRetryIn, { s: left }) : label();
+      if (left-- > 0) later(1000, tick);
+    };
+    tick();
+  }
+
+  function photoButton(secondary = true) {
+    if (!changePhoto) return [];
+    return [
+      button(
+        "change-photo",
+        copy.genChangePhoto,
+        async () => {
+          // The picker and upload own the screen until they report back.
+          timers.clearTimeout(timer);
+          timer = null;
+          if (await changePhoto(store.get())) {
+            if (alive) generate(newKey());
+          }
+        },
+        secondary,
+      ),
+    ];
+  }
+
+  if (autoStart) generate(newKey());
+  else resume();
+
+  return { destroy: stop };
+}
