@@ -166,6 +166,6 @@ export function createPreview({ fresh, isAlive, onArtwork = () => {}, accept = (
       given = null;
       node.replaceChildren();
     },
-    artworkLoaded: () => artwork.state === "loaded",
+    artworkLoaded: () => shown && artwork.state === "loaded",
   };
 }

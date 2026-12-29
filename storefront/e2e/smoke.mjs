@@ -283,6 +283,16 @@ async function run() {
   // approved design stays locked after a reload.
   const loaded = `["#preview-mockup", "#preview-artwork"].every((s) => { const i = document.querySelector(s); return i && i.complete && i.naturalWidth > 0; })`;
   await waitFor("both preview pictures", loaded, 15_000);
+  // Regenerate once from the ready view: it asks first, and the new result loads in a new
+  // picture element (never the old artwork under "Podgląd gotowy"). It waits out the cooldown.
+  await waitFor("regenerate after the cooldown", `document.querySelector("#regenerate") && !document.querySelector("#regenerate").disabled`, 45_000);
+  await evaluate(`document.querySelector("#preview-artwork").dataset.smokeOld = "1"`);
+  await click("#regenerate");
+  await waitFor("the regenerate confirmation", `document.querySelector("#regenerate-confirm") && document.activeElement?.id === "regenerate-back"`);
+  await click("#regenerate-confirm");
+  await waitFor("the regenerated preview", `document.querySelector("#progress-heading")?.textContent === ${JSON.stringify(copy.genReadyHeading)} && document.querySelector("#preview-artwork") && !document.querySelector("#preview-artwork").dataset.smokeOld`, 60_000);
+  await waitFor("both regenerated pictures", loaded, 15_000);
+  console.log("smoke: regenerated after the confirmation, in new picture elements");
   await click("#approve");
   await waitFor("the approve confirmation", `document.querySelector("#progress-status")?.textContent === ${JSON.stringify(copy.approveConfirm)}`);
   await screenshot("confirm");

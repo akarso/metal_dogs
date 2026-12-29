@@ -73,7 +73,15 @@ Second PR review (2026-12-29): no blockers. Fixed, each with a test that failed 
 - **An empty mockup link is absent on first sight**, with no refresh and no flicker of the approve gate. Only an empty artwork link needs the retry.
 - "Wczytujemy podgląd…" while the artwork loads. The `429` hold counts down on the button ("Tak, zatwierdzam (za 5 s)"). The approve gate uses `WeakSet`s, not ad-hoc properties on the buttons.
 
-Deferred (minor): signing failures are still dropped without a server log line (the application layer has no logger); no reserved size for the pictures (the buttons move as they load); "Zacznij od nowa" on the approved view drops the owner token, which is fine until S5 needs the design for the cart. Regenerate has no confirmation; that is a product call, raised with the owner.
+Deferred (minor): signing failures are still dropped without a server log line (the application layer has no logger); no reserved size for the pictures (the buttons move as they load); "Zacznij od nowa" on the approved view drops the owner token, which is fine until S5 needs the design for the cart.
+
+Third PR review (2026-12-29): no blockers, no major concerns. Minors fixed, each with a test that failed first:
+
+- **Regenerate from "Tej grafiki nie da się zatwierdzić"** starts at once. The server refused that artwork, so there is nothing to protect.
+- **A refused regenerate goes back to the artwork.** If the server answers `cooldown` after the confirmation, the page returns to the ready view with the countdown on the regenerate button. On `limit_reached` it returns without the button. "Zmień zdjęcie" is not offered, because it would throw away approvable artwork.
+- **A failed approve checks that its view is still shown**, so it writes nothing into a view a refresh handed over to.
+- **`artworkLoaded()` is false once the pictures are cleared.**
+- **Tests:** a regenerated result loads in a different `<img>` element (pins the earlier fix with a real new link). The page smoke now regenerates once from the ready view: it waits out the cooldown, confirms, and checks the new picture is a new element.
 
 ## Verification
 
@@ -81,7 +89,7 @@ Deferred (minor): signing failures are still dropped without a server log line (
 | --- | --- |
 | Go | `settings_test.go`: host list parsed and lower-cased, ten malformed values refused. `customizer_page_test.go`: CSP with and without hosts, on the page response. `customizer_routes_test.go`: S3 without hosts closes the page and logs; S3 with hosts and local media open it; a bad host closes it |
 | Page | `node --test`:<br>- preview links (https or same-origin only), tee colour, approve request;<br>- `preview.test.js` covers the two labelled pictures, one refresh then "Wczytaj ponownie", missing links, regenerate countdown and new key, no attempts left, confirm and back, one approve on a double press, approved view, `503` and network keep the confirmation, `409` follows the design, `422` offers regenerate, `404` expired, reload of approved and ordered, and the artwork frame colour |
-| Page smoke | 2026-12-29 against `./app dev` (local media, fake provider), and again after the final-review and PR-review fixes: both pictures load (`naturalWidth > 0`), approve through the confirmation, approved view without approve or regenerate after a reload. The earlier steps still pass |
+| Page smoke | 2026-12-29 against `./app dev` (local media, fake provider), and again after the final-review and PR-review fixes: both pictures load (`naturalWidth > 0`), one regenerate through its confirmation into new picture elements, approve through the confirmation, approved view without approve or regenerate after a reload. The earlier steps still pass |
 
 ## Notes
 

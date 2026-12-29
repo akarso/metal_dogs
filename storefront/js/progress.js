@@ -91,7 +91,9 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   root.replaceChildren(section);
 
   // view sets the texts and buttons; pictures: the design whose preview to show (else none).
+  let viewSeq = 0; // counts views: a late answer checks that its view is still the one shown
   function view(headingText, statusText, hintText, buttons, { focus = false, pictures = null } = {}) {
+    viewSeq++;
     pictured = pictures ? pictures.status : "";
     if (pictures) preview.show(pictures);
     else preview.clear();
@@ -227,8 +229,9 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   }
 
   // generate starts a job with key, stored first so a reload resumes this request, not a new one.
-  // rechecked: as for resume.
-  async function generate(key, attempt = 0, rechecked = false) {
+  // rechecked: as for resume. from: the ready design this start replaces; a start refused for
+  // the cooldown or the limit then goes back to its artwork, which is still approvable.
+  async function generate(key, attempt = 0, rechecked = false, from = null) {
     store.update({ generateKey: key, jobId: "" });
     working(copy.genStarting);
     let res;
@@ -252,6 +255,10 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
         }
         if (err.code === "conflict") store.update({ generateKey: "", jobId: "" });
         resume(0, true);
+      } else if (from && err instanceof ApiError && err.code === "cooldown") {
+        showReady({ ...from, retryAfter: err.retryAfter || from.retryAfter });
+      } else if (from && err instanceof ApiError && err.code === "limit_reached") {
+        showReady({ ...from, attemptsRemaining: 0 });
       } else if (err instanceof ApiError && err.code === "cooldown") {
         showRetry(copy.genFailedHeading, copy.genCooldown, err.retryAfter, () => generate(key));
       } else if (err instanceof ApiError && err.code === "limit_reached") {
@@ -259,7 +266,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
       } else if (err instanceof ApiError && err.code === "upload_unavailable") {
         view(copy.genFailedHeading, copy.genPhotoGone, "", [...photoButton(), leave], { focus: true });
       } else {
-        onError(err, () => generate(key, attempt + 1, rechecked), attempt); // same key: never a second attempt
+        onError(err, () => generate(key, attempt + 1, rechecked, from), attempt); // same key: never a second attempt
       }
       return;
     }
@@ -335,12 +342,12 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   }
 
   // regenerate: the button while attempts remain, disabled with a countdown during the cooldown.
-  // It asks first: a new attempt replaces the current artwork for good. back: the view to return
-  // to (the ready view, or the refusal).
-  function regenerate(s, back = () => showReady(s)) {
+  // From the ready view it asks first: a new attempt replaces the current artwork for good. ask
+  // false (the artwork was refused): there is nothing to keep, so it starts at once.
+  function regenerate(s, ask = true) {
     if (!(s.attemptsRemaining > 0)) return [];
     const label = () => fill(copy.regenerate, { n: s.attemptsRemaining });
-    const b = button("regenerate", label(), () => showRegenerateConfirm(s, back), true);
+    const b = button("regenerate", label(), () => (ask ? showRegenerateConfirm(s) : generate(newKey())), true);
     countdown(s.retryAfter, (left) => {
       b.disabled = left > 0;
       setText(b, left > 0 ? fill(copy.regenerateIn, { s: left }) : label());
@@ -365,6 +372,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
         if (!alive) return;
         sending = false;
         held.delete(yes);
+        if (seq !== viewSeq) return; // the view moved on meanwhile (a refresh followed the design)
         if (!(err instanceof ApiError)) console.error("metaldogs customizer: approve failed", err);
         if (isGone(err)) return onError(err, () => {}, 0);
         // 409: moved on (follow it), or still ready but not approvable (the artwork is gone or
@@ -399,18 +407,19 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     needsArtwork.add(yes);
     const back = button("approve-back", copy.approveBack, () => showReady(s), true);
     view(copy.genReadyHeading, copy.approveConfirm, "", [yes, back], { pictures: s });
+    const seq = viewSeq;
     back.focus(); // the pressed button is gone; the safe choice takes focus, not "Tak"
   }
 
   function showApproveRefused(s) {
     const hintText = s.attemptsRemaining > 0 ? "" : copy.noMoreAttempts;
-    view(copy.genFailedHeading, copy.approveRefused, hintText, [...regenerate(s, () => showApproveRefused(s)), leave], { focus: true });
+    view(copy.genFailedHeading, copy.approveRefused, hintText, [...regenerate(s, false), leave], { focus: true });
   }
 
   // showRegenerateConfirm: the current artwork goes for good, and an attempt is spent.
-  function showRegenerateConfirm(s, back) {
-    const yes = button("regenerate-confirm", copy.regenerateYes, () => generate(newKey()));
-    const no = button("regenerate-back", copy.regenerateBack, back, true);
+  function showRegenerateConfirm(s) {
+    const yes = button("regenerate-confirm", copy.regenerateYes, () => generate(newKey(), 0, false, s));
+    const no = button("regenerate-back", copy.regenerateBack, () => showReady(s), true);
     const left = Math.max(0, s.attemptsRemaining - 1);
     view(copy.genReadyHeading, fill(copy.regenerateConfirm, { n: left }), "", [yes, no], { pictures: s });
     no.focus(); // the safe choice takes focus
