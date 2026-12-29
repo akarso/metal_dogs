@@ -8,7 +8,7 @@
 
 The page now goes from the design form to a finished preview: "Utwórz podgląd" saves the design and starts generation at once. The flow ends at a "Podgląd gotowy" panel, without the picture. Showing it needs the storage host in CSP `img-src`, which belongs to S4 (user's call).
 
-- **Start.** `POST /designs/{id}/generate` with an `Idempotency-Key` from `crypto.randomUUID()`, stored with the design *before* the request. A retry or a resume sends the same key, so it never spends a second attempt. "Spróbuj ponownie" and a changed photo mint a new key. A `409 invalid_transition` that names a `job_id` means a job is already running, and the page polls it. A `409 conflict` means the stored key belongs to an older start (the photo changed since) or raced another start: the page tries once more with a new key, which either starts the job or gets `invalid_transition` naming the running one.
+- **Start.** `POST /designs/{id}/generate` with an `Idempotency-Key` from `crypto.randomUUID()`, stored with the design *before* the request. A retry or a resume sends the same key, so it never spends a second attempt. "Spróbuj ponownie" and a changed photo mint a new key. A `409 invalid_transition` that names a `job_id` means a job is already running, and the page polls it. Any other `409` (`conflict`: the key belongs to another start, such as an older photo; or no job named) makes the page read the design again and follow its status, once; a `conflict` also drops the stored key. It never starts a new attempt on its own.
 - **Progress.** The page polls `GET /generation-jobs/{id}` every `max(retry_after, backoff)`, with backoff 1, 2, 4, 8 s capped at 10 s and ±20 % jitter. The copy follows the job: queued, creating, checking. A network error keeps polling and says "Brak połączenia". After 3 minutes the page adds a slow notice. When the job is done, the page reads the design for the final state.
 - **Resume on reload.** The design in `sessionStorage` now carries `jobId` and `generateKey`, and the page reads `GET /designs/{id}` on mount:
   - `generating`: polls the stored job, or starts again with the stored key, which returns the same job.
@@ -23,7 +23,7 @@ The page now goes from the design form to a finished preview: "Utwórz podgląd"
   - provider or storage trouble → try again;
   - `cost_cap_reached` → paused, no retry now.
   - "Spróbuj ponownie" shows attempts left and counts down a cooldown (`retry_after`, or a `429 cooldown`). `limit_reached` and no attempts left offer only "Zacznij od nowa": the budget is per design, so a new photo would not help.
-- **Change photo**: pick, prepare and upload with the S2 code, then `PATCH upload_id`, which puts the design back to `draft`, then generate with a new key. The attempt budget is per design, so a new photo does not reset it.
+- **Change photo**: pick, prepare and upload with the S2 code (the template choice is locked meanwhile), then `PATCH upload_id`, which puts the design back to `draft`, then generate with a new key once the cooldown the `PATCH` returns has passed. The attempt budget is per design, so a new photo does not reset it.
 
 **Rulings (builder calls):** listed in the [design](../superpowers/specs/2026-12-29-s3-generation-progress-design.md#decisions). The one that bends the roadmap: the "E2E failure path with fake provider forced to fail" answers one job poll with a failed job through DevTools (`Fetch.fulfillRequest`). It adds no failure switch to production code. Cost if wrong: the smoke checks the page's handling of a failed job, not that the worker writes one; the worker side is covered by C4's tests.
 
@@ -32,22 +32,39 @@ The page now goes from the design form to a finished preview: "Utwórz podgląd"
 Fresh reviewer, 2026-12-29. All five review-focus cases hold against the real server (reload mid-job, stored design over pending, `404`, polling after destroy, cooldown and limit). Fixed, each with a test that failed first:
 
 - **No way out of a server error that never clears** (Important). Every `5xx` was retried with backoff and the working view had no buttons; with generation not configured (`503 unavailable`) or a broken row the customer watched "Zaczynamy…" for good. Retries go on, and after the first failed request the view keeps "Zacznij od nowa" (`a server error that keeps coming retries but offers start over`).
-- **A stale key read as a running job** (Important). After a photo change and a reload before the new start, the stored key got `409 conflict` naming the old failed job; the page polled it and showed the old failure for the new photo. Only `invalid_transition` is polled now; `conflict` retries once with a new key (`a stored key the server knows for other inputs starts with a new key, not the old job`).
+- **A stale key read as a running job** (Important). After a photo change and a reload before the new start, the stored key got `409 conflict` naming the old failed job; the page polled it and showed the old failure for the new photo. Only `invalid_transition` with a `job_id` is polled now (the first fix, a new key on `conflict`, was replaced in the PR review below).
 
 Deferred (minor):
 
-- The change-photo upload does not lock "Zmień" and the template buttons, and its `PATCH` is sent even if the view has gone. With the `conflict` fix this no longer shows a wrong failure.
+- The change-photo upload did not lock the template choice (fixed in the PR review).
 - A start refused with `429 cooldown` after a failure has already cleared the stored `jobId`, so a reload then shows the general failure copy instead of the job's reason.
 - A `404` on the photo `PATCH` (design expired) shows "Nie udało się zapisać" in the picker; "Anuluj" then finds the expiry.
 
 Declined to judge, by the reviewer and kept as is: other statuses (`approved`, `ordered`) show "Podgląd gotowy" (S4/S5); the slow notice counts from each `poll()`, so again after a reload; a pending save for another template replays over a stored design (the customer's latest intent); a pending replay that gets `5xx` or `429` is dropped (spec: any refusal drops it); a job stuck in `running` is polled until the server's reaper ends it.
+
+## PR review (2026-12-29)
+
+No blockers. Fixed, each with a test that failed first:
+
+- **Focus lost on every poll.** The new way out was a new button on each retry and poll. Now there is one "Zacznij od nowa" node, the buttons are only replaced when they change, and the heading, status and hint are written only when their text changes, so a screen reader does not hear them again.
+- **A way out on one dropped poll, kept for good, and silent.** A count of failed requests in a row replaces the flag, and any answer resets it. The status says "Brak połączenia" or "Mamy kłopot po naszej stronie" from the first failure. "Zacznij od nowa" appears after 3 in a row. After 8 (about a minute) the page stops with "Nie udało się dokończyć": the design is kept, and "Spróbuj ponownie" or a reload carries on.
+- **Errors classed the wrong way.** A `2xx` with an unreadable body (a proxy page) is retried, not a dead end. A fault in the page (not an `ApiError`) is logged with `console.error` and stops at the same view, instead of being retried for ever.
+- **`conflict` guessed as a stale key.** The server uses `conflict` for several cases: a key reused with other inputs, an active job under another key, a lost write. Now any `409` without a pollable job reads the design once and follows its status. If the same answer comes back again, the page stops at the view that keeps the design. A stale key after a photo change now ends at "Utwórz podgląd" and spends no attempt without a click. A distinct server code for a reused key would be cleaner; it is outside S3.
+- **Photo change ran into the cooldown.** `PATCH` returns the design's `retry_after`; the page waits it out ("Chwila przerwy…") before the new start.
+- **Countdown drift.** The countdown runs from a deadline on the injected clock, not from chained 1 s timers. A throttled tab enables the button on time.
+- **Change-photo upload** now locks the template choice like the S2 form (`onBusy`), and sends no `PATCH` once the view is gone.
+- `LIST_TIMEOUT_MS` is renamed `REQUEST_TIMEOUT_MS`, since it times every request.
+
+The test counts differ by run command: `node --test` in `storefront/` also loads `test/harness.js` and `test/fakedom.js` and counts each as a test. `node --test test/*.test.js` does not.
+
+Deferred (minor): `form.js` is about 600 lines, and `changePhotoInto` repeats the prepare and upload code from `renderForm`. A shared photo-send helper is a refactor for S4, which touches the same panel. `memorySaved` lives in the module, shared by every `mountForm`: the page has one form at a time and `clear()` resets it.
 
 ## Verification
 
 | Item | Result |
 | --- | --- |
 | Page | `node --test`, run by `go test ./storefront/`:<br>- phases, failure outcomes and poll delay (pure);<br>- API calls send Bearer and `Idempotency-Key`, and read `retry_after` from JSON or the header;<br>- storage keeps the job and the key, and old entries still load;<br>- progress view on a fake DOM with fake timers covers the phases, the slow notice, offline, a same-key retry, a new key after a failure, the cooldown countdown, server cooldown and limit, resume of a job, resume with a stored key and a `409` `job_id`, ready after reload, `404`, pending replay, refusal and offline, stored design over pending, destroy stops polling, start over, and the change-photo paths |
-| Page smoke | 2026-12-29 against `./app dev` (fake provider, embedded worker), and again on the final code after the review fixes:<br>- the first job poll is cut and the page reloaded; it reaches "Podgląd gotowy" with `generation_attempts_remaining` unchanged across the reload;<br>- the second save's create answer is lost once;<br>- one job poll answered as `failed` / `validation_failed` shows "Grafika nie wyszła" and "Spróbuj ponownie" |
+| Page smoke | 2026-12-29 against `./app dev` (fake provider, embedded worker), and again after the final-review and PR-review fixes:<br>- the first job poll is cut and the page reloaded; it reaches "Podgląd gotowy" with `generation_attempts_remaining` unchanged across the reload;<br>- the second save's create answer is lost once;<br>- one job poll answered as `failed` / `validation_failed` shows "Grafika nie wyszła" and "Spróbuj ponownie" |
 
 ## Notes
 

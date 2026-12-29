@@ -47,13 +47,17 @@ export function fakeTimers() {
     },
     now: () => clock,
     pending: () => queue.size,
+    // jump moves the clock without firing anything, like a tab the browser throttled.
+    jump(ms) {
+      clock += ms;
+    },
     async advance(ms) {
       const until = clock + ms;
       for (;;) {
         const due = [...queue.entries()].filter(([, t]) => t.at <= until).sort((a, b) => a[1].at - b[1].at)[0];
         if (!due) break;
         queue.delete(due[0]);
-        clock = due[1].at;
+        clock = Math.max(clock, due[1].at);
         due[1].fn();
         await flush();
       }

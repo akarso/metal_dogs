@@ -96,7 +96,7 @@ export function mountForm(
       onGone: () => {
         if (alive) showForm(copy.designGone);
       },
-      changePhoto: (d, slot) => changePhotoInto(slot, template, d, api, () => alive),
+      changePhoto: (d, slot) => changePhotoInto(slot, template, d, api, () => alive, ctx.setPageBusy),
     });
   }
   // A save whose answer was lost before a reload: the same token and upload get its design back.
@@ -499,9 +499,10 @@ function renderForm(root, template, { storage, api, isAlive, setPageBusy, saved 
 }
 
 // changePhotoInto renders a photo picker into slot (S3 "Zmień zdjęcie"): prepare, upload, then
-// PATCH the design's photo. Resolves true once the design took it, false on "Anuluj". An upload
-// that worked is reused when only the PATCH failed.
-function changePhotoInto(slot, template, design, api, isAlive) {
+// PATCH the design's photo. Resolves {retryAfter} (the design's cooldown) once the design took
+// it, false on "Anuluj". An upload that worked is reused when only the PATCH failed. setPageBusy
+// locks the template choice while a photo is prepared or sent, as the S2 form does.
+function changePhotoInto(slot, template, design, api, isAlive, setPageBusy) {
   return new Promise((resolve) => {
     let photo = null;
     let uploaded = null; // {photo, uploadId}
@@ -524,6 +525,7 @@ function changePhotoInto(slot, template, design, api, isAlive) {
       busy = on;
       send.disabled = on;
       cancel.disabled = on;
+      setPageBusy(on);
     };
     const ui = photoField(template, async (file) => {
       if (busy) return;
@@ -578,10 +580,12 @@ function changePhotoInto(slot, template, design, api, isAlive) {
         setBusy(false);
         return;
       }
+      if (!isAlive()) return; // closed meanwhile: keep the design's photo as it was
       progress.hidden = true;
       status.textContent = copy.saving;
+      let patched;
       try {
-        await api.patchDesignPhoto({ designId: design.designId, ownerToken: design.ownerToken, uploadId: uploaded.uploadId });
+        patched = await api.patchDesignPhoto({ designId: design.designId, ownerToken: design.ownerToken, uploadId: uploaded.uploadId });
       } catch (err) {
         if (!isAlive()) return;
         const network = err instanceof ApiError && err.kind === "network";
@@ -590,7 +594,9 @@ function changePhotoInto(slot, template, design, api, isAlive) {
         setBusy(false);
         return;
       }
-      if (isAlive()) resolve(true);
+      if (!isAlive()) return;
+      setBusy(false);
+      resolve({ retryAfter: patched?.retryAfter || 0 });
     });
     cancel.addEventListener("click", () => {
       if (!busy) resolve(false);

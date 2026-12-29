@@ -18,7 +18,7 @@ export class ApiError extends Error {
 const str = (v) => (typeof v === "string" ? v : "");
 
 // A stalled API or proxy must end in the error state (with retry), never an endless "loading".
-export const LIST_TIMEOUT_MS = 10_000;
+export const REQUEST_TIMEOUT_MS = 10_000;
 
 // AbortSignal.timeout needs Safari 16 / Chrome 103; the page supports Safari 15.4 / Chrome 93,
 // so fall back to an AbortController with the same TimeoutError reason.
@@ -69,7 +69,7 @@ function toTemplate(dto) {
   };
 }
 
-export async function listTemplates(fetchFn = globalThis.fetch, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+export async function listTemplates(fetchFn = globalThis.fetch, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const timeout = timeoutSignal(timeoutMs);
   try {
     return await fetchTemplates(fetchFn, timeout.signal);
@@ -168,7 +168,7 @@ export function uploadPhoto(
   });
 }
 
-export async function createDesign({ templateId, uploadId, texts, teeColour, ownerToken }, fetchFn = globalThis.fetch, { timeoutMs = LIST_TIMEOUT_MS } = {}) {
+export async function createDesign({ templateId, uploadId, texts, teeColour, ownerToken }, fetchFn = globalThis.fetch, { timeoutMs = REQUEST_TIMEOUT_MS } = {}) {
   const timeout = timeoutSignal(timeoutMs);
   try {
     return await postDesign(fetchFn, timeout.signal, {
@@ -216,7 +216,7 @@ async function postDesign(fetchFn, signal, payload) {
 
 // Design-scoped calls (S3). The owner token goes in Authorization only, never in the URL.
 async function authed(fetchFn, method, path, ownerToken, { headers = {}, body, ok = [200] } = {}) {
-  const timeout = timeoutSignal(LIST_TIMEOUT_MS);
+  const timeout = timeoutSignal(REQUEST_TIMEOUT_MS);
   let res;
   try {
     res = await fetchFn(path, {

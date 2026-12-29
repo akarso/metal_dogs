@@ -312,25 +312,149 @@ test("cancelling the photo change goes back to the design's state", async () => 
   assert.equal(text(f, "progress-status"), copy.genFailedPhoto);
 });
 
-test("a stored key the server knows for other inputs starts with a new key, not the old job", async () => {
+// failStart answers the n-th start with err.
+const failStarts = async (f, n, err = () => server(503, "unavailable")) => {
+  for (let i = 0; i < n; i++) {
+    await f.settle(f.calls.generate.at(-1), err());
+    if (i < n - 1) await f.timers.advance(10_000);
+  }
+};
+
+test("a server error says so, and after a few in a row offers a way out that keeps its focus", async () => {
+  const f = await saved();
+  await failStarts(f, 2);
+  assert.equal(f.$("start-over"), null, "a way out after only two failures");
+  assert.equal(text(f, "progress-status"), copy.genServerTrouble);
+  await f.timers.advance(10_000);
+  await failStarts(f, 1);
+  const leave = f.$("start-over");
+  assert.ok(leave, "no way out after three failures in a row");
+  leave.focus();
+  await f.timers.advance(10_000);
+  assert.equal(f.calls.generate.length, 4);
+  assert.equal(f.$("start-over"), leave, "the retry rebuilt the button and dropped focus");
+  assert.equal(f.calls.generate[3].body.key, "key-1", "the retry changed the key");
+});
+
+test("an answer after a run of failures clears the trouble", async () => {
+  const f = await saved();
+  await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
+  for (let i = 0; i < 3; i++) {
+    await f.timers.advance(10_000);
+    await f.settle(f.calls.job.at(-1), new ApiError("network", "x"));
+  }
+  assert.ok(f.$("start-over"));
+  assert.equal(text(f, "progress-status"), copy.genOffline);
+  await f.timers.advance(10_000);
+  await f.settle(f.calls.job.at(-1), job("running"));
+  assert.equal(f.$("start-over"), null, "the way out stayed on a healthy job");
+  assert.equal(text(f, "progress-status"), copy.genCreating);
+});
+
+test("server errors that never clear stop at a view that keeps the design", async () => {
+  const f = await saved();
+  await failStarts(f, 8);
+  assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+  assert.equal(text(f, "progress-status"), copy.genStuck);
+  assert.equal(f.timers.pending(), 0, "still retrying past the ceiling");
+  assert.equal(loadDesign(f.storage).designId, "d1");
+  assert.ok(f.$("start-over"));
+  await f.click("retry-generate");
+  assert.equal(f.calls.generate.length, 9);
+  assert.equal(f.calls.generate[8].body.key, "key-1");
+});
+
+test("a fault in the page is not retried: it logs and keeps the design", async () => {
+  const errors = [];
+  const orig = console.error;
+  console.error = (...a) => errors.push(a);
+  try {
+    const f = await saved();
+    await f.settle(f.calls.generate[0], new TypeError("boom"));
+    assert.equal(f.timers.pending(), 0, "a bug is retried");
+    assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+    assert.equal(errors.length, 1);
+    assert.equal(loadDesign(f.storage).designId, "d1");
+  } finally {
+    console.error = orig;
+  }
+});
+
+test("an unreadable answer while polling is tried again, not a dead end", async () => {
+  const f = await saved();
+  await f.settle(f.calls.generate[0], { jobId: "j1", status: "queued", retryAfter: 0 });
+  await f.timers.advance(10_000);
+  await f.settle(f.calls.job[0], new ApiError("server", "unexpected body", undefined, { status: 200 }));
+  assert.ok(f.timers.pending() > 0);
+  assert.equal(text(f, "progress-heading"), copy.genHeading);
+});
+
+test("a stored key the server knows for other inputs reads the design again instead of starting", async () => {
   // The photo changed, then a reload came before the new start: the old key names the old job.
   const f = await mount({ storage: memoryStorage([stored({ generateKey: "key-0" })]) });
   await f.settle(f.calls.design[0], design("draft"));
   await f.settle(f.calls.generate[0], server(409, "conflict", { jobId: "j-old" }));
-  assert.equal(f.calls.generate.length, 2, "did not start again");
-  assert.equal(f.calls.generate[1].body.key, "key-1");
-  assert.equal(loadDesign(f.storage).generateKey, "key-1");
-  await f.settle(f.calls.generate[1], server(409, "invalid_transition", { jobId: "j8" }));
-  await f.timers.advance(1000);
-  assert.deepEqual(f.calls.job.map((c) => c.body.jobId), ["j8"], "polled the old job");
+  assert.equal(f.calls.design.length, 2, "did not read the design again");
+  await f.settle(f.calls.design[1], design("draft"));
+  assert.equal(f.calls.generate.length, 1, "started an attempt nobody asked for");
+  assert.ok(f.$("generate"));
+  assert.equal(loadDesign(f.storage).generateKey, "");
+  await f.timers.advance(10_000);
+  assert.equal(f.calls.job.length, 0, "polled the old job");
 });
 
-test("a server error that keeps coming retries but offers start over", async () => {
-  const f = await saved();
-  await f.settle(f.calls.generate[0], server(503, "unavailable"));
-  assert.ok(f.$("start-over"), "no way out while the server keeps failing");
-  assert.ok(f.timers.pending() > 0, "stopped retrying");
-  await f.timers.advance(10_000);
-  assert.equal(f.calls.generate[1].body.key, "key-1", "retry changed the key");
-  assert.ok(f.$("start-over"), "the way out went away on the retry");
+test("a conflict naming a running job follows that job", async () => {
+  const f = await mount({ storage: memoryStorage([stored({ generateKey: "key-0" })]) });
+  await f.settle(f.calls.design[0], design("draft"));
+  await f.settle(f.calls.generate[0], server(409, "conflict", { jobId: "j8" }));
+  await f.settle(f.calls.design[1], design("generating"));
+  await f.timers.advance(1000);
+  assert.deepEqual(f.calls.job.map((c) => c.body.jobId), ["j8"]);
+});
+
+test("a 409 that names no job reads the design once, then stops without dropping it", async () => {
+  const f = await mount({ storage: memoryStorage([stored()]) });
+  await f.settle(f.calls.design[0], design("generating"));
+  await f.settle(f.calls.generate[0], server(409, "invalid_transition"));
+  await f.settle(f.calls.design[1], design("generating"));
+  await f.settle(f.calls.generate[1], server(409, "invalid_transition"));
+  assert.equal(f.calls.design.length, 2, "looped on the design");
+  assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+  assert.equal(loadDesign(f.storage).designId, "d1");
+});
+
+test("a photo change waits out the cooldown before it starts", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  await pickNewPhoto(f);
+  await f.click("photo-send");
+  await f.settle(f.calls.upload[0], { uploadId: "u2" });
+  await f.settle(f.calls.patch[0], design("draft", { retryAfter: 5 }));
+  assert.equal(f.calls.generate.length, 0, "started inside the cooldown");
+  assert.equal(text(f, "progress-status"), copy.genCooldown);
+  await f.timers.advance(5000);
+  assert.equal(f.calls.generate.length, 1);
+});
+
+test("the countdown follows the clock in a throttled tab", async () => {
+  const f = await mount({ storage: memoryStorage([stored({ jobId: "j1" })]) });
+  await f.settle(f.calls.design[0], design("generation_failed", { retryAfter: 30 }));
+  await f.settle(f.calls.job[0], job("failed", { terminalReason: "provider_error" }));
+  f.timers.jump(29_000);
+  await f.timers.advance(1);
+  assert.equal(text(f, "retry-generate"), copy.genRetryIn.replace("{s}", "1"));
+  await f.timers.advance(1000);
+  assert.ok(!f.$("retry-generate").disabled);
+});
+
+test("the photo upload locks the page, and a picker closed meanwhile replaces nothing", async () => {
+  const f = await failedOnPhoto();
+  await f.click("change-photo");
+  await pickNewPhoto(f);
+  await f.click("photo-send");
+  assert.equal(f.busy.at(-1), true, "page not locked during the upload");
+  f.handle.destroy();
+  await f.settle(f.calls.upload[0], { uploadId: "u2" });
+  assert.equal(f.calls.patch.length, 0, "replaced the photo after the view closed");
+  assert.equal(f.busy.at(-1), false, "page left locked");
 });

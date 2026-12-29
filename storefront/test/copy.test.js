@@ -12,7 +12,7 @@ const formKeys = [
   "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
   "teeUnavailable", "templateGone", "saveBusy",
   "generate", "resuming", "designGone", "genHeading", "genStarting", "genQueued", "genCreating", "genChecking",
-  "genSlow", "genOffline", "genReadyHeading", "genReadyLead", "genAttemptsLeft", "genFailedHeading",
+  "genSlow", "genOffline", "genServerTrouble", "genStuckHeading", "genStuck", "genReadyHeading", "genReadyLead", "genAttemptsLeft", "genFailedHeading",
   "genFailedPhoto", "genFailedArtwork", "genFailed", "genPaused", "genCooldown", "genNoAttempts",
   "genUnavailable", "genPhotoGone", "genRetry", "genRetryPlain", "genRetryIn", "genChangePhoto",
   "genPickPhoto", "photoSend", "photoCancel",
