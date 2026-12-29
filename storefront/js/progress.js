@@ -39,6 +39,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   let offline = false;
   const answered = () => {
     failures = 0;
+    offline = false;
   };
   const later = (ms, fn) => {
     timers.clearTimeout(timer);
@@ -284,8 +285,12 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     }
     if (!alive) return;
     answered();
-    // Generating again (another job, from another tab): this job's end is not the design's.
-    if (s.status === "generating") return resume();
+    // Generating again (another job, from another tab): this job's end is not the design's. Drop
+    // it and its key, so the page asks with a new key and the server names the running job.
+    if (s.status === "generating") {
+      store.update({ jobId: "", generateKey: "" });
+      return resume(0, true);
+    }
     if (failedJob) showFailed(failedJob, s);
     else showReady(s);
   }

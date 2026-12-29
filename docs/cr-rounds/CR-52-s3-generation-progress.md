@@ -66,14 +66,24 @@ Second PR review (2026-12-29): no blockers. Fixed, each with a test that failed 
 - **Offline no longer stops for good.** Stuck after network failures, the page listens for the browser's `online` event and carries on once; the listener is removed when the view goes.
 - **The wait after a photo change** counts down ("Zaczniemy za {s} s.") from the same deadline as "Spróbuj ponownie", with "Zacznij od nowa" kept.
 - **A `conflict` no longer stores the job it names**: it may be the stale key's old job. A design still `generating` then asks with a new key, which gets `invalid_transition` naming the running job.
-- **A job's end on a design generating again** (another tab started one) re-reads the design instead of showing that job's failure.
+- **A job's end on a design generating again** (another tab started one) re-reads the design instead of showing that job's failure (corrected in the third round: the first version looped).
+
+Third PR review (2026-12-29): no blockers. Fixed, each with a test that failed first:
+
+- **The "generating again" guard looped.** `finish` re-read the design but kept the finished job's id, so the page polled that job, read `generating`, and went round about once a second. When the other job ended, it showed the old failure. Now `finish` drops the job id and key and re-reads the design once (`rechecked`). A new key gets `invalid_transition` naming the running job, the page polls that, and it ends on that job's outcome. The test follows the whole sequence to "Podgląd gotowy".
+- **A stale `offline` flag.** Any answer now resets it, so a stuck view after a `409` does not wait for an `online` event when the connection was never lost.
+
+Deferred (minor):
+
+- Carrying on by itself needs the browser to fire `online`. A stalled server that times out, or a phone that reports itself online without signal, counts as offline but never fires it, so the stuck view waits for a click. Slow fixed-pace polling after network failures, or softer slow-notice copy, fits S4.
+- After a stale-key `conflict` (or the guard above) on a `generating` design, the page asks with a new key. If the running job ends during that one request, the new key starts a second job. The window is one round trip; a server code naming the running job without a key would close it.
 
 ## Verification
 
 | Item | Result |
 | --- | --- |
 | Page | `node --test`, run by `go test ./storefront/`:<br>- phases, failure outcomes and poll delay (pure);<br>- API calls send Bearer and `Idempotency-Key`, and read `retry_after` from JSON or the header;<br>- storage keeps the job and the key, and old entries still load;<br>- progress view on a fake DOM with fake timers covers the phases, the slow notice, offline, a same-key retry, a new key after a failure, the cooldown countdown, server cooldown and limit, resume of a job, resume with a stored key and a `409` `job_id`, ready after reload, `404`, pending replay, refusal and offline, stored design over pending, destroy stops polling, start over, and the change-photo paths |
-| Page smoke | 2026-12-29 against `./app dev` (fake provider, embedded worker), and again after the final-review and both PR-review rounds of fixes:<br>- the first job poll is cut and the page reloaded; it reaches "Podgląd gotowy" with `generation_attempts_remaining` unchanged across the reload;<br>- the second save's create answer is lost once;<br>- one job poll answered as `failed` / `validation_failed` shows "Grafika nie wyszła" and "Spróbuj ponownie" |
+| Page smoke | 2026-12-29 against `./app dev` (fake provider, embedded worker), and again after the final-review fixes and each PR-review round:<br>- the first job poll is cut and the page reloaded; it reaches "Podgląd gotowy" with `generation_attempts_remaining` unchanged across the reload;<br>- the second save's create answer is lost once;<br>- one job poll answered as `failed` / `validation_failed` shows "Grafika nie wyszła" and "Spróbuj ponownie" |
 
 ## Notes
 

@@ -557,5 +557,40 @@ test("a failed job on a design that is generating again follows the design", asy
   await f.settle(f.calls.job[0], job("failed", { terminalReason: "provider_error" }));
   await f.settle(f.calls.design[0], design("generating"));
   assert.notEqual(text(f, "progress-heading"), copy.genFailedHeading, "showed the old job's failure");
-  assert.equal(f.calls.design.length, 2, "did not resume from the design");
+  // Ask the server which job runs: a new key gets invalid_transition naming it.
+  await f.settle(f.calls.design[1], design("generating"));
+  assert.equal(f.calls.generate.length, 2, "did not ask which job runs");
+  assert.equal(f.calls.generate[1].body.key, "key-2");
+  await f.settle(f.calls.generate[1], server(409, "invalid_transition", { jobId: "j8" }));
+  await f.timers.advance(10_000);
+  await f.settle(f.calls.job.at(-1), job("succeeded"));
+  await f.settle(f.calls.design.at(-1), design("preview_ready"));
+  assert.deepEqual(f.calls.job.map((c) => c.body.jobId), ["j1", "j8"], "read the finished job again");
+  assert.equal(text(f, "progress-heading"), copy.genReadyHeading);
+});
+
+test("an answer after a network blip forgets it was offline", async () => {
+  const listeners = {};
+  const origAdd = globalThis.addEventListener;
+  const origRemove = globalThis.removeEventListener;
+  globalThis.addEventListener = (type, fn) => {
+    listeners[type] = fn;
+  };
+  globalThis.removeEventListener = (type, fn) => {
+    if (listeners[type] === fn) delete listeners[type];
+  };
+  try {
+    const f = await mount({ storage: memoryStorage([stored()]) });
+    await f.settle(f.calls.design[0], new ApiError("network", "x"));
+    await f.timers.advance(10_000);
+    await f.settle(f.calls.design[1], design("generating"));
+    await f.settle(f.calls.generate[0], server(409, "invalid_transition"));
+    await f.settle(f.calls.design[2], design("generating"));
+    await f.settle(f.calls.generate[1], server(409, "invalid_transition"));
+    assert.equal(text(f, "progress-heading"), copy.genStuckHeading);
+    assert.equal(listeners.online, undefined, "waits for a connection it never lost");
+  } finally {
+    globalThis.addEventListener = origAdd;
+    globalThis.removeEventListener = origRemove;
+  }
 });
