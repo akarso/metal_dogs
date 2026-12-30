@@ -939,8 +939,7 @@ WHERE variant_id IN (
     AND v.sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL'));
 DELETE FROM variants
 WHERE product_id = (SELECT id FROM products WHERE slug = 'mdogs-tee')
-  AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');
-COMMIT;`
+  AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');`
 
 // A database seeded at E1 holds five size-only variants (attribute size only,
 // names S … XXL). Seeding E7 over it adds the ten colour variants and leaves the
@@ -1023,7 +1022,25 @@ func TestCatalogSeed_OverE1SKUs(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := db.ExecContext(ctx, e1CleanupSQL); err != nil {
+	// The operator checks the count, then commits: same session for both.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := conn.ExecContext(ctx, e1CleanupSQL); err != nil {
+		t.Fatal(err)
+	}
+	var open int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE product_id = $1 AND sku = 'MDOGS-TEE-M'`, productID).Scan(&open); err != nil {
+		t.Fatal(err)
+	}
+	if open != 0 {
+		t.Fatalf("E1 M still visible inside the transaction: %d", open)
+	}
+	if _, err := conn.ExecContext(ctx, `COMMIT`); err != nil {
+		t.Fatal(err)
+	}
+	if err := conn.Close(); err != nil {
 		t.Fatal(err)
 	}
 	var lines int

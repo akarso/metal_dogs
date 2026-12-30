@@ -225,10 +225,9 @@ WHERE variant_id IN (
 DELETE FROM variants
 WHERE product_id = (SELECT id FROM products WHERE slug = 'mdogs-tee')
   AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');
-COMMIT;
 ```
 
-The second `DELETE` should report 5 rows; any other count means the database is not in the E1 state, so roll back and look. Cart lines have no foreign key to variants, so the first `DELETE` removes lines on those five (only a dev database where the tee was activated can have any). Their stock, prices, price history, reservations and configurable bindings go with the variants (`ON DELETE CASCADE`). Order lines keep only the bare variant id; those variants were never on sale (draft, stock 0). `TestCatalogSeed_OverE1SKUs` runs this block verbatim and fails if it differs from the README.
+The block leaves the transaction open on purpose. The second `DELETE` should report 5 rows: then run `COMMIT;`. Any other count means the database is not in the E1 state: run `ROLLBACK;` and look. Cart lines have no foreign key to variants, so the first `DELETE` removes lines on those five (only a dev database where the tee was activated can have any). Their stock, prices, price history, reservations and configurable bindings go with the variants (`ON DELETE CASCADE`). Order lines keep only the bare variant id; those variants were never on sale (draft, stock 0). `TestCatalogSeed_OverE1SKUs` runs this block verbatim, then `COMMIT`, and fails if it differs from the README.
 
 **One reader of a variant's colour.** The SKU is the only source the plugin trusts: add-to-cart, `cart.validate` and checkout read the colour with `domain.VariantTeeColour`. The `tee_colour` attribute is for display and for the storefront variant list; editing it in the admin changes nothing at sale, and the next seed run fails on the difference (the seed asserts stored attributes). That failure rolls back the whole batch, price updates included, so put the attribute back before seeding. Anything that offers or filters variants by colour (the S5 size picker) must use the same SKU rule, so a variant whose attribute and SKU disagree, or that has no colour, is not offered.
 

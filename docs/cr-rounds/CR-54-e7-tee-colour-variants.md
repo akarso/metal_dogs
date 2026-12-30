@@ -53,3 +53,9 @@ No blockers. Acted on:
 - **`TeeLineRefusal`** returns only the message ("" = fits). The size rule lives once, in `domain.ValidTeeSize`.
 
 The white-tee switch stays as decided: it stops new white designs and does not stop a sale. Rollback (switch on, then off) leaves white designs already made buyable until they expire. No production database has had the switch on.
+
+## Review round 4 (pasted review, 2026-12-30)
+
+No blockers, ready to merge. One nit fixed: the upgrade block ended in `COMMIT`, so "roll back if the count is not 5" could not be followed when it was pasted whole. The block now leaves the transaction open; the operator checks the count and runs `COMMIT;` or `ROLLBACK;`. The test runs the block and the `COMMIT` on one connection.
+
+Noted for later, not in this PR: if the white-tee switch is ever made a real sale stop, the check belongs in the shared line check (`validateDesignLine`), not only in approve and add-to-cart, or a white line already in a cart would still pass checkout.
