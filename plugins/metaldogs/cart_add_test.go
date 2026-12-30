@@ -29,6 +29,7 @@ func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 	srv, db := newDesignCartServer(t)
 	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
 	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
+	whiteM := teeVariantID(t, srv, "MDOGS-TEE-WHT-M")
 	approved, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 4)
 	before := getDesign(t, srv, approved.ID, token)
 
@@ -160,8 +161,9 @@ func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 			{name: "expired", id: expired.ID, token: expiredToken, variant: variantM, want: http.StatusNotFound, code: "not_found"},
 			{name: "not approved", id: draft.ID, token: draftToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
 			{name: "ordered", id: ordered.ID, token: orderedToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
-			// Every tee on sale is black until E7.
-			{name: "white tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusConflict, code: "design_mismatch"},
+			// E7: the variant's tee colour must match the design's.
+			{name: "white design on black tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusConflict, code: "design_mismatch"},
+			{name: "black design on white tee", id: approved.ID, token: token, variant: whiteM, want: http.StatusConflict, code: "design_mismatch"},
 			{name: "invalid variant", id: approved.ID, token: token, body: `{"variant_id":"nope"}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "missing variant", id: approved.ID, token: token, body: `{}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "bad json", id: approved.ID, token: token, body: `{`, want: http.StatusUnprocessableEntity, code: "unprocessable"},

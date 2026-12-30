@@ -18,7 +18,7 @@ const (
 	TeeReasonMissing     = "missing"
 	TeeReasonUnknown     = "unknown"
 	TeeReasonUnavailable = "unavailable" // the template has no prompt for that ink
-	TeeReasonDisabled    = "disabled"    // the template can, but white_tee_enabled is off (until E7)
+	TeeReasonDisabled    = "disabled"    // the template can, but white_tee_enabled is off
 )
 
 // ErrInvalidTeeColour says why a tee colour cannot be used.
@@ -117,13 +117,6 @@ func TeeSKU(parentSKU, tee, size string) (string, error) {
 		return "", err
 	}
 	return parentSKU + "-" + code + "-" + size, nil
-}
-
-// TeeColourOnSale reports whether a design with this stored tee colour can be
-// sold. Until E7 every tee variant on sale is black, so only a black tee (or a
-// design from before C8, which reads as black) can go on a cart.
-func TeeColourOnSale(stored string) bool {
-	return EffectiveTeeColour(stored) == TeeBlack
 }
 
 // checkStoredTeeColour accepts a known tee colour or "" (a row written before C8).

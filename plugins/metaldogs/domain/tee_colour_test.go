@@ -151,14 +151,6 @@ func TestInkForStoredTee(t *testing.T) {
 	}
 }
 
-func TestTeeColourOnSale(t *testing.T) {
-	for tee, want := range map[string]bool{"": true, domain.TeeBlack: true, domain.TeeWhite: false} {
-		if got := domain.TeeColourOnSale(tee); got != want {
-			t.Fatalf("TeeColourOnSale(%q) = %v", tee, got)
-		}
-	}
-}
-
 func TestVariantTeeColour(t *testing.T) {
 	t.Parallel()
 	ok := map[string]string{

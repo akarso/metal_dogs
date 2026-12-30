@@ -11,6 +11,7 @@ import (
 	"github.com/akarso/shopanda/pkg/pluginsdk"
 	"github.com/akarso/shopanda/pkg/storefrontsession"
 	"github.com/akarso/shopanda/plugins/metaldogs/application"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
 )
 
@@ -18,7 +19,8 @@ const cartPagePath = "/cart"
 
 // Place adds one custom-tee line through Host.Cart and Host.Catalog.
 // Reads use the request context. WithPluginWrite covers only AddItem.
-func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Request, variantID, designID string) (string, error) {
+// teeColour is the design's stored tee colour; the variant's (from its SKU) must match.
+func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Request, variantID, designID, teeColour string) (string, error) {
 	if p == nil || p.host == nil {
 		return "", cartUnavailable(nil)
 	}
@@ -30,7 +32,7 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	if !ok || port == nil {
 		return "", cartUnavailable(nil)
 	}
-	class, err := variantTeeClass(ctx, catalog, variantID)
+	variant, class, err := findTeeVariant(ctx, catalog, variantID)
 	if err != nil {
 		return "", cartPlaceErr(err)
 	}
@@ -40,6 +42,10 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		return "", &application.DesignError{Code: application.DesignErrUnprocessable, Message: "variant is not part of the custom tee"}
 	default:
 		return "", &application.DesignError{Code: application.DesignErrUnprocessable, Message: "product is not available"}
+	}
+	// Refused before the cart is touched; cart.validate refuses the same (design_mismatch).
+	if !domain.TeeColourMatches(variant.SKU, teeColour) {
+		return "", &application.DesignError{Code: application.DesignErrDesignMismatch, Message: domain.TeeMismatchMessage}
 	}
 	cart, err := port.EnsureStorefrontCart(ctx, w, r, "")
 	if err != nil {
@@ -80,12 +86,14 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	return cartPagePath, nil
 }
 
-func variantTeeClass(ctx context.Context, catalog pluginsdk.CatalogPort, variantID string) (extapi.ProductSlugClass, error) {
+// findTeeVariant looks the variant up; it is non-nil when the class is ProductSlugMatch.
+func findTeeVariant(ctx context.Context, catalog pluginsdk.CatalogPort, variantID string) (*extapi.CatalogVariant, extapi.ProductSlugClass, error) {
 	found, err := catalog.FindVariants(ctx, []string{variantID})
 	if err != nil {
-		return extapi.ProductSlugUnknown, err
+		return nil, extapi.ProductSlugUnknown, err
 	}
-	return extapi.ClassifyProductSlug(found[strings.TrimSpace(variantID)], customTeeSlug), nil
+	variant := found[strings.TrimSpace(variantID)]
+	return variant, extapi.ClassifyProductSlug(variant, customTeeSlug), nil
 }
 
 func finishGuestCookie(w http.ResponseWriter, r *http.Request, cart *extapi.CartView) {

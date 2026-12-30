@@ -40,6 +40,7 @@ func TestCheckout_DesignSale(t *testing.T) {
 
 	variantM := teeVariantID(t, enabled, "MDOGS-TEE-BLK-M")
 	variantL := teeVariantID(t, enabled, "MDOGS-TEE-BLK-L")
+	whiteM := teeVariantID(t, enabled, "MDOGS-TEE-WHT-M")
 
 	t.Run("approved", func(t *testing.T) {
 		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 1)
@@ -127,6 +128,19 @@ func TestCheckout_DesignSale(t *testing.T) {
 		status, body := postCheckout(t, enabled, cartID)
 		assertDesignRefused(t, status, body, refusedLine{VariantID: variantM, Code: "design_mismatch"})
 		assertSaleUnchanged(t, db, before, variantM)
+	})
+
+	t.Run("white design on white tee", func(t *testing.T) {
+		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 62)
+		if _, err := db.ExecContext(context.Background(), `UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, design.ID); err != nil {
+			t.Fatal(err)
+		}
+		cartID := addDesignLine(t, enabled, design.ID, token, whiteM)
+		status, body := postCheckout(t, enabled, cartID)
+		if status != http.StatusCreated {
+			t.Fatalf("status=%d body=%s", status, body)
+		}
+		assertOrderCarriesDesign(t, db, body, design.ID, whiteM)
 	})
 
 	// A SKU outside the E7 scheme (a pre-E7 size-only SKU, or one renamed in admin)

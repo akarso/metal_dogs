@@ -230,6 +230,7 @@ func (r *recLog) Error(string, error, map[string]interface{}) { r.errors++ }
 type slugCatalog struct {
 	slugs  map[string]string
 	hidden map[string]string
+	skus   map[string]string // variant id -> SKU; absent = MDOGS-TEE-BLK-M
 	calls  int
 	ctx    context.Context
 }
@@ -255,7 +256,11 @@ func (s *slugCatalog) FindVariants(ctx context.Context, ids []string) (map[strin
 		if !ok {
 			continue
 		}
-		out[id] = &extapi.CatalogVariant{ID: id, ProductSlug: slug, ProductVisible: strings.TrimSpace(slug) != ""}
+		sku, ok := s.skus[id]
+		if !ok {
+			sku = "MDOGS-TEE-BLK-M"
+		}
+		out[id] = &extapi.CatalogVariant{ID: id, ProductSlug: slug, ProductVisible: strings.TrimSpace(slug) != "", SKU: sku}
 	}
 	return out, nil
 }

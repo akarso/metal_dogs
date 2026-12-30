@@ -10,7 +10,9 @@ import (
 // DesignLineCart puts one approved design on the storefront cart.
 // cartURL is the cart page. The cart id stays out of the response body.
 type DesignLineCart interface {
-	Place(ctx context.Context, w http.ResponseWriter, r *http.Request, variantID, designID string) (cartURL string, err error)
+	// teeColour is the design's stored tee colour; Place refuses a variant of another
+	// colour with DesignErrDesignMismatch before it touches the cart.
+	Place(ctx context.Context, w http.ResponseWriter, r *http.Request, variantID, designID, teeColour string) (cartURL string, err error)
 }
 
 // AddToCart puts an approved design on the caller's storefront cart.
@@ -32,9 +34,5 @@ func (a *AddToCart) Execute(ctx context.Context, w http.ResponseWriter, r *http.
 	if d.Status != domain.DesignApproved {
 		return "", &DesignError{Code: DesignErrInvalidTransition, Message: "design is not ready"}
 	}
-	// Refused before the cart is touched; cart.validate refuses the same (design_mismatch).
-	if !domain.TeeColourOnSale(d.TeeColour) {
-		return "", &DesignError{Code: DesignErrDesignMismatch, Message: "tee colour is not on sale yet"}
-	}
-	return a.Cart.Place(ctx, w, r, variantID, d.ID)
+	return a.Cart.Place(ctx, w, r, variantID, d.ID, d.TeeColour)
 }
