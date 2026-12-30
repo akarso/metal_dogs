@@ -21,8 +21,8 @@ func (m *listingTplStore) ListPublished(context.Context, string) ([]ports.Publis
 	return out, nil
 }
 
-// Until E7 nobody can buy a white tee, so the catalog hides it unless
-// plugins.metaldogs.white_tee_enabled is on (local G6 checks). Every read path
+// The catalog hides the white tee unless plugins.metaldogs.white_tee_enabled is
+// on (local G6 checks). Every read path
 // goes through the catalog: the template list, create/PATCH and generate.
 func TestTemplateCatalog_HidesWhiteTeeUnlessEnabled(t *testing.T) {
 	t.Parallel()

@@ -31,7 +31,8 @@ type Settings struct {
 	// BlockedWords is plugins.metaldogs.blocked_words (comma-separated), added to the starter list.
 	BlockedWords []string
 	// WhiteTeeEnabled is plugins.metaldogs.white_tee_enabled: offer the white tee in
-	// templates, create, PATCH and generate. Off by default until E7 (no white variant).
+	// templates, create, PATCH and generate. Off by default: the page switch for the
+	// white tee. Cart and checkout match colours by variant (E7) either way.
 	WhiteTeeEnabled bool
 }
 

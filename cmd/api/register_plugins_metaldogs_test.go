@@ -404,7 +404,7 @@ func TestRunPluginCLICommand_CatalogSeedWritesProductAndVariant(t *testing.T) {
 	if err := dbConn.QueryRow(`SELECT count(*) FROM products WHERE slug = 'mdogs-tee'`).Scan(&products); err != nil {
 		t.Fatal(err)
 	}
-	if err := dbConn.QueryRow(`SELECT count(*) FROM variants WHERE sku = 'MDOGS-TEE-S'`).Scan(&variants); err != nil {
+	if err := dbConn.QueryRow(`SELECT count(*) FROM variants WHERE sku = 'MDOGS-TEE-BLK-S'`).Scan(&variants); err != nil {
 		t.Fatal(err)
 	}
 	if products != 1 || variants != 1 {

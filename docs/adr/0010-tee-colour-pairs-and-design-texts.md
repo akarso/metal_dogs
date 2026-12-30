@@ -1,6 +1,6 @@
 # ADR-0010: Two tee colour pairs, artwork generated per ink colour, and two design texts
 
-- **Status:** Proposed (to be Accepted when `G2b`, `G6`, `C8`, and `E7` close)
+- **Status:** Accepted (`G2b`, `G6`, `C8` and `E7` closed; E7 [CR-54](../cr-rounds/CR-54-e7-tee-colour-variants.md), 2026-12-30)
 - **Date:** 2026-12-22
 - **Deciders:** product owner
 - **Related slices:** `G1`, `G2b`, `G5`, `G6`, `C8`, `S2`, `S4`, `S5`, `E7`, `P0`, `O4`
@@ -22,7 +22,7 @@ The design also gets a second text. Today a template has one editable field, `do
 2. **The artwork is one ink colour on full transparency.** Pixels are the ink colour or transparent; antialiased edges vary alpha only. No background, panel, or border is printed. Validation enforces this for the chosen ink: transparency becomes a hard requirement, no longer a warning.
 3. **Generate per ink colour; never invert.** The prompt and the reference for a design are chosen by ink colour. One image is never recoloured to make the other pair. Changing the pair means generating again, within the attempt budget.
 4. **The pair is chosen on the design before the first generation**, stored on the design, and frozen in `DesignVersion` at approval and in `OrderDesignSnapshot` at order. A design is for one pair.
-5. **Catalog:** tee colour is a second variant attribute on the one tee product (colour × size). This keeps ADR-0009 decision 1, one product per garment type. The black-only, size-only variants of the E1 seed are replaced in `E7`. The SKU scheme is decided in `E7`. A cart line is valid only when the variant's tee colour matches the design's pair (`metaldogs.design_mismatch`).
+5. **Catalog:** tee colour is a second variant attribute on the one tee product (colour × size). This keeps ADR-0009 decision 1, one product per garment type. The black-only, size-only variants of the E1 seed are replaced in `E7`. The SKU scheme (decided in `E7`) is `<parent_sku>-<BLK|WHT>-<size>`, for example `MDOGS-TEE-WHT-M`; the plugin reads the tee colour from the SKU, because the catalog port returns no variant attributes. The SKU is the only source of a variant's colour (`domain.VariantTeeColour`); the `tee_colour` attribute is display only. Anything that offers, filters or sells a variant by colour uses the SKU rule. Fulfilment takes the colour from the order snapshot, not from the variant. A cart line is valid only when the variant's tee colour matches the design's pair (`metaldogs.design_mismatch`).
 6. **Two design texts.** The dog's name goes at the top of the artwork. A bottom title is either one of the template's predefined titles or the customer's own text: at most 30 characters by default (template `max_length`), the template's charset, and a blocked-words check on the server. The AI draws both texts, so both go into the prompt. Placement is part of the template's prompt, not a separate render layer.
 
 ## Alternatives considered
@@ -46,6 +46,6 @@ The design also gets a second text. Today a template has one editable field, `do
 ## Compliance
 
 - `G3`/`G6` validation tests (done, [CR-49](../cr-rounds/CR-49-g6-per-ink-generation.md)): a non-transparent background fails `no_transparency`, ink that does not match the job's ink fails `ink_mismatch`, and the mockup uses the tee of the pair.
-- `E7` tests: adding to the cart a variant whose tee colour differs from the design's pair is refused (`metaldogs.design_mismatch`), and checkout re-checks it.
+- `E7` tests (done, [CR-54](../cr-rounds/CR-54-e7-tee-colour-variants.md)): adding to the cart a variant whose tee colour differs from the design's pair is refused (`metaldogs.design_mismatch`), and checkout re-checks it.
 - `C8` tests (done, [CR-48](../cr-rounds/CR-48-c8-colour-pair-bottom-title.md)): a design without a pair cannot be generated (`invalid_tee_colour`/`missing`). A white tee on a template without a black prompt is refused at create, patch and generate (`unavailable`). The pair cannot change after approval, and the version and snapshot columns are frozen by trigger. The job records the ink and its idempotency check compares it. A custom title over `max_length`, outside the charset, or with a blocked word is refused. Placement words come from the adapter, not the template (decision 6 holds in substance: the model draws both texts).
 - Review: no code recolours a generated image to produce the other pair.

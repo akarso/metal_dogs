@@ -409,7 +409,7 @@ func TestListTemplates_ShowsBottomTitleOptions(t *testing.T) {
 	}
 }
 
-// white_tee_enabled defaults to off until E7: production lists only the black tee.
+// white_tee_enabled defaults to off: production lists only the black tee.
 func TestListTemplates_TeeColoursFollowWhiteTeeSetting(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

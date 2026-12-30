@@ -27,8 +27,9 @@ const sessionCartCookie = "shopanda_storefront_cart"
 
 func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, srv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
+	whiteM := teeVariantID(t, srv, "MDOGS-TEE-WHT-M")
 	approved, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 4)
 	before := getDesign(t, srv, approved.ID, token)
 
@@ -160,8 +161,9 @@ func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 			{name: "expired", id: expired.ID, token: expiredToken, variant: variantM, want: http.StatusNotFound, code: "not_found"},
 			{name: "not approved", id: draft.ID, token: draftToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
 			{name: "ordered", id: ordered.ID, token: orderedToken, variant: variantM, want: http.StatusConflict, code: "invalid_transition"},
-			// Every tee on sale is black until E7.
-			{name: "white tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusConflict, code: "design_mismatch"},
+			// E7: the variant's tee colour must match the design's.
+			{name: "white design on black tee", id: white.ID, token: whiteToken, variant: variantM, want: http.StatusConflict, code: "design_mismatch"},
+			{name: "black design on white tee", id: approved.ID, token: token, variant: whiteM, want: http.StatusConflict, code: "design_mismatch"},
 			{name: "invalid variant", id: approved.ID, token: token, body: `{"variant_id":"nope"}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "missing variant", id: approved.ID, token: token, body: `{}`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
 			{name: "bad json", id: approved.ID, token: token, body: `{`, want: http.StatusUnprocessableEntity, code: "unprocessable"},
@@ -392,8 +394,8 @@ func getDesign(t *testing.T, srv *httptest.Server, designID, token string) httpa
 
 func TestAddToCart_FailedFirstAddLeavesNoGuestCart(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, srv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
 	approved, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 40)
 	draft, draftToken := insertCartDesign(t, db, domain.DesignDraft, time.Now().UTC().Add(24*time.Hour), 41)
 	before := cartRowCount(t, db)
@@ -574,4 +576,30 @@ func cookieValue(cookies []*http.Cookie, name string) string {
 		}
 	}
 	return ""
+}
+
+// E7 decision: white_tee_enabled gates only templates, create, PATCH and generate.
+// The cart does not read it, so a white design approved while the switch was on
+// still sells on a white tee after it is turned off. The harness runs with the
+// default config (switch off).
+func TestAddToCart_WhiteDesignSellsWithWhiteTeeSwitchOff(t *testing.T) {
+	srv, db := newDesignCartServer(t)
+	whiteM := teeVariantID(t, srv, "MDOGS-TEE-WHT-M")
+	white, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 11)
+	if _, err := db.Exec(`UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, white.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, body, cookies := addDesignToCart(t, srv, white.ID, token, whiteM, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	cartID := ""
+	for _, c := range cookies {
+		if c.Name == sessionCartCookie {
+			cartID = c.Value
+		}
+	}
+	if cartID == "" || storedDesignID(t, db, cartID, whiteM) != white.ID {
+		t.Fatalf("cart=%q: white design not on the white line", cartID)
+	}
 }

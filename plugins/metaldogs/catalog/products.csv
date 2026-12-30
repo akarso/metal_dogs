@@ -1,6 +1,11 @@
-name,slug,parent_sku,sku,type,status,variant_name,size
-Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-S,configurable,draft,S,S
-Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-M,configurable,draft,M,M
-Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-L,configurable,draft,L,L
-Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-XL,configurable,draft,XL,XL
-Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-XXL,configurable,draft,XXL,XXL
+name,slug,parent_sku,sku,type,status,variant_name,size,tee_colour
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-S,configurable,draft,Czarna S,S,black
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-M,configurable,draft,Czarna M,M,black
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-L,configurable,draft,Czarna L,L,black
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-XL,configurable,draft,Czarna XL,XL,black
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-XXL,configurable,draft,Czarna XXL,XXL,black
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-WHT-S,configurable,draft,Biała S,S,white
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-WHT-M,configurable,draft,Biała M,M,white
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-WHT-L,configurable,draft,Biała L,L,white
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-WHT-XL,configurable,draft,Biała XL,XL,white
+Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-WHT-XXL,configurable,draft,Biała XXL,XXL,white

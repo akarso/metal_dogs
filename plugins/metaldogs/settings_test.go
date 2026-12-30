@@ -600,7 +600,7 @@ func TestSettingsFrom_BlockedWords(t *testing.T) {
 	}
 }
 
-// plugins.metaldogs.white_tee_enabled: off by default until E7 (C8 review).
+// plugins.metaldogs.white_tee_enabled: off by default (C8 review).
 func TestSettingsFrom_WhiteTeeEnabled(t *testing.T) {
 	for raw, want := range map[string]bool{"": false, "false": false, "true": true, "yes": true} {
 		got, err := SettingsFrom(func(key string) string {

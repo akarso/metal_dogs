@@ -17,7 +17,7 @@ import (
 )
 
 // What a customer sees: the mounted template route offers the white tee only when
-// plugins.metaldogs.white_tee_enabled is on. It is off until E7 (C8 review).
+// plugins.metaldogs.white_tee_enabled is on. It is off by default (C8 review).
 func TestInit_TemplateRouteWhiteTeeSetting(t *testing.T) {
 	db := testutil.OpenIsolated(t, "white_tee_route")
 	cat := &application.TemplateCatalog{Store: postgres.NewTemplateStore(db), IDs: ports.UUIDGenerator{}}

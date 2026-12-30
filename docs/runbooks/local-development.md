@@ -102,7 +102,7 @@ For HA / multi-replica local media, follow Shopanda’s **Local signed URL rollo
 
 ## White tee (G6 local checks)
 
-`plugins.metaldogs.white_tee_enabled` (env `SHOPANDA_PLUGINS_METALDOGS_WHITE_TEE_ENABLED`, default off) offers the white tee so the black-ink artwork can be checked locally. It stays off in production until E7. Turning it off again strands white drafts: generate refuses them as `invalid_tee_colour`/`disabled`, and they generate again only after a PATCH to `"tee_colour": "black"`. A white job queued before the switch still draws; cart and checkout refuse the design either way.
+`plugins.metaldogs.white_tee_enabled` (env `SHOPANDA_PLUGINS_METALDOGS_WHITE_TEE_ENABLED`, default off) offers the white tee so the black-ink artwork can be checked locally. It stays off in production until that artwork is approved for sale. It stops new white designs only: approve and the cart do not read it, so a white design made while it was on still sells on a white variant (E7). Turning it off again strands white drafts: generate refuses them as `invalid_tee_colour`/`disabled`, and they generate again only after a PATCH to `"tee_colour": "black"`. A white job queued before the switch still draws.
 
 ## Order thumbnail on the email and the order pages
 

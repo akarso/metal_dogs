@@ -230,6 +230,7 @@ func (r *recLog) Error(string, error, map[string]interface{}) { r.errors++ }
 type slugCatalog struct {
 	slugs  map[string]string
 	hidden map[string]string
+	skus   map[string]string // variant id -> SKU; absent = MDOGS-TEE-BLK-M
 	calls  int
 	ctx    context.Context
 }
@@ -255,7 +256,11 @@ func (s *slugCatalog) FindVariants(ctx context.Context, ids []string) (map[strin
 		if !ok {
 			continue
 		}
-		out[id] = &extapi.CatalogVariant{ID: id, ProductSlug: slug, ProductVisible: strings.TrimSpace(slug) != ""}
+		sku, ok := s.skus[id]
+		if !ok {
+			sku = "MDOGS-TEE-BLK-M"
+		}
+		out[id] = &extapi.CatalogVariant{ID: id, ProductSlug: slug, ProductVisible: strings.TrimSpace(slug) != "", SKU: sku}
 	}
 	return out, nil
 }
@@ -339,15 +344,20 @@ func TestDesignCartIssue(t *testing.T) {
 	design := domain.Design{Status: domain.DesignDraft, ExpiresAt: now.Add(time.Hour)}
 	in := designLineInput{Now: now, DesignID: "design-a", Present: true, Design: design, Found: true}
 	want, wantBlocked := validateDesignLine(in)
-	issue, blocked := designCartIssue(now, variant, in.DesignID, in.Present, in.Design, in.Found)
+	issue, blocked := designCartIssue(now, variant, "MDOGS-TEE-BLK-M", in.DesignID, in.Present, in.Design, in.Found)
 	if !wantBlocked || !blocked || issue.VariantID != variant || issue.Code != want.Code || issue.Message != want.Message || issue.Level != "" {
 		t.Fatalf("issue=%+v blocked=%v want=%+v", issue, blocked, want)
 	}
 
 	clear := domain.Design{Status: domain.DesignApproved, ExpiresAt: now.Add(time.Hour)}
-	issue, blocked = designCartIssue(now, variant, "design-a", true, clear, true)
+	issue, blocked = designCartIssue(now, variant, "MDOGS-TEE-BLK-M", "design-a", true, clear, true)
 	if blocked || issue != (extapi.CartValidationIssue{}) {
 		t.Fatalf("issue=%+v blocked=%v", issue, blocked)
+	}
+
+	issue, blocked = designCartIssue(now, variant, "MDOGS-TEE-WHT-M", "design-a", true, clear, true)
+	if !blocked || issue.VariantID != variant || issue.Code != ports.DesignMismatchCode {
+		t.Fatalf("white variant: issue=%+v blocked=%v", issue, blocked)
 	}
 }
 

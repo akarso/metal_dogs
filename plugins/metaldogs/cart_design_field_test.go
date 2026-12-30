@@ -23,7 +23,7 @@ func TestPublicCartAPI_DesignFieldRefusedAndPlainAddWorks(t *testing.T) {
 	page := listCatalogVariants(t, srv, products[0].ID)
 	var variantID string
 	for id, variant := range page.byID {
-		if variant.SKU == "MDOGS-TEE-M" {
+		if variant.SKU == "MDOGS-TEE-BLK-M" {
 			variantID = id
 			if !page.offers[id].InStock {
 				t.Fatalf("sku %s offer = %+v, want in stock", variant.SKU, page.offers[id])
@@ -31,7 +31,7 @@ func TestPublicCartAPI_DesignFieldRefusedAndPlainAddWorks(t *testing.T) {
 		}
 	}
 	if variantID == "" {
-		t.Fatal("MDOGS-TEE-M missing from storefront")
+		t.Fatal("MDOGS-TEE-BLK-M missing from storefront")
 	}
 
 	cartID := createPLNCart(t, srv)

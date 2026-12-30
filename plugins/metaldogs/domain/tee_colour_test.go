@@ -151,10 +151,40 @@ func TestInkForStoredTee(t *testing.T) {
 	}
 }
 
-func TestTeeColourOnSale(t *testing.T) {
-	for tee, want := range map[string]bool{"": true, domain.TeeBlack: true, domain.TeeWhite: false} {
-		if got := domain.TeeColourOnSale(tee); got != want {
-			t.Fatalf("TeeColourOnSale(%q) = %v", tee, got)
+func TestVariantTeeColour(t *testing.T) {
+	t.Parallel()
+	ok := map[string]string{
+		"MDOGS-TEE-BLK-M":   domain.TeeBlack,
+		"MDOGS-TEE-WHT-XXL": domain.TeeWhite,
+		"MDOGS-TEE-BLK-S":   domain.TeeBlack,
+	}
+	for sku, want := range ok {
+		if got, found := domain.VariantTeeColour(sku); !found || got != want {
+			t.Fatalf("VariantTeeColour(%q) = %q, %v", sku, got, found)
 		}
+	}
+	for _, sku := range []string{"MDOGS-TEE-M", "mdogs-tee-blk-m", " MDOGS-TEE-BLK-M", "MDOGS-TEE-BLK-M ", "MDOGS-TEE-RED-M", "MDOGS-TEE-BLK-", "MDOGS-TEE-BLK-M-X", "XMDOGS-TEE-BLK-M", ""} {
+		if got, found := domain.VariantTeeColour(sku); found || got != "" {
+			t.Fatalf("VariantTeeColour(%q) = %q, %v; want none", sku, got, found)
+		}
+	}
+}
+
+func TestTeeSKU(t *testing.T) {
+	t.Parallel()
+	got, err := domain.TeeSKU("MDOGS-TEE", domain.TeeBlack, "S")
+	if err != nil || got != "MDOGS-TEE-BLK-S" {
+		t.Fatalf("black = %q, %v", got, err)
+	}
+	got, err = domain.TeeSKU("MDOGS-TEE", domain.TeeWhite, "XXL")
+	if err != nil || got != "MDOGS-TEE-WHT-XXL" {
+		t.Fatalf("white = %q, %v", got, err)
+	}
+	var invalid *domain.ErrInvalidTeeColour
+	if _, err := domain.TeeSKU("MDOGS-TEE", "red", "S"); !errors.As(err, &invalid) {
+		t.Fatalf("red err = %v", err)
+	}
+	if got, err := domain.TeeSKU("MDOGS-TEE", "", "S"); !errors.As(err, &invalid) || got != "" {
+		t.Fatalf("empty = %q, %v", got, err)
 	}
 }

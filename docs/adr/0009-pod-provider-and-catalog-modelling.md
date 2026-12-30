@@ -20,6 +20,10 @@ Fulfilment is print-on-demand. The production file must meet the provider's tech
 
 Catalog modelling above is Accepted. `plugins/metaldogs/catalog/` plus `metaldogs:catalog-seed` create one configurable product, "Metal Dogs custom tee" (slug `mdogs-tee`, parent SKU `MDOGS-TEE`), with variants S, M, L, XL and XXL (SKUs `MDOGS-TEE-S` … `MDOGS-TEE-XXL`, attribute `size`). Prices are net PLN. The product is created as `draft` with stock quantity 0. Point 3 (unlimited stock or a high reservable quantity) is the M3 choice; this seed does not load it. The command does not set status to `active`. The fulfilment table below stays Proposed until `P0`.
 
+### E7 (CR-54)
+
+The size-only variants above are replaced by tee colour × size ([ADR-0010](0010-tee-colour-pairs-and-design-texts.md) decision 5): ten variants, SKUs `MDOGS-TEE-<BLK|WHT>-<size>`, attributes `size` and `tee_colour`. Still one product, still `draft` with stock 0. The E1 SKUs stay in databases seeded before E7 and are refused at sale. Shopanda cannot archive or delete one variant, so they are deleted once in SQL before launch ([plugin README](../../plugins/metaldogs/README.md#catalog-e1-e7)).
+
 ## Decision (fulfilment, to be filled at P0)
 
 | Item | Value |

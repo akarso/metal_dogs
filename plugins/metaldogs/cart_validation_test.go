@@ -19,7 +19,7 @@ func TestCartValidation_TeeWithoutDesignWhenMediaUnavailable(t *testing.T) {
 	if plugin.DesignService() != nil {
 		t.Fatal("design service wired without Bootstrap.DB")
 	}
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
 	cartID := createPLNCart(t, srv)
 	status, body := cartDo(t, srv, http.MethodPost, "/api/v1/carts/"+cartID+"/items", map[string]any{
 		"variant_id": variantM,
@@ -39,8 +39,8 @@ func TestCartValidation_TeeWithoutDesignWhenMediaUnavailable(t *testing.T) {
 
 func TestCartValidation_DesignLines(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, srv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
 	otherVariant := insertPublishedOtherVariant(t, db)
 
 	t.Run("valid design has no issue without a token", func(t *testing.T) {
@@ -247,7 +247,7 @@ func TestCartValidation_DesignLines(t *testing.T) {
 
 func TestCartValidation_DraftOtherLineDoesNotBlockSiblingMutation(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
 	other := insertPublishedOtherVariant(t, db)
 	design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 42)
 	cartID := createPLNCart(t, srv)
@@ -308,7 +308,7 @@ func TestCartValidation_DraftOtherLineDoesNotBlockSiblingMutation(t *testing.T) 
 
 func TestCartValidation_DraftTeeBlocks(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
 	design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 30)
 	cartID := addDesignLine(t, srv, design.ID, token, variantM)
 	if _, err := db.ExecContext(context.Background(), `UPDATE products SET status = 'draft' WHERE slug = 'mdogs-tee'`); err != nil {
@@ -322,7 +322,7 @@ func TestCartValidation_DraftTeeBlocks(t *testing.T) {
 
 func TestAddToCart_ConcurrentSameDesignKeepsDesignID(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
 	design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 14)
 	cartID := createPLNCart(t, srv)
 	cookie := &http.Cookie{Name: sessionCartCookie, Value: cartID}
