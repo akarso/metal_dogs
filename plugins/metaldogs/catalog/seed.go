@@ -12,6 +12,7 @@ import (
 
 	"github.com/akarso/shopanda/pkg/extapi"
 	"github.com/akarso/shopanda/pkg/pluginsdk"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 )
 
 const (
@@ -20,6 +21,8 @@ const (
 	stockFile    = "stock.csv"
 
 	parentSKUAttribute = "parent_sku"
+	sizeAttribute      = "size"
+	teeColourAttribute = "tee_colour"
 
 	// Catalog seed port takes strings. Same literals as domain/catalog StatusDraft and TypeConfigurable.
 	productStatusDraft      = "draft"
@@ -66,7 +69,7 @@ func loadBatch(dir string) (pluginsdk.CatalogSeedBatch, error) {
 			ProductSlug: row.slug,
 			SKU:         row.sku,
 			Name:        row.variantName,
-			Attributes:  map[string]any{"size": row.size},
+			Attributes:  map[string]any{sizeAttribute: row.size, teeColourAttribute: row.teeColour},
 		})
 	}
 	for _, row := range prices {
@@ -96,6 +99,7 @@ type productRow struct {
 	status      string
 	variantName string
 	size        string
+	teeColour   string
 }
 
 type priceRow struct {
@@ -171,7 +175,7 @@ func loadProducts(path string) ([]productRow, error) {
 	if err != nil {
 		return nil, err
 	}
-	col, err := headerIndex(productsFile, records[0], "name", "slug", "parent_sku", "sku", "type", "status", "variant_name", "size")
+	col, err := headerIndex(productsFile, records[0], "name", "slug", "parent_sku", "sku", "type", "status", "variant_name", "size", "tee_colour")
 	if err != nil {
 		return nil, err
 	}
@@ -193,6 +197,7 @@ func loadProducts(path string) ([]productRow, error) {
 			status:      cell(rec, col, "status"),
 			variantName: cell(rec, col, "variant_name"),
 			size:        cell(rec, col, "size"),
+			teeColour:   cell(rec, col, "tee_colour"),
 		}
 		for _, pair := range []struct{ col, val string }{
 			{"name", row.name},
@@ -202,6 +207,7 @@ func loadProducts(path string) ([]productRow, error) {
 			{"type", row.productType},
 			{"status", row.status},
 			{"size", row.size},
+			{"tee_colour", row.teeColour},
 		} {
 			if pair.val == "" {
 				return nil, fieldErr(productsFile, line, pair.col, "empty")
@@ -212,6 +218,9 @@ func loadProducts(path string) ([]productRow, error) {
 		}
 		if row.status != productStatusDraft {
 			return nil, fieldErr(productsFile, line, "status", "want draft")
+		}
+		if err := checkTeeSKU(row); err != nil {
+			return nil, fieldErr(productsFile, line, err.column, err.msg)
 		}
 		if _, dup := seenSKU[row.sku]; dup {
 			return nil, fieldErr(productsFile, line, "sku", fmt.Sprintf("duplicate sku %q", row.sku))
@@ -228,6 +237,21 @@ func loadProducts(path string) ([]productRow, error) {
 		return nil, fmt.Errorf("metaldogs:catalog-seed: %s: no data rows", productsFile)
 	}
 	return rows, nil
+}
+
+type columnErr struct{ column, msg string }
+
+// checkTeeSKU keeps the SKU in the E7 scheme: the plugin reads the tee colour
+// back from the SKU (the catalog port has no variant attributes).
+func checkTeeSKU(row productRow) *columnErr {
+	want, err := domain.TeeSKU(row.parentSKU, row.teeColour, row.size)
+	if err != nil {
+		return &columnErr{column: "tee_colour", msg: fmt.Sprintf("want %s or %s, got %q", domain.TeeBlack, domain.TeeWhite, row.teeColour)}
+	}
+	if row.sku != want {
+		return &columnErr{column: "sku", msg: fmt.Sprintf("want %q for %s %s", want, row.teeColour, row.size)}
+	}
+	return nil
 }
 
 func loadPrices(path string) ([]priceRow, error) {

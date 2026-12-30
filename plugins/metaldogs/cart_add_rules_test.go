@@ -13,8 +13,8 @@ import (
 
 func TestAddToCart_RepeatConflictQuantityAndRemove(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, srv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
 	approved, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 4)
 	other, otherToken := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 5)
 	before := getDesign(t, srv, approved.ID, token)

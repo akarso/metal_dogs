@@ -38,8 +38,8 @@ func TestCheckout_DesignSale(t *testing.T) {
 		t.Fatalf("step=%T %#v", regs[0].Step, regs[0].Step)
 	}
 
-	variantM := teeVariantID(t, enabled, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, enabled, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, enabled, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, enabled, "MDOGS-TEE-BLK-L")
 
 	t.Run("approved", func(t *testing.T) {
 		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 1)

@@ -49,8 +49,8 @@ func TestCheckout_OrderSnapshot(t *testing.T) {
 	cat := &application.TemplateCatalog{Store: postgres.NewTemplateStore(db), IDs: ports.UUIDGenerator{}}
 	snaps := postgres.NewOrderDesignSnapshotRepo(db)
 	designs := postgres.NewDesignRepo(db)
-	variantM := teeVariantID(t, onSrv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, onSrv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, onSrv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, onSrv, "MDOGS-TEE-BLK-L")
 
 	t.Run("flag off enqueues nothing", func(t *testing.T) {
 		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 1)
@@ -110,7 +110,7 @@ func TestCheckout_OrderSnapshot(t *testing.T) {
 		if err != nil || !ok {
 			t.Fatalf("get ok=%v err=%v", ok, err)
 		}
-		assertSnapshotCopied(t, got, orderID, variantM, "MDOGS-TEE-M", seed)
+		assertSnapshotCopied(t, got, orderID, variantM, "MDOGS-TEE-BLK-M", seed)
 		statusName, updated := designStatus(t, designs, seed.Design.ID)
 		if statusName != domain.DesignOrdered || !got.CreatedAt.Equal(updated) {
 			t.Fatalf("status=%s updated=%s created=%s", statusName, updated, got.CreatedAt)
@@ -145,8 +145,8 @@ func TestCheckout_OrderSnapshot(t *testing.T) {
 		for _, row := range listed {
 			byVariant[row.VariantID] = row
 		}
-		assertSnapshotCopied(t, byVariant[variantM], orderID, variantM, "MDOGS-TEE-M", seed)
-		assertSnapshotCopied(t, byVariant[variantL], orderID, variantL, "MDOGS-TEE-L", seed)
+		assertSnapshotCopied(t, byVariant[variantM], orderID, variantM, "MDOGS-TEE-BLK-M", seed)
+		assertSnapshotCopied(t, byVariant[variantL], orderID, variantL, "MDOGS-TEE-BLK-L", seed)
 		if got, _ := designStatus(t, designs, seed.Design.ID); got != domain.DesignOrdered {
 			t.Fatalf("status=%s", got)
 		}

@@ -188,7 +188,7 @@ func TestCatalogSeed_MissingParentSKUDoesNotBackfill(t *testing.T) {
 	if err := repo.Update(ctx, product); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.ExecContext(ctx, `DELETE FROM variants WHERE sku = $1`, "MDOGS-TEE-XXL"); err != nil {
+	if _, err := db.ExecContext(ctx, `DELETE FROM variants WHERE sku = $1`, "MDOGS-TEE-BLK-XXL"); err != nil {
 		t.Fatal(err)
 	}
 
@@ -205,7 +205,7 @@ func TestCatalogSeed_MissingParentSKUDoesNotBackfill(t *testing.T) {
 		t.Fatalf("parent_sku = %#v", product.Attributes)
 	}
 	var n int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku = $1`, "MDOGS-TEE-XXL").Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku = $1`, "MDOGS-TEE-BLK-XXL").Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
@@ -231,8 +231,8 @@ func TestCatalogSeed_LateVariantConflictRollsBack(t *testing.T) {
 	if err := products.Create(ctx, &other); err != nil {
 		t.Fatal(err)
 	}
-	// XXL is the last products.csv row, so earlier sizes are inserted in this Import before the SKU conflict.
-	held, err := catalog.NewVariant(id.New(), other.ID, "MDOGS-TEE-XXL")
+	// White XXL is the last products.csv row, so earlier rows are inserted in this Import before the SKU conflict.
+	held, err := catalog.NewVariant(id.New(), other.ID, "MDOGS-TEE-WHT-XXL")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,7 +241,7 @@ func TestCatalogSeed_LateVariantConflictRollsBack(t *testing.T) {
 	}
 
 	err = runCatalogSeedErr(t, db, repoCatalogDir(t))
-	if err == nil || !strings.Contains(err.Error(), "MDOGS-TEE-XXL") {
+	if err == nil || !strings.Contains(err.Error(), "MDOGS-TEE-WHT-XXL") {
 		t.Fatalf("err = %v", err)
 	}
 
@@ -252,13 +252,13 @@ func TestCatalogSeed_LateVariantConflictRollsBack(t *testing.T) {
 	if n != 0 {
 		t.Fatalf("mdogs-tee products = %d, want 0", n)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL')`).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku LIKE 'MDOGS-TEE-%' AND sku <> 'MDOGS-TEE-WHT-XXL'`).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 0 {
-		t.Fatalf("variants written before the XXL conflict = %d, want 0", n)
+		t.Fatalf("variants written before the white XXL conflict = %d, want 0", n)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku = 'MDOGS-TEE-XXL' AND product_id = $1`, other.ID).Scan(&n); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku = 'MDOGS-TEE-WHT-XXL' AND product_id = $1`, other.ID).Scan(&n); err != nil {
 		t.Fatal(err)
 	}
 	if n != 1 {
@@ -313,7 +313,7 @@ func TestCatalogSeed_BadPriceWritesNothing(t *testing.T) {
 	before := listCatalogVariants(t, srv, beforeProducts[0].ID)
 	assertTeeVariants(t, before, 9000)
 
-	const sku = "MDOGS-TEE-L"
+	const sku = "MDOGS-TEE-BLK-L"
 	for _, amount := range []string{"80,499", "80 zł", "80 PLN", "-5", "0", "0,00", "", "abc", "1.234"} {
 		t.Run(amount, func(t *testing.T) {
 			dir := copyCatalogDir(t, repoCatalogDir(t))
@@ -365,7 +365,7 @@ func TestCatalogSeed_BadPriceOnEmptyDBWritesNothing(t *testing.T) {
 	db := testutil.OpenIsolatedWithCore(t, "catalog_seed_bad_empty")
 	dir := copyCatalogDir(t, repoCatalogDir(t))
 	setCatalogAmounts(t, dir, func(rowSKU string) (string, bool) {
-		if rowSKU == "MDOGS-TEE-L" {
+		if rowSKU == "MDOGS-TEE-BLK-L" {
 			return "80,499", true
 		}
 		return "", false
@@ -413,7 +413,7 @@ func TestCatalogSeed_PriceUpdateWritesHistory(t *testing.T) {
 	before := priceHistoryCount(t, db)
 
 	setCatalogAmounts(t, dir, func(sku string) (string, bool) {
-		if sku == "MDOGS-TEE-L" {
+		if sku == "MDOGS-TEE-BLK-L" {
 			return "100,00", true
 		}
 		return "", false
@@ -433,7 +433,7 @@ func TestCatalogSeed_PriceUpdateWritesHistory(t *testing.T) {
 	page := listCatalogVariants(t, srv, products[0].ID)
 	for id, variant := range page.byID {
 		want := int64(9000)
-		if variant.SKU == "MDOGS-TEE-L" {
+		if variant.SKU == "MDOGS-TEE-BLK-L" {
 			want = 10000
 		}
 		if page.offers[id].Amount != want {
@@ -740,24 +740,23 @@ func listCatalogVariants(t *testing.T, srv *httptest.Server, productID string) c
 
 func assertTeeVariants(t *testing.T, page catalogVariantPage, netMinor int64) {
 	t.Helper()
-	want := map[string]string{
-		"MDOGS-TEE-S":   "S",
-		"MDOGS-TEE-M":   "M",
-		"MDOGS-TEE-L":   "L",
-		"MDOGS-TEE-XL":  "XL",
-		"MDOGS-TEE-XXL": "XXL",
+	type teeVariant struct{ size, colour string }
+	want := map[string]teeVariant{}
+	for _, size := range []string{"S", "M", "L", "XL", "XXL"} {
+		want["MDOGS-TEE-BLK-"+size] = teeVariant{size: size, colour: "black"}
+		want["MDOGS-TEE-WHT-"+size] = teeVariant{size: size, colour: "white"}
 	}
 	if len(page.byID) != len(want) {
 		t.Fatalf("variants = %d, want %d", len(page.byID), len(want))
 	}
 	seen := map[string]struct{}{}
 	for id, variant := range page.byID {
-		size, ok := want[variant.SKU]
+		tee, ok := want[variant.SKU]
 		if !ok {
 			t.Fatalf("unexpected sku %s", variant.SKU)
 		}
-		if variant.Attributes["size"] != size {
-			t.Fatalf("sku %s size = %#v", variant.SKU, variant.Attributes["size"])
+		if variant.Attributes["size"] != tee.size || variant.Attributes["tee_colour"] != tee.colour {
+			t.Fatalf("sku %s attributes = %#v", variant.SKU, variant.Attributes)
 		}
 		offer := page.offers[id]
 		if offer.Amount != netMinor || offer.Currency != "PLN" || offer.InStock {

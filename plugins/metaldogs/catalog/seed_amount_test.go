@@ -69,7 +69,7 @@ func writePriceCSV(t *testing.T, amount string) string {
 	w := csv.NewWriter(f)
 	if err := w.WriteAll([][]string{
 		{"sku", "currency", "amount"},
-		{"MDOGS-TEE-S", "pln", amount},
+		{"MDOGS-TEE-BLK-S", "pln", amount},
 	}); err != nil {
 		t.Fatal(err)
 	}

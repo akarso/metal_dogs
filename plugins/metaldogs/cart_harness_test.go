@@ -38,7 +38,10 @@ import (
 	"github.com/akarso/shopanda/plugins/metaldogs/testutil"
 )
 
-var teeSKUs = []string{"MDOGS-TEE-S", "MDOGS-TEE-M", "MDOGS-TEE-L", "MDOGS-TEE-XL", "MDOGS-TEE-XXL"}
+var teeSKUs = []string{
+	"MDOGS-TEE-BLK-S", "MDOGS-TEE-BLK-M", "MDOGS-TEE-BLK-L", "MDOGS-TEE-BLK-XL", "MDOGS-TEE-BLK-XXL",
+	"MDOGS-TEE-WHT-S", "MDOGS-TEE-WHT-M", "MDOGS-TEE-WHT-L", "MDOGS-TEE-WHT-XL", "MDOGS-TEE-WHT-XXL",
+}
 
 // testCustomerHeader is read only by the checkout harness. Production checkout uses the session.
 const testCustomerHeader = "X-Test-Customer-ID"

@@ -27,8 +27,8 @@ const sessionCartCookie = "shopanda_storefront_cart"
 
 func TestAddToCart_HappyPathAndAuthorization(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, srv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
 	approved, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 4)
 	before := getDesign(t, srv, approved.ID, token)
 
@@ -392,8 +392,8 @@ func getDesign(t *testing.T, srv *httptest.Server, designID, token string) httpa
 
 func TestAddToCart_FailedFirstAddLeavesNoGuestCart(t *testing.T) {
 	srv, db := newDesignCartServer(t)
-	variantM := teeVariantID(t, srv, "MDOGS-TEE-M")
-	variantL := teeVariantID(t, srv, "MDOGS-TEE-L")
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	variantL := teeVariantID(t, srv, "MDOGS-TEE-BLK-L")
 	approved, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 40)
 	draft, draftToken := insertCartDesign(t, db, domain.DesignDraft, time.Now().UTC().Add(24*time.Hour), 41)
 	before := cartRowCount(t, db)
