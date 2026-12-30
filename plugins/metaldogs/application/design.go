@@ -54,8 +54,8 @@ const (
 	DesignErrInvalidTeeColour      = "invalid_tee_colour"
 	DesignErrInvalidTransition     = "invalid_transition"
 	DesignErrConflict              = "conflict" // lost approve race that still approved (retry → idempotent)
-	// DesignErrDesignMismatch: the design does not fit the tee (409). C8: every white-tee
-	// design, since no white variant is on sale; E7 keeps the code for a colour mismatch.
+	// DesignErrDesignMismatch: the design does not fit the tee (409). E7: the variant's
+	// tee colour (read from its SKU) is not the design's, or the SKU has no colour.
 	DesignErrDesignMismatch   = "design_mismatch"
 	DesignErrTooManyRequests  = "too_many_requests"
 	DesignErrChecksumMismatch = "checksum_mismatch"

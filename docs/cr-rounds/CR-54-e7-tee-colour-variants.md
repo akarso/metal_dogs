@@ -16,4 +16,12 @@ Docs: ADR-0010 Accepted (SKU scheme in decision 5), ADR-0009 E7 note, plugin REA
 
 ## Final review
 
-Pending.
+Fresh reviewer, 2026-12-30. No critical or important findings. Pre-E7 SKUs at add, validate and checkout, pre-C8 designs, lower-case and padded SKUs, seed refusals before any write and a second seed run all hold. No other path decides sale by tee colour. Fixed:
+
+- **The seed could write a variant that never sells** (graded up from minor: an operator editing the CSV gets no error and an unsellable size). A lower-case size or another parent SKU matched the built SKU but not the pattern the sale check reads. The loader now also requires the sale check to read the row's colour back from the SKU. Test failed first.
+- **The upgrade claim had no test.** A new DB test seeds over E1-style size-only SKUs: the ten colour SKUs are added and the old five are left as they were.
+- **Stale "until E7" text** in `api.md` and one code comment.
+
+Deferred (minor):
+
+- The `disabled` refusal on create/PATCH/generate still says "tee colour not on sale yet"; "not offered yet" would fit better now that a white tee can be sold when the switch is on.

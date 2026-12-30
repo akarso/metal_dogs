@@ -922,3 +922,49 @@ func copyCatalogDir(t *testing.T, src string) string {
 	}
 	return dst
 }
+
+// A database seeded at E1 holds size-only SKUs. Seeding E7 over it adds the
+// colour SKUs and leaves the old rows as they are (create-only by SKU); the
+// sale check refuses them. Simulated by renaming the black SKUs back to E1's.
+func TestCatalogSeed_OverE1SKUs(t *testing.T) {
+	db := testutil.OpenIsolatedWithCore(t, "catalog_seed_over_e1")
+	runCatalogSeed(t, db, repoCatalogDir(t))
+	ctx := context.Background()
+	if _, err := db.ExecContext(ctx, `UPDATE variants SET sku = replace(sku, 'MDOGS-TEE-BLK-', 'MDOGS-TEE-') WHERE sku LIKE 'MDOGS-TEE-BLK-%'`); err != nil {
+		t.Fatal(err)
+	}
+	var oldIDs []string
+	rows, err := db.QueryContext(ctx, `SELECT id FROM variants WHERE sku ~ '^MDOGS-TEE-(S|M|L|XL|XXL)$' ORDER BY sku`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		oldIDs = append(oldIDs, id)
+	}
+	if err := rows.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if len(oldIDs) != 5 {
+		t.Fatalf("E1 SKUs = %d, want 5", len(oldIDs))
+	}
+
+	runCatalogSeed(t, db, repoCatalogDir(t))
+
+	var total, colour, old int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants v JOIN products p ON p.id = v.product_id WHERE p.slug = 'mdogs-tee'`).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku ~ '^MDOGS-TEE-(BLK|WHT)-'`).Scan(&colour); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE id::text = ANY(string_to_array($1, ',')) AND sku ~ '^MDOGS-TEE-(S|M|L|XL|XXL)$'`, strings.Join(oldIDs, ",")).Scan(&old); err != nil {
+		t.Fatal(err)
+	}
+	if total != 15 || colour != 10 || old != 5 {
+		t.Fatalf("variants total=%d colour=%d old=%d, want 15/10/5", total, colour, old)
+	}
+}

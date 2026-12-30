@@ -251,6 +251,10 @@ func checkTeeSKU(row productRow) *columnErr {
 	if row.sku != want {
 		return &columnErr{column: "sku", msg: fmt.Sprintf("want %q for %s %s", want, row.teeColour, row.size)}
 	}
+	// The sale check must read the same colour back, or the variant could never sell.
+	if tee, ok := domain.VariantTeeColour(row.sku); !ok || tee != row.teeColour {
+		return &columnErr{column: "sku", msg: fmt.Sprintf("%q is outside %s-<BLK|WHT>-<size> (size: capital letters and digits)", row.sku, domain.CustomTeeParentSKU)}
+	}
 	return nil
 }
 
