@@ -13,10 +13,27 @@
 
 ## Found on the way
 
-- **A cold page load is about 22 requests**, above the default rate-limit burst of 20 per address; going back to the page after the cart got `429` on the design and its pictures. The product config example now gives `/customize/` its own `rate_limit.per_route` bucket (rate 20, burst 60, auth entries kept). The O4 launch gate carries the real fix (exempt or cache the page files, see CR-46/CR-50).
+- **A cold page load is about 22 requests**, above the default rate-limit burst of 20 per address; going back to the page after the cart got `429` on the design and its pictures. The product config example now gives the page's module files under `/customize/` their own `rate_limit.per_route` bucket (rate 20, burst 60), next to the route rules from the upstream example; there are no built-in route rules, so it is merged into the operator's list. The O4 launch gate carries the real fix (exempt or cache the page files, see CR-46/CR-50).
 
 Docs: plugin README (current surface, page), `api.md` add-to-cart, storefront README smoke, local-development runbook (seed, publish, stock for the smoke), product config example, roadmap S5 and O4.
 
 ## Final review
 
-Pending.
+Fresh reviewer, 2026-12-30. No critical findings. Fixed (tests failed first):
+
+- **A long dog name made the design unbuyable.** Templates cap the dog name themselves with no upper limit, and the label field takes at most 40 characters, so a template allowing more would turn every add into `422`. The label is now cut to 40 characters.
+- **A vanished cart read as a gone design.** A "not found" from the session cart (Ensure or AddItem) was answered `404`, and the page then drops the design from the tab. It is now `503` `unavailable`: the page offers another try and keeps the design.
+- **The rate-limit example was wrong.** It said `per_route` replaces a platform list (there is none), dropped the password-reset and back-in-stock rules and `on_error: local`, and claimed to cover the whole page. It now keeps every rule from the upstream example, says to merge it, and says only the module files move.
+- **`api.md`** said "The field is private" right after the label sentences; it now names `metaldogs.design_id`, and the `503` row covers the cart case.
+
+Deferred (minor):
+
+- "Zacznij od nowa" and a template switch stay enabled while an add is in flight; the line lands but the shopper is not told.
+- Focus falls to the page after a failed add (the button was disabled); approve already refocuses.
+- The status line is re-inserted on each change, so a screen reader may miss the first message.
+- A `409 invalid_transition` that re-reads as still `approved` (replica lag) rebuilds the picker and can repeat.
+- A `429` on add shows the generic failure with no wait time.
+- A tee that is active but hidden also answers `404`, so the page says "not on sale yet".
+- The label is "Projekt" on non-Polish orders and emails.
+- No DB test of the `/cart` HTML (only the JSON API and the opt-in smoke), and the smoke matches "Projekt:" and "Burek" anywhere on the page.
+- The label field's Init error is not wrapped like the design-id one.

@@ -50,7 +50,7 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	cart, err := port.EnsureStorefrontCart(ctx, w, r, "")
 	if err != nil {
-		return "", cartPlaceErr(err)
+		return "", cartPortErr(err)
 	}
 	if cart == nil || strings.TrimSpace(cart.ID) == "" {
 		return "", cartUnavailable(nil)
@@ -79,18 +79,32 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 			discardCtx, cancel := context.WithTimeout(context.Background(), cartValidateTimeout)
 			defer cancel()
 			if derr := port.DiscardEmptyGuestCart(discardCtx, w, r, cart.ID); derr != nil {
-				return "", cartPlaceErr(fmt.Errorf("%w (also discard empty guest cart: %v)", err, derr))
+				return "", cartPortErr(fmt.Errorf("%w (also discard empty guest cart: %v)", err, derr))
 			}
 		}
-		return "", cartPlaceErr(err)
+		return "", cartPortErr(err)
 	}
 	finishGuestCookie(w, r, cart)
 	return cartPagePath, nil
 }
 
 // designLabel is the cart-line label: the design's dog name, "" when there is none.
+// A template may allow a longer name than the field takes; the label is then cut, so the line still adds.
 func designLabel(d domain.Design) string {
-	return domain.NormalizeText(d.Texts["dog_name"])
+	name := []rune(domain.NormalizeText(d.Texts["dog_name"]))
+	if len(name) > designLabelMaxRunes {
+		name = name[:designLabelMaxRunes]
+	}
+	return strings.TrimSpace(string(name))
+}
+
+// cartPortErr maps a cart port failure. A missing cart is not a missing design, so it is unavailable
+// (the page offers another try) rather than not_found (the page drops the design).
+func cartPortErr(err error) error {
+	if pluginsdk.IsNotFound(err) {
+		return cartUnavailable(err)
+	}
+	return cartPlaceErr(err)
 }
 
 // findTeeVariant looks the variant up; it is non-nil when the class is ProductSlugMatch.

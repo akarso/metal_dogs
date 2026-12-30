@@ -83,7 +83,7 @@ set_env SHOPANDA_PLUGINS_METALDOGS_ENABLED true
 #   MD_E2E_BASE_URL=http://localhost:<port> MD_E2E_PREVIEW_TOKEN=<token> node storefront/e2e/smoke.mjs
 # (headless Chrome; creates designs in that database; see storefront/README.md).
 # The S5 cart step needs the storefront on (SHOPANDA_FRONTEND_ENABLED=true), the
-# /customize/ rate_limit.per_route bucket from configs/config.example.product.yaml, and
+# /customize/ rate_limit.per_route entry from configs/config.example.product.yaml, and
 # the tee on sale in this local database only (never on a shared one):
 #   ./app metaldogs:catalog-seed -dir plugins/metaldogs/catalog
 #   psql ... -c "UPDATE products SET status='active' WHERE slug='mdogs-tee';"

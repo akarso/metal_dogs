@@ -6,9 +6,12 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/pluginwrite"
@@ -444,5 +447,39 @@ func TestPlace_NoDogNameNoLabel(t *testing.T) {
 		if len(cart.lastOpts.Extensions) != 1 || cart.lastOpts.Extensions[0].Code != ports.DesignIDFieldCode {
 			t.Fatalf("name %q: extensions = %+v", name, cart.lastOpts.Extensions)
 		}
+	}
+}
+
+// A dog name past the label field's 40 characters must not make the design unbuyable.
+func TestPlace_LongDogNameLabelCutToFieldLimit(t *testing.T) {
+	cart := &qtyCart{}
+	p := New()
+	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	name := "Łaciatek " + "Żółwik Zbyszek Kazimierz Wielki Długi" // 45 runes
+	design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": name}}
+	if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+		t.Fatal(err)
+	}
+	var label string
+	for _, ext := range cart.lastOpts.Extensions {
+		if ext.Code == ports.DesignLabelFieldCode {
+			label, _ = ext.Value.(string)
+		}
+	}
+	re := regexp.MustCompile(designLabelPattern)
+	if !re.MatchString(label) || label != strings.TrimSpace(label) || !strings.HasPrefix(name, label) {
+		t.Fatalf("label %q (%d runes) does not fit %s", label, utf8.RuneCountInString(label), designLabelPattern)
+	}
+}
+
+// A cart that vanished is not a gone design: the page must not drop the shopper's design.
+func TestPlace_CartNotFoundIsUnavailable(t *testing.T) {
+	cart := &qtyCart{addErr: apperror.NotFound("cart not found")}
+	p := New()
+	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+	var de *application.DesignError
+	if !errors.As(err, &de) || de.Code != application.DesignErrUnavailable {
+		t.Fatalf("err=%v", err)
 	}
 }
