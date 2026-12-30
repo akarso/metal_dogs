@@ -66,13 +66,14 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		}
 		return "", &application.DesignError{Code: application.DesignErrConflict, Message: "conflict"}
 	}
-	writeCtx := p.host.WithPluginWrite(ctx, PluginName, ports.DesignIDFieldCode)
+	extensions := []pluginsdk.CartExtensionValue{{Code: ports.DesignIDFieldCode, Value: designID}}
+	if label := designLabel(design); label != "" {
+		extensions = append(extensions, pluginsdk.CartExtensionValue{Code: ports.DesignLabelFieldCode, Value: label})
+	}
+	writeCtx := p.host.WithPluginWrite(ctx, PluginName, ports.DesignIDFieldCode, ports.DesignLabelFieldCode)
 	if err := port.AddItem(writeCtx, cart.ID, cart.CustomerID, variantID, 1, pluginsdk.CartAddItemOpts{
-		Extensions: []pluginsdk.CartExtensionValue{{
-			Code:  ports.DesignIDFieldCode,
-			Value: designID,
-		}},
-		UpdatedBy: cartLineActor(cart.CustomerID),
+		Extensions: extensions,
+		UpdatedBy:  cartLineActor(cart.CustomerID),
 	}); err != nil {
 		if len(cart.Items) == 0 && strings.TrimSpace(cart.CustomerID) == "" {
 			discardCtx, cancel := context.WithTimeout(context.Background(), cartValidateTimeout)
@@ -85,6 +86,11 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	finishGuestCookie(w, r, cart)
 	return cartPagePath, nil
+}
+
+// designLabel is the cart-line label: the design's dog name, "" when there is none.
+func designLabel(d domain.Design) string {
+	return domain.NormalizeText(d.Texts["dog_name"])
 }
 
 // findTeeVariant looks the variant up; it is non-nil when the class is ProductSlugMatch.

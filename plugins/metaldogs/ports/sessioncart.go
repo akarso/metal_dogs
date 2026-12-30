@@ -3,6 +3,10 @@ package ports
 // DesignIDFieldCode is the cart-line extension written only by the add-to-cart route.
 const DesignIDFieldCode = "metaldogs.design_id"
 
+// DesignLabelFieldCode is the cart-line field with the design's dog name (S5): public, so the
+// cart page, order pages and email show it ("Projekt: Burek"). Written with the design id.
+const DesignLabelFieldCode = "metaldogs.design_label"
+
 // Cart-validation issue codes. Level stays empty so a reported issue blocks that line.
 const (
 	DesignRequiredCode    = "metaldogs.design_required"

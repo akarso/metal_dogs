@@ -409,3 +409,40 @@ func TestPlace_TeeColourMustMatchVariant(t *testing.T) {
 		})
 	}
 }
+
+func TestPlace_WritesDesignLabel(t *testing.T) {
+	cart := &qtyCart{}
+	host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	p := New()
+	p.host = host
+	design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": "Burek", "bottom_title": "Szef"}}
+	if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, ext := range cart.lastOpts.Extensions {
+		got[ext.Code] = ext.Value
+	}
+	if len(got) != 2 || got[ports.DesignIDFieldCode] != "design-a" || got[ports.DesignLabelFieldCode] != "Burek" {
+		t.Fatalf("extensions = %+v", cart.lastOpts.Extensions)
+	}
+	if who, ok := pluginwrite.For(cart.addCtx, ports.DesignLabelFieldCode); !ok || who != PluginName {
+		t.Fatalf("AddItem label grant = %q ok=%v", who, ok)
+	}
+}
+
+func TestPlace_NoDogNameNoLabel(t *testing.T) {
+	for _, name := range []string{"", "   "} {
+		cart := &qtyCart{}
+		host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+		p := New()
+		p.host = host
+		design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": name}}
+		if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+			t.Fatal(err)
+		}
+		if len(cart.lastOpts.Extensions) != 1 || cart.lastOpts.Extensions[0].Code != ports.DesignIDFieldCode {
+			t.Fatalf("name %q: extensions = %+v", name, cart.lastOpts.Extensions)
+		}
+	}
+}

@@ -603,3 +603,32 @@ func TestAddToCart_WhiteDesignSellsWithWhiteTeeSwitchOff(t *testing.T) {
 		t.Fatalf("cart=%q: white design not on the white line", cartID)
 	}
 }
+
+// S5: the cart line carries the dog's name as a public field ("Projekt: Burek"); the
+// design id stays private.
+func TestAddToCart_DesignLabelOnCartLine(t *testing.T) {
+	srv, db := newDesignCartServer(t)
+	variantM := teeVariantID(t, srv, "MDOGS-TEE-BLK-M")
+	design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 12)
+	if _, err := db.Exec(`UPDATE metaldogs_designs SET texts = '{"dog_name":"Burek"}' WHERE id = $1`, design.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, body, cookies := addDesignToCart(t, srv, design.ID, token, variantM, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	cartID := cookieValue(cookies, sessionCartCookie)
+	status, raw := cartDo(t, srv, http.MethodGet, "/api/v1/carts/"+cartID, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get cart: status=%d body=%s", status, raw)
+	}
+	text := string(raw)
+	for _, want := range []string{`"metaldogs.design_label"`, `"Projekt"`, `"Burek"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("cart body lacks %s: %s", want, text)
+		}
+	}
+	if strings.Contains(text, design.ID) || strings.Contains(text, "metaldogs.design_id") {
+		t.Fatalf("cart body shows the design id: %s", text)
+	}
+}
