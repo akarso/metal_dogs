@@ -2,6 +2,7 @@ package domain
 
 import (
 	"fmt"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -65,6 +66,46 @@ func EffectiveInk(stored string) string {
 // would refuse is an *ErrInvalidTeeColour (reason unknown), never a silent "".
 func InkForStoredTee(stored string) (string, error) {
 	return InkFor(EffectiveTeeColour(stored))
+}
+
+// CustomTeeParentSKU is the parent SKU of the custom tee (E1 seed).
+const CustomTeeParentSKU = "MDOGS-TEE"
+
+// Tee colour codes in a variant SKU (E7): <parent>-<code>-<size>.
+const (
+	teeSKUCodeBlack = "BLK"
+	teeSKUCodeWhite = "WHT"
+)
+
+var teeVariantSKU = regexp.MustCompile(`^` + CustomTeeParentSKU + `-(` + teeSKUCodeBlack + `|` + teeSKUCodeWhite + `)-[A-Z0-9]+$`)
+
+// VariantTeeColour reads the tee colour of a custom-tee variant from its SKU.
+// The catalog port has no variant attributes, so the SKU carries the colour.
+// A SKU outside the scheme (a pre-E7 size-only SKU, a renamed one) has none.
+func VariantTeeColour(sku string) (string, bool) {
+	m := teeVariantSKU.FindStringSubmatch(sku)
+	if m == nil {
+		return "", false
+	}
+	if m[1] == teeSKUCodeWhite {
+		return TeeWhite, true
+	}
+	return TeeBlack, true
+}
+
+// TeeSKU builds a variant SKU: parent, colour code, size.
+func TeeSKU(parentSKU, tee, size string) (string, error) {
+	var code string
+	switch tee {
+	case TeeBlack:
+		code = teeSKUCodeBlack
+	case TeeWhite:
+		code = teeSKUCodeWhite
+	default:
+		_, err := InkFor(tee)
+		return "", err
+	}
+	return parentSKU + "-" + code + "-" + size, nil
 }
 
 // TeeColourOnSale reports whether a design with this stored tee colour can be
