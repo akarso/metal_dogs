@@ -30,14 +30,26 @@ Deferred (minor):
 
 No blockers. Acted on:
 
-- **The upgrade step could not be done.** Variants have no status and the admin cannot delete one, so "archive them" was impossible. The README now gives one SQL delete. `TestCatalogSeed_OverE1SKUs` builds real E1 rows (size only, E1 names), seeds E7 over them, checks the five are left alone and carry no readable colour, then runs that statement verbatim: ten variants remain, priced and stocked.
+- **The upgrade step could not be done.** Variants have no status and the admin cannot delete one, so "archive them" was impossible. The README now gives one SQL delete (extended in round 3). `TestCatalogSeed_OverE1SKUs` builds real E1 rows (size only, E1 names), seeds E7 over them, checks the five are left alone and carry no readable colour, then runs that statement verbatim: ten variants remain, priced and stocked.
 - **`white_tee_enabled` no longer stops a sale.** Kept as decided in the design, and the comment, README, runbook and config example now say so plainly: it stops new white designs, and a white design made while it was on can still be approved and bought. `TestAddToCart_WhiteDesignSellsWithWhiteTeeSwitchOff` pins it.
 - **Colour in two places.** ADR-0010 and the README now say the SKU is the only source; the attribute is display only, and S5 must filter with the SKU rule. A later seed run fails if the attribute was edited in the admin.
 - **Seed errors name the right column:** `parent_sku` for another parent, `size` for a size outside capital letters and digits. Tests failed first.
 - **`TeeSKU` refuses any colour it does not know** itself, instead of borrowing `InkFor`'s answer.
-- **A SKU with no colour says so:** "variant has no tee colour" (code still `design_mismatch`), at add, validate and checkout. Tests failed first.
+- **A SKU with no colour says so:** "variant has no tee colour" (code still `design_mismatch`) at add and in `cart.validate`. Tests failed first. (Checkout: see round 3.)
 - **`Place` takes the design**, not three loose strings.
 - **Polish variant names:** `Czarna S` … `Biała XXL`. Variants are create-only, so this had to change before anything is seeded with E7.
 - **The core and B2B failures** seen with `SHOPANDA_TEST_DSN` set during `unit.sh` also fail on `main` (b2b groups and pricing, six `internal/interfaces/http` refund and late-payment tests). They pass when run alone, so they look like tests sharing one database when run together. This branch does not touch those packages.
 
 Not changed: the loader is now tee-only (a second garment is X2 and will change the loader and the pattern together); `Place` still takes the colour from the caller, which loads the design itself, and `cart.validate` re-reads it.
+
+## Review round 3 (pasted review, 2026-12-30)
+
+No blockers. Acted on:
+
+- **Checkout dropped the new message** (round 2 overstated it). The client refusal keeps only codes (contract unchanged); the `metaldogs.checkout.design_refused` log now has `reasons`, one sale-check message per line, so support can tell a SKU with no colour from a real colour mismatch. Test failed first.
+- **The cleanup left cart lines behind.** The upgrade SQL is now one transaction that deletes cart lines on the five variants first, and the README says the variant delete should report 5 rows. The test puts an E1 line and a colour line in a cart; only the E1 line goes.
+- **README and test SQL are now checked against each other:** the test fails when the README block differs from its constant (it did, before the README was updated).
+- **README notes:** names are create-only and not compared, so a database seeded from an earlier E7 commit keeps the English names; an admin edit of `tee_colour` fails the next seed, prices included.
+- **`TeeLineRefusal`** returns only the message ("" = fits). The size rule lives once, in `domain.ValidTeeSize`.
+
+The white-tee switch stays as decided: it stops new white designs and does not stop a sale. Rollback (switch on, then off) leaves white designs already made buyable until they expire. No production database has had the switch on.

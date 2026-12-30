@@ -45,7 +45,7 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		return "", &application.DesignError{Code: application.DesignErrUnprocessable, Message: "product is not available"}
 	}
 	// Refused before the cart is touched; cart.validate refuses the same (design_mismatch).
-	if msg, ok := domain.TeeLineProblem(variant.SKU, design.TeeColour); !ok {
+	if msg := domain.TeeLineRefusal(variant.SKU, design.TeeColour); msg != "" {
 		return "", &application.DesignError{Code: application.DesignErrDesignMismatch, Message: msg}
 	}
 	cart, err := port.EnsureStorefrontCart(ctx, w, r, "")

@@ -77,7 +77,18 @@ const (
 	teeSKUCodeWhite = "WHT"
 )
 
-var teeVariantSKU = regexp.MustCompile(`^` + CustomTeeParentSKU + `-(` + teeSKUCodeBlack + `|` + teeSKUCodeWhite + `)-[A-Z0-9]+$`)
+// teeSizePattern is a size in a variant SKU: capital letters and digits.
+const teeSizePattern = `[A-Z0-9]+`
+
+var (
+	teeVariantSKU = regexp.MustCompile(`^` + CustomTeeParentSKU + `-(` + teeSKUCodeBlack + `|` + teeSKUCodeWhite + `)-` + teeSizePattern + `$`)
+	teeSize       = regexp.MustCompile(`^` + teeSizePattern + `$`)
+)
+
+// ValidTeeSize reports whether size can stand in a variant SKU the sale check reads.
+func ValidTeeSize(size string) bool {
+	return teeSize.MatchString(size)
+}
 
 // VariantTeeColour reads the tee colour of a custom-tee variant from its SKU.
 // The catalog port has no variant attributes, so the SKU carries the colour.
@@ -99,19 +110,19 @@ const (
 	TeeNoColourMessage = "variant has no tee colour"
 )
 
-// TeeLineProblem says why a design with this stored tee colour does not fit the
-// variant with this SKU, or ok when it does. A SKU with no readable colour (a
-// pre-E7 size-only SKU, one renamed in admin) never fits; a design from before
-// C8 is a black tee.
-func TeeLineProblem(variantSKU, storedTee string) (message string, ok bool) {
+// TeeLineRefusal is why a design with this stored tee colour does not fit the
+// variant with this SKU; "" when it fits. A SKU with no readable colour (a pre-E7
+// size-only SKU, one renamed in admin) never fits; a design from before C8 is a
+// black tee.
+func TeeLineRefusal(variantSKU, storedTee string) string {
 	tee, readable := VariantTeeColour(variantSKU)
 	if !readable {
-		return TeeNoColourMessage, false
+		return TeeNoColourMessage
 	}
 	if tee != EffectiveTeeColour(storedTee) {
-		return TeeMismatchMessage, false
+		return TeeMismatchMessage
 	}
-	return "", true
+	return ""
 }
 
 // TeeSKU builds a variant SKU: parent, colour code, size.

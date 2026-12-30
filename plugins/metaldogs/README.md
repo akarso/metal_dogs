@@ -205,7 +205,7 @@ Data files in [`catalog/`](catalog/):
 
 | File | Role |
 | --- | --- |
-| `products.csv` | One product, ten rows: tee colour × size (E7). Name "Metal Dogs custom tee", slug `mdogs-tee`, parent SKU `MDOGS-TEE`, type `configurable`, status `draft`. Columns `size` (S, M, L, XL, XXL) and `tee_colour` (`black`, `white`) are the variant attributes `size` and `tee_colour`. Variant SKUs are `<parent_sku>-<BLK\|WHT>-<size>`: `MDOGS-TEE-BLK-S` … `MDOGS-TEE-WHT-XXL`; variant names `Czarna S` … `Biała XXL` (shown in the cart, order emails and account pages; create-only, so a later name change is an admin edit). |
+| `products.csv` | One product, ten rows: tee colour × size (E7). Name "Metal Dogs custom tee", slug `mdogs-tee`, parent SKU `MDOGS-TEE`, type `configurable`, status `draft`. Columns `size` (S, M, L, XL, XXL) and `tee_colour` (`black`, `white`) are the variant attributes `size` and `tee_colour`. Variant SKUs are `<parent_sku>-<BLK\|WHT>-<size>`: `MDOGS-TEE-BLK-S` … `MDOGS-TEE-WHT-XXL`; variant names `Czarna S` … `Biała XXL` (shown in the cart, order emails and account pages). Names are create-only and the seed does not compare them: a database seeded from an earlier E7 commit keeps `Black S` … `White XXL`; rename them in the admin. |
 | `prices.csv` | One net price per SKU, currency `PLN`, no store. Placeholder `80,49`, marked placeholder in the `note` column. |
 | `stock.csv` | Quantity `0` for every SKU. |
 
@@ -216,14 +216,21 @@ The SKU carries the tee colour. `CatalogPort.FindVariants` returns no variant at
 **Upgrading from the E1 seed.** E1 created five size-only SKUs (`MDOGS-TEE-S` … `MDOGS-TEE-XXL`). Seeding is create-only by SKU, so the run adds the ten new variants and leaves those five alone. They have no colour in their SKU and every line on them is refused ("variant has no tee colour"). Shopanda cannot archive or delete a single variant (variants have no status, and the admin only creates and updates them; archiving the product would take the whole tee off sale). Delete them once in SQL, after the E7 seed and before launch:
 
 ```sql
+BEGIN;
+DELETE FROM cart_items
+WHERE variant_id IN (
+  SELECT v.id FROM variants v JOIN products p ON p.id = v.product_id
+  WHERE p.slug = 'mdogs-tee'
+    AND v.sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL'));
 DELETE FROM variants
 WHERE product_id = (SELECT id FROM products WHERE slug = 'mdogs-tee')
   AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');
+COMMIT;
 ```
 
-Their stock, prices, price history and reservations go with them (`ON DELETE CASCADE`). Cart and order lines keep only the bare variant id; those variants were never on sale (draft, stock 0). `TestCatalogSeed_OverE1SKUs` runs this statement verbatim.
+The second `DELETE` should report 5 rows; any other count means the database is not in the E1 state, so roll back and look. Cart lines have no foreign key to variants, so the first `DELETE` removes lines on those five (only a dev database where the tee was activated can have any). Their stock, prices, price history, reservations and configurable bindings go with the variants (`ON DELETE CASCADE`). Order lines keep only the bare variant id; those variants were never on sale (draft, stock 0). `TestCatalogSeed_OverE1SKUs` runs this block verbatim and fails if it differs from the README.
 
-**One reader of a variant's colour.** The SKU is the only source the plugin trusts: add-to-cart, `cart.validate` and checkout read the colour with `domain.VariantTeeColour`. The `tee_colour` attribute is for display and for the storefront variant list; editing it in the admin changes nothing at sale, and the next seed run fails on the difference (the seed asserts stored attributes). Anything that offers or filters variants by colour (the S5 size picker) must use the same SKU rule, so a variant whose attribute and SKU disagree, or that has no colour, is not offered.
+**One reader of a variant's colour.** The SKU is the only source the plugin trusts: add-to-cart, `cart.validate` and checkout read the colour with `domain.VariantTeeColour`. The `tee_colour` attribute is for display and for the storefront variant list; editing it in the admin changes nothing at sale, and the next seed run fails on the difference (the seed asserts stored attributes). That failure rolls back the whole batch, price updates included, so put the attribute back before seeding. Anything that offers or filters variants by colour (the S5 size picker) must use the same SKU rule, so a variant whose attribute and SKU disagree, or that has no colour, is not offered.
 
 `parent_sku` is stored on the product in that same insert. Attributes are create-only. A later run does not add a missing `parent_sku` and does not change a different stored value. Either case fails the run and rolls the batch back. The error includes the stored value and the requested value (`stored=<missing>` when the attribute is absent).
 

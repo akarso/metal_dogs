@@ -128,6 +128,9 @@ func TestCheckout_DesignSale(t *testing.T) {
 		status, body := postCheckout(t, enabled, cartID)
 		assertDesignRefused(t, status, body, refusedLine{VariantID: variantM, Code: "design_mismatch"})
 		assertSaleUnchanged(t, db, before, variantM)
+		if got := refusalReasons(t, saleLog, cartID); !sameStrings(got, []string{"tee colour does not match the design"}) {
+			t.Fatalf("reasons=%v", got)
+		}
 	})
 
 	t.Run("white design on white tee", func(t *testing.T) {
@@ -154,6 +157,10 @@ func TestCheckout_DesignSale(t *testing.T) {
 		status, body := postCheckout(t, enabled, cartID)
 		assertDesignRefused(t, status, body, refusedLine{VariantID: variantM, Code: "design_mismatch"})
 		assertSaleUnchanged(t, db, before, variantM)
+		// Support tells this apart from a real colour mismatch in the log.
+		if got := refusalReasons(t, saleLog, cartID); !sameStrings(got, []string{"variant has no tee colour"}) {
+			t.Fatalf("reasons=%v", got)
+		}
 	})
 
 	t.Run("missing design id", func(t *testing.T) {
@@ -461,6 +468,25 @@ func assertRefusalLogged(t *testing.T, buf *bytes.Buffer, cartID string, variant
 	if matched != 1 {
 		t.Fatalf("refusal log lines for %s = %d\n%s", cartID, matched, buf.String())
 	}
+}
+
+// refusalReasons is the "reasons" list of the one refusal log line for cartID.
+func refusalReasons(t *testing.T, buf *bytes.Buffer, cartID string) []string {
+	t.Helper()
+	for _, line := range strings.Split(buf.String(), "\n") {
+		if !strings.Contains(line, "metaldogs.checkout.design_refused") || !strings.Contains(line, cartID) {
+			continue
+		}
+		var entry struct {
+			Context map[string]any `json:"context"`
+		}
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line: %v %s", err, line)
+		}
+		return stringList(t, entry.Context["reasons"])
+	}
+	t.Fatalf("no refusal log line for %s", cartID)
+	return nil
 }
 
 func stringList(t *testing.T, raw any) []string {

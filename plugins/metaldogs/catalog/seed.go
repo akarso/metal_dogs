@@ -7,7 +7,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 
@@ -242,8 +241,6 @@ func loadProducts(path string) ([]productRow, error) {
 
 type columnErr struct{ column, msg string }
 
-var teeSize = regexp.MustCompile(`^[A-Z0-9]+$`)
-
 // checkTeeSKU keeps the SKU in the E7 scheme: the plugin reads the tee colour
 // back from the SKU (the catalog port has no variant attributes), so a row the
 // sale check could not read back would never sell.
@@ -251,7 +248,7 @@ func checkTeeSKU(row productRow) *columnErr {
 	if row.parentSKU != domain.CustomTeeParentSKU {
 		return &columnErr{column: "parent_sku", msg: fmt.Sprintf("want %s", domain.CustomTeeParentSKU)}
 	}
-	if !teeSize.MatchString(row.size) {
+	if !domain.ValidTeeSize(row.size) {
 		return &columnErr{column: "size", msg: fmt.Sprintf("want capital letters and digits, got %q", row.size)}
 	}
 	want, err := domain.TeeSKU(row.parentSKU, row.teeColour, row.size)

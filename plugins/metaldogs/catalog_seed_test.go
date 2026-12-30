@@ -930,10 +930,17 @@ func copyCatalogDir(t *testing.T, src string) string {
 }
 
 // e1CleanupSQL is the upgrade step in plugins/metaldogs/README.md (Catalog, Upgrading
-// from the E1 seed), verbatim. Keep the two in step.
-const e1CleanupSQL = `DELETE FROM variants
+// from the E1 seed), verbatim; TestCatalogSeed_OverE1SKUs fails if the README differs.
+const e1CleanupSQL = `BEGIN;
+DELETE FROM cart_items
+WHERE variant_id IN (
+  SELECT v.id FROM variants v JOIN products p ON p.id = v.product_id
+  WHERE p.slug = 'mdogs-tee'
+    AND v.sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL'));
+DELETE FROM variants
 WHERE product_id = (SELECT id FROM products WHERE slug = 'mdogs-tee')
-  AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');`
+  AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');
+COMMIT;`
 
 // A database seeded at E1 holds five size-only variants (attribute size only,
 // names S … XXL). Seeding E7 over it adds the ten colour variants and leaves the
@@ -999,8 +1006,36 @@ func TestCatalogSeed_OverE1SKUs(t *testing.T) {
 		}
 	}
 
+	readme, err := os.ReadFile(filepath.Join(filepath.Dir(repoCatalogDir(t)), "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(readme), "```sql\n"+e1CleanupSQL+"\n```") {
+		t.Fatal("plugins/metaldogs/README.md upgrade SQL differs from e1CleanupSQL")
+	}
+	// A dev cart that held an E1 variant, and one on a colour variant.
+	cartID := id.New()
+	if _, err := db.ExecContext(ctx, `INSERT INTO carts (id, currency) VALUES ($1, 'PLN')`, cartID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO cart_items (cart_id, variant_id, quantity, currency)
+		SELECT $1, id, 1, 'PLN' FROM variants WHERE product_id = $2 AND sku IN ('MDOGS-TEE-M', 'MDOGS-TEE-BLK-M')`, cartID, productID); err != nil {
+		t.Fatal(err)
+	}
+
 	if _, err := db.ExecContext(ctx, e1CleanupSQL); err != nil {
 		t.Fatal(err)
+	}
+	var lines int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM cart_items ci JOIN variants v ON v.id = ci.variant_id WHERE ci.cart_id = $1 AND v.sku = 'MDOGS-TEE-BLK-M'`, cartID).Scan(&lines); err != nil {
+		t.Fatal(err)
+	}
+	var all int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM cart_items WHERE cart_id = $1`, cartID).Scan(&all); err != nil {
+		t.Fatal(err)
+	}
+	if lines != 1 || all != 1 {
+		t.Fatalf("cart lines after cleanup: colour=%d all=%d, want 1/1", lines, all)
 	}
 	var left, stocked int
 	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE product_id = $1 AND sku ~ '^MDOGS-TEE-(BLK|WHT)-'`, productID).Scan(&left); err != nil {

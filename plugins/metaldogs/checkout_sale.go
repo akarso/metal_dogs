@@ -92,9 +92,11 @@ func (s *designCheckoutStep) Execute(ctx context.Context, cctx extapi.CheckoutCo
 		now = p.designs.Clock.Now().UTC()
 	}
 	var lines []interface{}
+	var reasons []string // per line, log only: the client sees codes
 	for _, item := range cart.Items {
 		if _, ok := unknown[item.VariantID]; ok {
 			lines = append(lines, refusalLine(item.VariantID, clientIssueCode(ports.ProductUnavailableCode)))
+			reasons = append(reasons, productUnavailableIssue(item.VariantID).Message)
 			continue
 		}
 		if _, ok := tees[item.VariantID]; !ok {
@@ -117,12 +119,13 @@ func (s *designCheckoutStep) Execute(ctx context.Context, cctx extapi.CheckoutCo
 			VariantSKU: variantSKU(found, item.VariantID),
 		}); blocked {
 			lines = append(lines, refusalLine(item.VariantID, clientIssueCode(issue.Code)))
+			reasons = append(reasons, issue.Message)
 		}
 	}
 	if len(lines) == 0 {
 		return nil
 	}
-	logDesignRefusal(p, cartID, lines)
+	logDesignRefusal(p, cartID, lines, reasons)
 	return pluginsdk.ValidationError(designUnavailableMessage,
 		pluginsdk.WithClientCode(designUnavailableCode),
 		pluginsdk.WithDetails(map[string]interface{}{
@@ -143,7 +146,9 @@ func clientIssueCode(code string) string {
 	return strings.TrimPrefix(code, "metaldogs.")
 }
 
-func logDesignRefusal(p *Plugin, cartID string, lines []interface{}) {
+// reasons are the lines' sale-check messages, in order. They tell apart cases that share
+// a code (a colour mismatch and a SKU with no colour are both design_mismatch).
+func logDesignRefusal(p *Plugin, cartID string, lines []interface{}, reasons []string) {
 	log := checkoutLogger(p)
 	if log == nil {
 		return
@@ -164,6 +169,7 @@ func logDesignRefusal(p *Plugin, cartID string, lines []interface{}) {
 		"cart_id":     cartID,
 		"variant_ids": variantIDs,
 		"codes":       codes,
+		"reasons":     reasons,
 	})
 }
 
