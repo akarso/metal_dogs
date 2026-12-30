@@ -111,7 +111,7 @@ func (p *Plugin) onCartValidate(hctx *extapi.HookContext) error {
 				return err
 			}
 		}
-		issue, blocked := designCartIssue(now, item.VariantID, designID, present, foundDesign, known)
+		issue, blocked := designCartIssue(now, item.VariantID, variantSKU(found, item.VariantID), designID, present, foundDesign, known)
 		if blocked {
 			hctx.AppendValidationError(issue)
 		}
@@ -143,6 +143,14 @@ func splitTeeLines(items []extapi.CartLineView, found map[string]*extapi.Catalog
 		}
 	}
 	return match, unknown
+}
+
+// variantSKU is the SKU of a looked-up variant, "" when it was not found.
+func variantSKU(found map[string]*extapi.CatalogVariant, variantID string) string {
+	if v := found[variantID]; v != nil {
+		return v.SKU
+	}
+	return ""
 }
 
 func productUnavailableIssue(variantID string) extapi.CartValidationIssue {
@@ -205,9 +213,9 @@ func lineDesignID(line extapi.CartLineView) (string, bool) {
 	return "", false
 }
 
-func designCartIssue(now time.Time, variantID, designID string, present bool, d domain.Design, found bool) (extapi.CartValidationIssue, bool) {
+func designCartIssue(now time.Time, variantID, sku, designID string, present bool, d domain.Design, found bool) (extapi.CartValidationIssue, bool) {
 	issue, blocked := validateDesignLine(designLineInput{
-		Now: now, DesignID: designID, Present: present, Design: d, Found: found,
+		Now: now, DesignID: designID, Present: present, Design: d, Found: found, VariantSKU: sku,
 	})
 	if !blocked {
 		return extapi.CartValidationIssue{}, false

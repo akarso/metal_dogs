@@ -115,14 +115,27 @@ func TestCheckout_DesignSale(t *testing.T) {
 		refuseStatus(t, db, enabled, variantM, "preview_ready", "design_not_approved", 7)
 	})
 
-	// C8: no white tee variant is on sale until E7. A line whose design turned white
-	// (here behind the API) is refused; details.lines names the case.
-	t.Run("white tee", func(t *testing.T) {
+	// E7: the variant's tee colour must match the design's. A line whose design turned
+	// white (here behind the API) on a black tee is refused; details.lines names the case.
+	t.Run("white design on black tee", func(t *testing.T) {
 		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 60)
 		cartID := addDesignLine(t, enabled, design.ID, token, variantM)
 		if _, err := db.ExecContext(context.Background(), `UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, design.ID); err != nil {
 			t.Fatal(err)
 		}
+		before := takeSaleSnap(t, db, variantM)
+		status, body := postCheckout(t, enabled, cartID)
+		assertDesignRefused(t, status, body, refusedLine{VariantID: variantM, Code: "design_mismatch"})
+		assertSaleUnchanged(t, db, before, variantM)
+	})
+
+	// A SKU outside the E7 scheme (a pre-E7 size-only SKU, or one renamed in admin)
+	// has no tee colour and is refused, not read as black.
+	t.Run("sku without colour", func(t *testing.T) {
+		design, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 61)
+		cartID := addDesignLine(t, enabled, design.ID, token, variantM)
+		renameVariantSKU(t, db, variantM, "MDOGS-TEE-M")
+		defer renameVariantSKU(t, db, variantM, "MDOGS-TEE-BLK-M")
 		before := takeSaleSnap(t, db, variantM)
 		status, body := postCheckout(t, enabled, cartID)
 		assertDesignRefused(t, status, body, refusedLine{VariantID: variantM, Code: "design_mismatch"})
@@ -572,5 +585,12 @@ func assertSaleUnchanged(t *testing.T, db *sql.DB, before saleSnap, variantIDs .
 		if after.stock[id] != before.stock[id] || after.reserved[id] != before.reserved[id] {
 			t.Fatalf("variant %s stock %d reserved %d, want stock %d reserved %d", id, after.stock[id], after.reserved[id], before.stock[id], before.reserved[id])
 		}
+	}
+}
+
+func renameVariantSKU(t *testing.T, db *sql.DB, variantID, sku string) {
+	t.Helper()
+	if _, err := db.ExecContext(context.Background(), `UPDATE variants SET sku = $1 WHERE id = $2`, sku, variantID); err != nil {
+		t.Fatal(err)
 	}
 }

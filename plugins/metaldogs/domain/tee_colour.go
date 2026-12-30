@@ -93,6 +93,17 @@ func VariantTeeColour(sku string) (string, bool) {
 	return TeeBlack, true
 }
 
+// TeeMismatchMessage is the refusal text when a variant's tee colour is not the design's.
+const TeeMismatchMessage = "tee colour does not match the design"
+
+// TeeColourMatches reports whether a design with this stored tee colour fits the
+// variant with this SKU. A SKU with no readable colour never fits (fail closed);
+// a design from before C8 is a black tee.
+func TeeColourMatches(variantSKU, storedTee string) bool {
+	tee, ok := VariantTeeColour(variantSKU)
+	return ok && tee == EffectiveTeeColour(storedTee)
+}
+
 // TeeSKU builds a variant SKU: parent, colour code, size.
 func TeeSKU(parentSKU, tee, size string) (string, error) {
 	var code string

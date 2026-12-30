@@ -114,6 +114,7 @@ func (s *designCheckoutStep) Execute(ctx context.Context, cctx extapi.CheckoutCo
 		}
 		if issue, blocked := validateDesignLine(designLineInput{
 			Now: now, DesignID: designID, Present: present, Design: foundDesign, Found: known,
+			VariantSKU: variantSKU(found, item.VariantID),
 		}); blocked {
 			lines = append(lines, refusalLine(item.VariantID, clientIssueCode(issue.Code)))
 		}

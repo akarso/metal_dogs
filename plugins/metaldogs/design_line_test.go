@@ -11,11 +11,17 @@ import (
 func TestValidateDesignLine(t *testing.T) {
 	now := time.Date(2026, 11, 16, 12, 0, 0, 0, time.UTC)
 	approved := domain.Design{Status: domain.DesignApproved, ExpiresAt: now.Add(time.Hour)}
+	const (
+		blackM   = "MDOGS-TEE-BLK-M"
+		whiteM   = "MDOGS-TEE-WHT-M"
+		mismatch = "tee colour does not match the design"
+	)
 
 	cases := []struct {
 		name    string
 		id      string
 		present bool
+		sku     string // "" = black M; "-" = no SKU
 		design  domain.Design
 		found   bool
 		code    string
@@ -32,15 +38,29 @@ func TestValidateDesignLine(t *testing.T) {
 		{name: "expired status", id: "design-a", present: true, design: domain.Design{Status: domain.DesignExpired, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignExpiredCode, message: "design has expired"},
 		{name: "expired clock", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, ExpiresAt: now.Add(-time.Minute)}, found: true, code: ports.DesignExpiredCode, message: "design has expired"},
 		{name: "unknown", id: "design-a", present: true, found: false, code: ports.DesignNotFoundCode, message: "design not found"},
-		// Every tee variant on sale is black until E7: a white-tee design must not reach a black tee.
-		{name: "black tee", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeBlack, ExpiresAt: now.Add(time.Hour)}, found: true},
-		{name: "white tee", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: "tee colour is not on sale yet"},
-		{name: "ordered white tee", id: "design-a", present: true, design: domain.Design{Status: domain.DesignOrdered, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: "tee colour is not on sale yet"},
+		// E7: the variant's tee colour (read from its SKU) must match the design's.
+		{name: "black tee on black", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeBlack, ExpiresAt: now.Add(time.Hour)}, found: true},
+		{name: "pre-C8 design on black", id: "design-a", present: true, sku: blackM, design: approved, found: true},
+		{name: "white tee on white", id: "design-a", present: true, sku: whiteM, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true},
+		{name: "ordered white tee on white", id: "design-a", present: true, sku: whiteM, design: domain.Design{Status: domain.DesignOrdered, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true},
+		{name: "white tee on black", id: "design-a", present: true, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: mismatch},
+		{name: "ordered white tee on black", id: "design-a", present: true, design: domain.Design{Status: domain.DesignOrdered, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: mismatch},
+		{name: "black tee on white", id: "design-a", present: true, sku: whiteM, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeBlack, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: mismatch},
+		{name: "pre-C8 design on white", id: "design-a", present: true, sku: whiteM, design: approved, found: true, code: ports.DesignMismatchCode, message: mismatch},
+		{name: "pre-E7 size-only sku", id: "design-a", present: true, sku: "MDOGS-TEE-M", design: approved, found: true, code: ports.DesignMismatchCode, message: mismatch},
+		{name: "no sku", id: "design-a", present: true, sku: "-", design: approved, found: true, code: ports.DesignMismatchCode, message: mismatch},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			sku := tc.sku
+			switch sku {
+			case "":
+				sku = blackM
+			case "-":
+				sku = ""
+			}
 			issue, blocked := validateDesignLine(designLineInput{
-				Now: now, DesignID: tc.id, Present: tc.present, Design: tc.design, Found: tc.found,
+				Now: now, DesignID: tc.id, Present: tc.present, Design: tc.design, Found: tc.found, VariantSKU: sku,
 			})
 			if tc.code == "" {
 				if blocked || issue != (designLineIssue{}) {
