@@ -5,6 +5,7 @@ import { copy } from "./copy.pl.js";
 import { ApiError } from "./api.js";
 import { jobPhase, failureOutcome, nextPollDelay, SLOW_AFTER_MS } from "./generation.js";
 import { createPreview } from "./preview.js";
+import { mountSizes } from "./sizes.js";
 
 const phaseKeys = { queued: "genQueued", creating: "genCreating", checking: "genChecking" };
 const fill = (text, vars) => text.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ""));
@@ -32,7 +33,8 @@ function el(tag, className, text) {
 // onStartOver / onGone: the design is dropped (by the customer / expired on the server).
 // changePhoto(design, slot) → Promise<{retryAfter} | false>: renders a picker into slot and
 // replaces the design's photo; the design's cooldown once it took it, false on cancel.
-export function mountProgress(root, { store, api, timers, now, random, newKey, autoStart, onStartOver, onGone, changePhoto }) {
+// navigate(url) leaves for the cart page (S5).
+export function mountProgress(root, { store, api, timers, now, random, newKey, navigate, autoStart, onStartOver, onGone, changePhoto }) {
   let alive = true;
   let timer = null;
   // Failed requests in a row; any answer resets it. offline: the last one had no answer at all.
@@ -87,13 +89,22 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
     for (const b of actions.children) if (needsArtwork.has(b) && !held.has(b)) b.disabled = !loaded;
   };
   const preview = createPreview({ fresh: () => api.getDesign(auth()), isAlive: () => alive, onArtwork: gate, accept });
-  section.append(heading, status, hint, preview.node, actions);
+  // shop: the size picker under an approved design (S5); any other view drops it.
+  const shop = el("div", "shop");
+  let sizes = null;
+  const dropSizes = () => {
+    sizes?.destroy();
+    sizes = null;
+    shop.replaceChildren();
+  };
+  section.append(heading, status, hint, preview.node, shop, actions);
   root.replaceChildren(section);
 
   // view sets the texts and buttons; pictures: the design whose preview to show (else none).
   let viewSeq = 0; // counts views: a late answer checks that its view is still the one shown
   function view(headingText, statusText, hintText, buttons, { focus = false, pictures = null } = {}) {
     viewSeq++;
+    dropSizes();
     pictured = pictures ? pictures.status : "";
     if (pictures) preview.show(pictures);
     else preview.clear();
@@ -142,6 +153,7 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
   }
   function stop() {
     alive = false;
+    dropSizes();
     clearTimer();
     unlisten();
   }
@@ -426,7 +438,17 @@ export function mountProgress(root, { store, api, timers, now, random, newKey, a
 
   // showApproved: locked; only the pictures and a way to start another design.
   function showApproved(s) {
-    view(copy.approvedHeading, copy.approvedLead, "", [leave], { focus: true, pictures: s });
+    const ordered = s.status === "ordered";
+    view(copy.approvedHeading, copy.approvedLead, ordered ? copy.approvedOrdered : "", [leave], { focus: true, pictures: s });
+    if (ordered) return; // re-order is a copy of the design (clone), not offered here yet
+    sizes = mountSizes(shop, {
+      api,
+      auth,
+      teeColour: s.teeColour,
+      navigate,
+      onGone: () => onError(new ApiError("server", "gone", undefined, { status: 404 }), () => {}, 0),
+      onStale: () => resume(),
+    });
   }
 
   function showDraft() {

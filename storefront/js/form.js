@@ -4,7 +4,7 @@ import { copy, teeLabels } from "./copy.pl.js";
 import { badgesFor } from "./catalog.js";
 import { validateText, textLength } from "./texts.js";
 import { preparePhoto } from "./photo.js";
-import { uploadPhoto, createDesign, startGeneration, getJob, getDesign, patchDesignPhoto, approveDesign, ApiError } from "./api.js";
+import { uploadPhoto, createDesign, startGeneration, getJob, getDesign, patchDesignPhoto, approveDesign, listTeeSizes, addToCart, ApiError } from "./api.js";
 import { uploadErrorKey, designErrorOutcome, fieldMessage } from "./errors.js";
 import { loadDesign, saveDesign, clearDesign, loadPending, savePending, clearPending } from "./state.js";
 import { mountProgress } from "./progress.js";
@@ -30,7 +30,7 @@ function savedFor(storage, templateId) {
   return d && d.templateId === templateId ? d : null;
 }
 
-const defaultApi = { preparePhoto, uploadPhoto, createDesign, startGeneration, getJob, getDesign, patchDesignPhoto, approveDesign };
+const defaultApi = { preparePhoto, uploadPhoto, createDesign, startGeneration, getJob, getDesign, patchDesignPhoto, approveDesign, listTeeSizes, addToCart };
 const defaultTimers = { setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms), clearTimeout: (t) => globalThis.clearTimeout(t) };
 
 // mountForm renders, for the chosen template: the progress of the design this tab saved (S3), or
@@ -40,7 +40,16 @@ const defaultTimers = { setTimeout: (fn, ms) => globalThis.setTimeout(fn, ms), c
 export function mountForm(
   root,
   template,
-  { storage, onBusy = () => {}, api = defaultApi, timers = defaultTimers, now = Date.now, random = Math.random, newKey = () => crypto.randomUUID() },
+  {
+    storage,
+    onBusy = () => {},
+    api = defaultApi,
+    timers = defaultTimers,
+    now = Date.now,
+    random = Math.random,
+    newKey = () => crypto.randomUUID(),
+    navigate = (url) => window.location.assign(url),
+  },
 ) {
   let alive = true;
   let busy = false;
@@ -87,6 +96,7 @@ export function mountForm(
       now,
       random,
       newKey,
+      navigate,
       autoStart,
       onStartOver: () => {
         if (!alive) return;

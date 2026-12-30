@@ -12,7 +12,7 @@ const formKeys = [
   "textCharset_latin", "textCharset_latin_polish", "textBlocked", "textNotAnOption", "saveFailed",
   "teeUnavailable", "templateGone", "saveBusy",
   "generate", "resuming", "designGone", "genHeading", "genStarting", "genQueued", "genCreating", "genChecking",
-  "genSlow", "genOffline", "genServerTrouble", "genStuckHeading", "genStuck", "genStartIn", "genReadyHeading", "genReadyLead", "previewMockup", "previewArtwork", "previewMockupAlt", "previewArtworkAlt", "previewFailed", "previewReload", "regenerate", "regenerateIn", "regenerateConfirm", "regenerateYes", "regenerateBack", "previewLoading", "approveYesIn", "noMoreAttempts", "approve", "approveConfirm", "approveYes", "approveBack", "approving", "approveFailed", "approveRefused", "approvedHeading", "approvedLead", "genAttemptsLeft", "genFailedHeading",
+  "genSlow", "genOffline", "genServerTrouble", "genStuckHeading", "genStuck", "genStartIn", "genReadyHeading", "genReadyLead", "previewMockup", "previewArtwork", "previewMockupAlt", "previewArtworkAlt", "previewFailed", "previewReload", "regenerate", "regenerateIn", "regenerateConfirm", "regenerateYes", "regenerateBack", "previewLoading", "approveYesIn", "noMoreAttempts", "approve", "approveConfirm", "approveYes", "approveBack", "approving", "approveFailed", "approveRefused", "approvedHeading", "approvedLead", "approvedOrdered", "sizesLegend", "sizesLoading", "sizesNotOnSale", "sizesFailed", "sizesRetry", "sizesNone", "sizeOut", "addToCart", "addingToCart", "cartConflict", "cartFailed", "genAttemptsLeft", "genFailedHeading",
   "genFailedPhoto", "genFailedArtwork", "genFailed", "genPaused", "genCooldown", "genNoAttempts",
   "genUnavailable", "genPhotoGone", "genRetry", "genRetryPlain", "genRetryIn", "genChangePhoto",
   "genPickPhoto", "photoSend", "photoCancel",
@@ -20,6 +20,10 @@ const formKeys = [
 
 test("every form and error key has non-empty copy", () => {
   for (const k of formKeys) assert.ok(typeof copy[k] === "string" && copy[k].trim() !== "", k);
+});
+
+test("sizeOut takes the size", () => {
+  assert.ok(copy.sizeOut.includes("{size}"));
 });
 
 test("textTooLong takes the limit", () => {
