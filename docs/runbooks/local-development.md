@@ -82,6 +82,12 @@ set_env SHOPANDA_PLUGINS_METALDOGS_ENABLED true
 # Page smoke (S2, opt-in): with the page open as above, run
 #   MD_E2E_BASE_URL=http://localhost:<port> MD_E2E_PREVIEW_TOKEN=<token> node storefront/e2e/smoke.mjs
 # (headless Chrome; creates designs in that database; see storefront/README.md).
+# The S5 cart step needs the storefront on (SHOPANDA_FRONTEND_ENABLED=true), the
+# /customize/ rate_limit.per_route bucket from configs/config.example.product.yaml, and
+# the tee on sale in this local database only (never on a shared one):
+#   ./app metaldogs:catalog-seed -dir plugins/metaldogs/catalog
+#   psql ... -c "UPDATE products SET status='active' WHERE slug='mdogs-tee';"
+#   psql ... -c "UPDATE stock SET quantity=50 WHERE variant_id IN (SELECT v.id FROM variants v JOIN products p ON p.id=v.product_id WHERE p.slug='mdogs-tee');"
 # GET /api/v1/admin/customizer/health → depths (jobs.read)
 # F4 assets use platform media (local SignedURL or S3). Recommended local:
 #   SHOPANDA_MEDIA_LOCAL_BASE_PATH=./var/media   # not under a static web root

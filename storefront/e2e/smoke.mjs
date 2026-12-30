@@ -1,4 +1,4 @@
-// Page smoke test (S2): headless Chrome against a running ./app dev with the plugin on and
+// Page smoke test (S2–S5): headless Chrome against a running ./app dev with the plugin on and
 // templates published. Opt-in: run it by hand; `node --test` does not pick it up.
 //
 //   MD_E2E_PREVIEW_TOKEN=<customizer_preview_token> node storefront/e2e/smoke.mjs
@@ -231,7 +231,11 @@ async function run() {
       // cuts one job poll.
       const savePath = e.url?.endsWith("/api/customizer/designs");
       const pollPath = e.url?.includes("/api/customizer/generation-jobs/");
-      const expected = e.source === "network" && ((savePath && (e.text.includes("422") || e.text.includes("ERR_CONNECTION_RESET"))) || (pollPath && e.text.includes("ERR_CONNECTION_RESET")));
+      // The core cart page (S5 step) asks for /favicon.ico, which the default theme does not have.
+      const favicon = e.url?.endsWith("/favicon.ico") && e.text.includes("404");
+      const expected =
+        favicon ||
+        (e.source === "network" && ((savePath && (e.text.includes("422") || e.text.includes("ERR_CONNECTION_RESET"))) || (pollPath && e.text.includes("ERR_CONNECTION_RESET"))));
       if (!expected) problems.push(`log: ${e.text}${e.url ? ` (${e.url})` : ""}`);
     }
   });
@@ -305,7 +309,25 @@ async function run() {
   await waitFor("both pictures after reload", loaded, 15_000);
   await screenshot("approved");
   console.log("smoke: both pictures shown; approved after the confirmation, locked after a reload");
-  await sleep(3000); // the reload's requests and the next save share the local per-IP limit
+
+  // S5: pick a size in the design's colour, add to the cart, land on the cart page, which names
+  // the design ("Projekt: Burek"). Needs the tee published and in stock (storefront/README.md).
+  await waitFor("the size picker", `document.querySelector("#add-to-cart") || document.querySelector("#sizes-status")?.textContent === ${JSON.stringify(copy.sizesNotOnSale)}`, 15_000);
+  if (!(await evaluate(`!!document.querySelector("#add-to-cart")`))) throw new Error("the tee is not on sale: publish mdogs-tee and set stock first");
+  await evaluate(`(() => { const i = [...document.querySelectorAll("#size-picker input")].find((n) => !n.disabled); if (!i) throw new Error("no size in stock"); i.click(); })()`);
+  await waitFor("add to cart enabled", `!document.querySelector("#add-to-cart").disabled`);
+  await screenshot("sizes");
+  await click("#add-to-cart");
+  await waitFor("the cart page", `location.pathname === "/cart" && document.readyState === "complete"`, 15_000);
+  await waitFor("the design label on the cart line", `document.body.textContent.includes("Projekt:") && document.body.textContent.includes("Burek")`);
+  await screenshot("cart");
+  console.log("smoke: added a size to the cart; the cart line names the design");
+  // The cart page and the way back each send a burst (page, pictures, design, sizes): let the
+  // local per-IP limit refill before and after.
+  await sleep(6000);
+  await send("Page.navigate", { url: `${base}/customize?preview=${encodeURIComponent(token)}` });
+  await waitFor("the approved view again", `${approved} && document.querySelector("#add-to-cart")`, 15_000);
+  await sleep(6000);
 
   await click("#start-over");
   const second = await fillAndSave(photos.small, { dropAnswer: true });

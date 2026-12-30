@@ -339,7 +339,7 @@ Bearer handling matches Designs (C3): an owner token has no dots, so `AuthMiddle
 
 ### Success
 
-`200` and `Set-Cookie` for the session cart. `cart_url` is `/cart`. A new line has quantity `1`. The public cart response does not show `metaldogs.design_id`. Repeating the same design and the same variant returns `200` and does not change quantity. The same design on another variant adds a second line. Quantity above one is changed on the Shopanda cart page; this route never raises it. The design's status, versions, and expiry are unchanged.
+`200` and `Set-Cookie` for the session cart. `cart_url` is `/cart`. A new line has quantity `1`. The public cart response does not show `metaldogs.design_id`. It shows `metaldogs.design_label` (label `Projekt`, the design's normalized dog name, at most 40 characters), so the cart page line reads "Projekt: Burek". The label is public, plugin-only write and snapshot storage, so it is also copied onto the order line; it is not written when the dog name is empty. Repeating the same design and the same variant returns `200` and does not change quantity. The same design on another variant adds a second line. Quantity above one is changed on the Shopanda cart page; this route never raises it. The design's status, versions, and expiry are unchanged.
 
 The field is private, plugin-only write, snapshot storage, UUID-shaped. Shopper order JSON, the confirmation email, and the storefront order pages omit it. Checkout still copies the stored value onto the order line. The trusted-write context is created only around `AddItem`. `EnsureStorefrontCart` and `CatalogPort.FindVariants` run without that grant. The field code and the trust marker are fixed in code.
 
