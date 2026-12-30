@@ -25,10 +25,11 @@ type TemplateCatalog struct {
 	IDs   ports.IDGenerator
 	// WhiteTee offers the white tee (plugins.metaldogs.white_tee_enabled). Off, every
 	// read moves "white" to TeeColoursDisabled, so create, PATCH and generate refuse it
-	// as disabled. It holds the white tee back until the black-ink artwork is good
-	// enough to sell. The worker reads the store directly on purpose: a white job
-	// queued before the setting went off still draws. Cart and checkout check the
-	// design's tee colour against the variant's (E7), whatever this says.
+	// as disabled: off, no new white design can be made or generated. It does not stop
+	// a sale: approve, the cart and checkout do not read it, so a white design made
+	// while it was on can still be approved and bought on a white variant (E7). The
+	// worker reads the store directly on purpose: a white job queued before the
+	// setting went off still draws.
 	WhiteTee bool
 }
 

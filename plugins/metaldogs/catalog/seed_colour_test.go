@@ -41,8 +41,8 @@ func TestLoadProducts_TeeColourRefused(t *testing.T) {
 		{name: "unknown colour", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-S,configurable,draft,Red S,S,red", column: "tee_colour"},
 		{name: "size-only sku", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-S,configurable,draft,Black S,S,black", column: "sku"},
 		{name: "colour disagrees", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-WHT-S,configurable,draft,Black S,S,black", column: "sku"},
-		{name: "lower-case size", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-xl,configurable,draft,Black xl,xl,black", column: "sku"},
-		{name: "other parent sku", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE2,MDOGS-TEE2-BLK-S,configurable,draft,Black S,S,black", column: "sku"},
+		{name: "lower-case size", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-xl,configurable,draft,Czarna xl,xl,black", column: "size"},
+		{name: "other parent sku", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE2,MDOGS-TEE2-BLK-S,configurable,draft,Czarna S,S,black", column: "parent_sku"},
 		{name: "size disagrees", row: "Metal Dogs custom tee,mdogs-tee,MDOGS-TEE,MDOGS-TEE-BLK-M,configurable,draft,Black S,S,black", column: "sku"},
 	}
 	for _, tc := range cases {

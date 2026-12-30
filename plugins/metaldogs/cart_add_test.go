@@ -577,3 +577,29 @@ func cookieValue(cookies []*http.Cookie, name string) string {
 	}
 	return ""
 }
+
+// E7 decision: white_tee_enabled gates only templates, create, PATCH and generate.
+// The cart does not read it, so a white design approved while the switch was on
+// still sells on a white tee after it is turned off. The harness runs with the
+// default config (switch off).
+func TestAddToCart_WhiteDesignSellsWithWhiteTeeSwitchOff(t *testing.T) {
+	srv, db := newDesignCartServer(t)
+	whiteM := teeVariantID(t, srv, "MDOGS-TEE-WHT-M")
+	white, token := insertCartDesign(t, db, domain.DesignApproved, time.Now().UTC().Add(24*time.Hour), 11)
+	if _, err := db.Exec(`UPDATE metaldogs_designs SET tee_colour = 'white' WHERE id = $1`, white.ID); err != nil {
+		t.Fatal(err)
+	}
+	status, body, cookies := addDesignToCart(t, srv, white.ID, token, whiteM, nil)
+	if status != http.StatusOK {
+		t.Fatalf("status=%d body=%s", status, body)
+	}
+	cartID := ""
+	for _, c := range cookies {
+		if c.Name == sessionCartCookie {
+			cartID = c.Value
+		}
+	}
+	if cartID == "" || storedDesignID(t, db, cartID, whiteM) != white.ID {
+		t.Fatalf("cart=%q: white design not on the white line", cartID)
+	}
+}

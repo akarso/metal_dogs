@@ -15,6 +15,7 @@ func TestValidateDesignLine(t *testing.T) {
 		blackM   = "MDOGS-TEE-BLK-M"
 		whiteM   = "MDOGS-TEE-WHT-M"
 		mismatch = "tee colour does not match the design"
+		noColour = "variant has no tee colour"
 	)
 
 	cases := []struct {
@@ -47,8 +48,8 @@ func TestValidateDesignLine(t *testing.T) {
 		{name: "ordered white tee on black", id: "design-a", present: true, design: domain.Design{Status: domain.DesignOrdered, TeeColour: domain.TeeWhite, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: mismatch},
 		{name: "black tee on white", id: "design-a", present: true, sku: whiteM, design: domain.Design{Status: domain.DesignApproved, TeeColour: domain.TeeBlack, ExpiresAt: now.Add(time.Hour)}, found: true, code: ports.DesignMismatchCode, message: mismatch},
 		{name: "pre-C8 design on white", id: "design-a", present: true, sku: whiteM, design: approved, found: true, code: ports.DesignMismatchCode, message: mismatch},
-		{name: "pre-E7 size-only sku", id: "design-a", present: true, sku: "MDOGS-TEE-M", design: approved, found: true, code: ports.DesignMismatchCode, message: mismatch},
-		{name: "no sku", id: "design-a", present: true, sku: "-", design: approved, found: true, code: ports.DesignMismatchCode, message: mismatch},
+		{name: "pre-E7 size-only sku", id: "design-a", present: true, sku: "MDOGS-TEE-M", design: approved, found: true, code: ports.DesignMismatchCode, message: noColour},
+		{name: "no sku", id: "design-a", present: true, sku: "-", design: approved, found: true, code: ports.DesignMismatchCode, message: noColour},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

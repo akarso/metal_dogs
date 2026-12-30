@@ -93,15 +93,25 @@ func VariantTeeColour(sku string) (string, bool) {
 	return TeeBlack, true
 }
 
-// TeeMismatchMessage is the refusal text when a variant's tee colour is not the design's.
-const TeeMismatchMessage = "tee colour does not match the design"
+// Refusal texts for a custom-tee line whose variant does not fit the design (code design_mismatch).
+const (
+	TeeMismatchMessage = "tee colour does not match the design"
+	TeeNoColourMessage = "variant has no tee colour"
+)
 
-// TeeColourMatches reports whether a design with this stored tee colour fits the
-// variant with this SKU. A SKU with no readable colour never fits (fail closed);
-// a design from before C8 is a black tee.
-func TeeColourMatches(variantSKU, storedTee string) bool {
-	tee, ok := VariantTeeColour(variantSKU)
-	return ok && tee == EffectiveTeeColour(storedTee)
+// TeeLineProblem says why a design with this stored tee colour does not fit the
+// variant with this SKU, or ok when it does. A SKU with no readable colour (a
+// pre-E7 size-only SKU, one renamed in admin) never fits; a design from before
+// C8 is a black tee.
+func TeeLineProblem(variantSKU, storedTee string) (message string, ok bool) {
+	tee, readable := VariantTeeColour(variantSKU)
+	if !readable {
+		return TeeNoColourMessage, false
+	}
+	if tee != EffectiveTeeColour(storedTee) {
+		return TeeMismatchMessage, false
+	}
+	return "", true
 }
 
 // TeeSKU builds a variant SKU: parent, colour code, size.
@@ -112,9 +122,10 @@ func TeeSKU(parentSKU, tee, size string) (string, error) {
 		code = teeSKUCodeBlack
 	case TeeWhite:
 		code = teeSKUCodeWhite
+	case "":
+		return "", &ErrInvalidTeeColour{Reason: TeeReasonMissing}
 	default:
-		_, err := InkFor(tee)
-		return "", err
+		return "", &ErrInvalidTeeColour{Reason: TeeReasonUnknown}
 	}
 	return parentSKU + "-" + code + "-" + size, nil
 }

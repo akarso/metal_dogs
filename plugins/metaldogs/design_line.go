@@ -37,8 +37,8 @@ func validateDesignLine(in designLineInput) (designLineIssue, bool) {
 	if in.Design.Status != domain.DesignApproved && in.Design.Status != domain.DesignOrdered {
 		return designLineIssue{Code: ports.DesignNotApprovedCode, Message: "design is not approved"}, true
 	}
-	if !domain.TeeColourMatches(in.VariantSKU, in.Design.TeeColour) {
-		return designLineIssue{Code: ports.DesignMismatchCode, Message: domain.TeeMismatchMessage}, true
+	if msg, ok := domain.TeeLineProblem(in.VariantSKU, in.Design.TeeColour); !ok {
+		return designLineIssue{Code: ports.DesignMismatchCode, Message: msg}, true
 	}
 	return designLineIssue{}, false
 }

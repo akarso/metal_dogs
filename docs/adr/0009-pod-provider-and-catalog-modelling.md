@@ -22,7 +22,7 @@ Catalog modelling above is Accepted. `plugins/metaldogs/catalog/` plus `metaldog
 
 ### E7 (CR-54)
 
-The size-only variants above are replaced by tee colour × size ([ADR-0010](0010-tee-colour-pairs-and-design-texts.md) decision 5): ten variants, SKUs `MDOGS-TEE-<BLK|WHT>-<size>`, attributes `size` and `tee_colour`. Still one product, still `draft` with stock 0. The E1 SKUs stay in databases seeded before E7 and are refused at sale; archive them before launch.
+The size-only variants above are replaced by tee colour × size ([ADR-0010](0010-tee-colour-pairs-and-design-texts.md) decision 5): ten variants, SKUs `MDOGS-TEE-<BLK|WHT>-<size>`, attributes `size` and `tee_colour`. Still one product, still `draft` with stock 0. The E1 SKUs stay in databases seeded before E7 and are refused at sale. Shopanda cannot archive or delete one variant, so they are deleted once in SQL before launch ([plugin README](../../plugins/metaldogs/README.md#catalog-e1-e7)).
 
 ## Decision (fulfilment, to be filled at P0)
 

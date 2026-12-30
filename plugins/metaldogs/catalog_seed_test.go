@@ -29,6 +29,7 @@ import (
 	"github.com/akarso/shopanda/internal/platform/plugin"
 	"github.com/akarso/shopanda/pkg/pluginsdk"
 	"github.com/akarso/shopanda/plugins/metaldogs"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/testutil"
 )
 
@@ -663,6 +664,7 @@ type catalogProduct struct {
 
 type catalogVariant struct {
 	SKU        string
+	Name       string
 	UpdatedAt  string
 	Attributes map[string]interface{}
 }
@@ -709,6 +711,7 @@ func listCatalogVariants(t *testing.T, srv *httptest.Server, productID string) c
 		Variants []struct {
 			ID         string                 `json:"ID"`
 			SKU        string                 `json:"SKU"`
+			Name       string                 `json:"Name"`
 			UpdatedAt  string                 `json:"UpdatedAt"`
 			Attributes map[string]interface{} `json:"Attributes"`
 		} `json:"variants"`
@@ -724,7 +727,7 @@ func listCatalogVariants(t *testing.T, srv *httptest.Server, productID string) c
 		offers: map[string]catalogOffer{},
 	}
 	for _, variant := range payload.Variants {
-		page.byID[variant.ID] = catalogVariant{SKU: variant.SKU, UpdatedAt: variant.UpdatedAt, Attributes: variant.Attributes}
+		page.byID[variant.ID] = catalogVariant{SKU: variant.SKU, Name: variant.Name, UpdatedAt: variant.UpdatedAt, Attributes: variant.Attributes}
 		offer := payload.Offers[variant.ID]
 		if offer.Amount == nil {
 			t.Fatalf("sku %s has no offer amount", variant.SKU)
@@ -740,11 +743,11 @@ func listCatalogVariants(t *testing.T, srv *httptest.Server, productID string) c
 
 func assertTeeVariants(t *testing.T, page catalogVariantPage, netMinor int64) {
 	t.Helper()
-	type teeVariant struct{ size, colour string }
+	type teeVariant struct{ size, colour, name string }
 	want := map[string]teeVariant{}
 	for _, size := range []string{"S", "M", "L", "XL", "XXL"} {
-		want["MDOGS-TEE-BLK-"+size] = teeVariant{size: size, colour: "black"}
-		want["MDOGS-TEE-WHT-"+size] = teeVariant{size: size, colour: "white"}
+		want["MDOGS-TEE-BLK-"+size] = teeVariant{size: size, colour: "black", name: "Czarna " + size}
+		want["MDOGS-TEE-WHT-"+size] = teeVariant{size: size, colour: "white", name: "Biała " + size}
 	}
 	if len(page.byID) != len(want) {
 		t.Fatalf("variants = %d, want %d", len(page.byID), len(want))
@@ -754,6 +757,9 @@ func assertTeeVariants(t *testing.T, page catalogVariantPage, netMinor int64) {
 		tee, ok := want[variant.SKU]
 		if !ok {
 			t.Fatalf("unexpected sku %s", variant.SKU)
+		}
+		if variant.Name != tee.name {
+			t.Fatalf("sku %s name = %q, want %q", variant.SKU, variant.Name, tee.name)
 		}
 		if variant.Attributes["size"] != tee.size || variant.Attributes["tee_colour"] != tee.colour {
 			t.Fatalf("sku %s attributes = %#v", variant.SKU, variant.Attributes)
@@ -923,48 +929,91 @@ func copyCatalogDir(t *testing.T, src string) string {
 	return dst
 }
 
-// A database seeded at E1 holds size-only SKUs. Seeding E7 over it adds the
-// colour SKUs and leaves the old rows as they are (create-only by SKU); the
-// sale check refuses them. Simulated by renaming the black SKUs back to E1's.
+// e1CleanupSQL is the upgrade step in plugins/metaldogs/README.md (Catalog, Upgrading
+// from the E1 seed), verbatim. Keep the two in step.
+const e1CleanupSQL = `DELETE FROM variants
+WHERE product_id = (SELECT id FROM products WHERE slug = 'mdogs-tee')
+  AND sku IN ('MDOGS-TEE-S', 'MDOGS-TEE-M', 'MDOGS-TEE-L', 'MDOGS-TEE-XL', 'MDOGS-TEE-XXL');`
+
+// A database seeded at E1 holds five size-only variants (attribute size only,
+// names S … XXL). Seeding E7 over it adds the ten colour variants and leaves the
+// old rows as they are (create-only by SKU); the sale check cannot read a colour
+// from them. The documented cleanup then removes exactly those five.
 func TestCatalogSeed_OverE1SKUs(t *testing.T) {
 	db := testutil.OpenIsolatedWithCore(t, "catalog_seed_over_e1")
 	runCatalogSeed(t, db, repoCatalogDir(t))
-	ctx := context.Background()
-	if _, err := db.ExecContext(ctx, `UPDATE variants SET sku = replace(sku, 'MDOGS-TEE-BLK-', 'MDOGS-TEE-') WHERE sku LIKE 'MDOGS-TEE-BLK-%'`); err != nil {
+	ctx := catalog.WithOperatorProductReadScope(context.Background())
+	var productID string
+	if err := db.QueryRowContext(ctx, `SELECT id FROM products WHERE slug = 'mdogs-tee'`).Scan(&productID); err != nil {
 		t.Fatal(err)
 	}
-	var oldIDs []string
-	rows, err := db.QueryContext(ctx, `SELECT id FROM variants WHERE sku ~ '^MDOGS-TEE-(S|M|L|XL|XXL)$' ORDER BY sku`)
+	// Back to the E1 state: the product with its five size-only variants.
+	if _, err := db.ExecContext(ctx, `DELETE FROM variants WHERE product_id = $1`, productID); err != nil {
+		t.Fatal(err)
+	}
+	variants, err := postgres.NewVariantRepo(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e1 := []string{"S", "M", "L", "XL", "XXL"}
+	for _, size := range e1 {
+		v, err := catalog.NewVariant(id.New(), productID, "MDOGS-TEE-"+size)
+		if err != nil {
+			t.Fatal(err)
+		}
+		v.Name = size
+		v.Attributes = map[string]interface{}{"size": size}
+		if err := variants.Create(ctx, &v); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runCatalogSeed(t, db, repoCatalogDir(t))
+
+	got := map[string]string{} // sku -> name
+	rows, err := db.QueryContext(ctx, `SELECT sku, name, attributes ? 'tee_colour' FROM variants WHERE product_id = $1`, productID)
 	if err != nil {
 		t.Fatal(err)
 	}
 	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
+		var sku, name string
+		var hasColour bool
+		if err := rows.Scan(&sku, &name, &hasColour); err != nil {
 			t.Fatal(err)
 		}
-		oldIDs = append(oldIDs, id)
+		got[sku] = name
+		_, readable := domain.VariantTeeColour(sku)
+		if readable != hasColour {
+			t.Fatalf("sku %s: readable colour %v, tee_colour attribute %v", sku, readable, hasColour)
+		}
 	}
 	if err := rows.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if len(oldIDs) != 5 {
-		t.Fatalf("E1 SKUs = %d, want 5", len(oldIDs))
+	if len(got) != 15 {
+		t.Fatalf("variants = %d, want 15: %v", len(got), got)
+	}
+	for _, size := range e1 {
+		if name, ok := got["MDOGS-TEE-"+size]; !ok || name != size {
+			t.Fatalf("E1 variant %s = %q, %v; want left as it was", size, name, ok)
+		}
 	}
 
-	runCatalogSeed(t, db, repoCatalogDir(t))
-
-	var total, colour, old int
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants v JOIN products p ON p.id = v.product_id WHERE p.slug = 'mdogs-tee'`).Scan(&total); err != nil {
+	if _, err := db.ExecContext(ctx, e1CleanupSQL); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE sku ~ '^MDOGS-TEE-(BLK|WHT)-'`).Scan(&colour); err != nil {
+	var left, stocked int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE product_id = $1 AND sku ~ '^MDOGS-TEE-(BLK|WHT)-'`, productID).Scan(&left); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE id::text = ANY(string_to_array($1, ',')) AND sku ~ '^MDOGS-TEE-(S|M|L|XL|XXL)$'`, strings.Join(oldIDs, ",")).Scan(&old); err != nil {
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants v JOIN stock s ON s.variant_id = v.id JOIN prices p ON p.variant_id = v.id WHERE v.product_id = $1`, productID).Scan(&stocked); err != nil {
 		t.Fatal(err)
 	}
-	if total != 15 || colour != 10 || old != 5 {
-		t.Fatalf("variants total=%d colour=%d old=%d, want 15/10/5", total, colour, old)
+	var total int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FROM variants WHERE product_id = $1`, productID).Scan(&total); err != nil {
+		t.Fatal(err)
+	}
+	if total != 10 || left != 10 || stocked != 10 {
+		t.Fatalf("after cleanup total=%d colour=%d priced+stocked=%d, want 10/10/10", total, left, stocked)
 	}
 }

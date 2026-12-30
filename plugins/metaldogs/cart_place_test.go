@@ -28,7 +28,7 @@ func TestPlace_WriteGrantOnlyOnAddItem(t *testing.T) {
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/customizer/designs/x/add-to-cart", nil)
 	parent := pluginwrite.Grant(context.Background(), "other", "other.field")
-	url, err := p.Place(parent, rec, req, "v", "design-a", domain.TeeBlack)
+	url, err := p.Place(parent, rec, req, "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,7 +67,7 @@ func TestPlace_SameDesignDoesNotWrite(t *testing.T) {
 	host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
 	p := New()
 	p.host = host
-	url, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	url, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -88,7 +88,7 @@ func TestPlace_OtherDesignConflictsWithoutWrite(t *testing.T) {
 	host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
 	p := New()
 	p.host = host
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	var de *application.DesignError
 	if !errors.As(err, &de) || de.Code != application.DesignErrConflict {
 		t.Fatalf("err=%v", err)
@@ -102,7 +102,7 @@ func TestPlace_UpdatedByFollowsCartCustomer(t *testing.T) {
 	cart := &qtyCart{ensureView: &extapi.CartView{ID: "c1", CustomerID: " cust-9 "}}
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
-	if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack); err != nil {
+	if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack}); err != nil {
 		t.Fatal(err)
 	}
 	if cart.lastOpts.UpdatedBy != "cust-9" {
@@ -114,7 +114,7 @@ func TestPlace_EmptySlugBlocks(t *testing.T) {
 	cart := &qtyCart{}
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": ""}}}
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	var de *application.DesignError
 	if !errors.As(err, &de) || de.Code != application.DesignErrUnprocessable || de.Message != "product is not available" {
 		t.Fatalf("err=%v", err)
@@ -128,7 +128,7 @@ func TestPlace_OtherProductSkipsTee(t *testing.T) {
 	cart := &qtyCart{}
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": "other-shirt"}}}
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	var de *application.DesignError
 	if !errors.As(err, &de) || de.Code != application.DesignErrUnprocessable || de.Message != "variant is not part of the custom tee" {
 		t.Fatalf("err=%v", err)
@@ -142,7 +142,7 @@ func TestPlace_HiddenTeeBlocks(t *testing.T) {
 	cart := &qtyCart{}
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{hidden: map[string]string{"v": customTeeSlug}}}
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	var de *application.DesignError
 	if !errors.As(err, &de) || de.Code != application.DesignErrUnprocessable || de.Message != "product is not available" {
 		t.Fatalf("err=%v", err)
@@ -157,7 +157,7 @@ func TestPlace_FailedFirstAddDiscardsEmptyGuestCart(t *testing.T) {
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
 	rec := httptest.NewRecorder()
-	_, err := p.Place(context.Background(), rec, httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), rec, httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	var de *application.DesignError
 	if !errors.As(err, &de) || de.Code != application.DesignErrUnprocessable {
 		t.Fatalf("err=%v", err)
@@ -174,7 +174,7 @@ func TestPlace_FailedAddOnEmptyCustomerCartDoesNotDiscard(t *testing.T) {
 	}
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	if err == nil {
 		t.Fatal("expected add failure")
 	}
@@ -193,7 +193,7 @@ func TestPlace_FailedAddOnFilledCartDoesNotDiscard(t *testing.T) {
 	}
 	p := New()
 	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", domain.TeeBlack)
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
 	if err == nil {
 		t.Fatal("expected add failure")
 	}
@@ -217,7 +217,7 @@ func TestPlace_ParallelSameVariantSeesOwnPendingDesign(t *testing.T) {
 		wg.Add(1)
 		go func(id string) {
 			defer wg.Done()
-			_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", id, domain.TeeBlack)
+			_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: id, TeeColour: domain.TeeBlack})
 			if err != nil {
 				errs <- err
 			}
@@ -373,13 +373,14 @@ func TestPlace_TeeColourMustMatchVariant(t *testing.T) {
 	cases := []struct {
 		name, sku, tee string
 		ok             bool
+		message        string // refusal; "" = the colour mismatch
 	}{
 		{name: "black on black", sku: "MDOGS-TEE-BLK-M", tee: domain.TeeBlack, ok: true},
 		{name: "pre-C8 design on black", sku: "MDOGS-TEE-BLK-M", tee: "", ok: true},
 		{name: "white on white", sku: "MDOGS-TEE-WHT-M", tee: domain.TeeWhite, ok: true},
 		{name: "white on black", sku: "MDOGS-TEE-BLK-M", tee: domain.TeeWhite},
 		{name: "black on white", sku: "MDOGS-TEE-WHT-M", tee: domain.TeeBlack},
-		{name: "pre-E7 size-only sku", sku: "MDOGS-TEE-M", tee: domain.TeeBlack},
+		{name: "pre-E7 size-only sku", sku: "MDOGS-TEE-M", tee: domain.TeeBlack, message: "variant has no tee colour"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -387,7 +388,7 @@ func TestPlace_TeeColourMustMatchVariant(t *testing.T) {
 			host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}, skus: map[string]string{"v": tc.sku}}}
 			p := New()
 			p.host = host
-			_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", "design-a", tc.tee)
+			_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: tc.tee})
 			if tc.ok {
 				if err != nil || cart.addCalls != 1 {
 					t.Fatalf("err=%v add=%d", err, cart.addCalls)
@@ -395,7 +396,11 @@ func TestPlace_TeeColourMustMatchVariant(t *testing.T) {
 				return
 			}
 			var de *application.DesignError
-			if !errors.As(err, &de) || de.Code != application.DesignErrDesignMismatch || de.Message != domain.TeeMismatchMessage {
+			want := tc.message
+			if want == "" {
+				want = "tee colour does not match the design"
+			}
+			if !errors.As(err, &de) || de.Code != application.DesignErrDesignMismatch || de.Message != want {
 				t.Fatalf("err=%v", err)
 			}
 			if cart.ensureCalls != 0 || cart.addCalls != 0 || host.writeCalls != 0 {

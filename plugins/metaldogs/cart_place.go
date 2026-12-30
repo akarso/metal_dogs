@@ -19,8 +19,9 @@ const cartPagePath = "/cart"
 
 // Place adds one custom-tee line through Host.Cart and Host.Catalog.
 // Reads use the request context. WithPluginWrite covers only AddItem.
-// teeColour is the design's stored tee colour; the variant's (from its SKU) must match.
-func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Request, variantID, designID, teeColour string) (string, error) {
+// The design's tee colour must match the variant's (read from its SKU).
+func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Request, variantID string, design domain.Design) (string, error) {
+	designID := design.ID
 	if p == nil || p.host == nil {
 		return "", cartUnavailable(nil)
 	}
@@ -44,8 +45,8 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		return "", &application.DesignError{Code: application.DesignErrUnprocessable, Message: "product is not available"}
 	}
 	// Refused before the cart is touched; cart.validate refuses the same (design_mismatch).
-	if !domain.TeeColourMatches(variant.SKU, teeColour) {
-		return "", &application.DesignError{Code: application.DesignErrDesignMismatch, Message: domain.TeeMismatchMessage}
+	if msg, ok := domain.TeeLineProblem(variant.SKU, design.TeeColour); !ok {
+		return "", &application.DesignError{Code: application.DesignErrDesignMismatch, Message: msg}
 	}
 	cart, err := port.EnsureStorefrontCart(ctx, w, r, "")
 	if err != nil {

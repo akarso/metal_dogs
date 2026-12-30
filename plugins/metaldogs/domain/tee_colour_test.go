@@ -184,4 +184,7 @@ func TestTeeSKU(t *testing.T) {
 	if _, err := domain.TeeSKU("MDOGS-TEE", "red", "S"); !errors.As(err, &invalid) {
 		t.Fatalf("red err = %v", err)
 	}
+	if got, err := domain.TeeSKU("MDOGS-TEE", "", "S"); !errors.As(err, &invalid) || got != "" {
+		t.Fatalf("empty = %q, %v", got, err)
+	}
 }

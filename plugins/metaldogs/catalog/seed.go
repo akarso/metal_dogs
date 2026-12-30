@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -241,9 +242,18 @@ func loadProducts(path string) ([]productRow, error) {
 
 type columnErr struct{ column, msg string }
 
+var teeSize = regexp.MustCompile(`^[A-Z0-9]+$`)
+
 // checkTeeSKU keeps the SKU in the E7 scheme: the plugin reads the tee colour
-// back from the SKU (the catalog port has no variant attributes).
+// back from the SKU (the catalog port has no variant attributes), so a row the
+// sale check could not read back would never sell.
 func checkTeeSKU(row productRow) *columnErr {
+	if row.parentSKU != domain.CustomTeeParentSKU {
+		return &columnErr{column: "parent_sku", msg: fmt.Sprintf("want %s", domain.CustomTeeParentSKU)}
+	}
+	if !teeSize.MatchString(row.size) {
+		return &columnErr{column: "size", msg: fmt.Sprintf("want capital letters and digits, got %q", row.size)}
+	}
 	want, err := domain.TeeSKU(row.parentSKU, row.teeColour, row.size)
 	if err != nil {
 		return &columnErr{column: "tee_colour", msg: fmt.Sprintf("want %s or %s, got %q", domain.TeeBlack, domain.TeeWhite, row.teeColour)}
@@ -251,9 +261,9 @@ func checkTeeSKU(row productRow) *columnErr {
 	if row.sku != want {
 		return &columnErr{column: "sku", msg: fmt.Sprintf("want %q for %s %s", want, row.teeColour, row.size)}
 	}
-	// The sale check must read the same colour back, or the variant could never sell.
+	// Guard: the sale check must read the same colour back.
 	if tee, ok := domain.VariantTeeColour(row.sku); !ok || tee != row.teeColour {
-		return &columnErr{column: "sku", msg: fmt.Sprintf("%q is outside %s-<BLK|WHT>-<size> (size: capital letters and digits)", row.sku, domain.CustomTeeParentSKU)}
+		return &columnErr{column: "sku", msg: fmt.Sprintf("%q does not read back as %s", row.sku, row.teeColour)}
 	}
 	return nil
 }

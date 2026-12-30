@@ -579,7 +579,7 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 - **Tests:** Seed idempotent with ten variants. Add-to-cart with the other colour is `409` `design_mismatch` (the code C8 already returns for a white tee). A mismatched line in the cart blocks `cart.validate` and checkout.
 - **Safe delivery:** Draft product; plugin flag.
 - **Docs:** [ADR-0009](adr/0009-pod-provider-and-catalog-modelling.md) catalog note; `plugins/metaldogs/README.md` catalog section; [ADR-0010](adr/0010-tee-colour-pairs-and-design-texts.md).
-- **As shipped:** ten variants `MDOGS-TEE-<BLK|WHT>-<size>` with attributes `size` and `tee_colour`, still draft with stock 0. The catalog port returns no variant attributes, so the plugin reads the colour from the SKU; the seed refuses a SKU outside that scheme, and a line on a SKU with no colour is refused. The E1 size-only SKUs stay in seeded databases and are refused; archive them before launch. `white_tee_enabled` stays as the page switch for the white tee; the cart no longer reads it.
+- **As shipped:** ten variants `MDOGS-TEE-<BLK|WHT>-<size>` with attributes `size` and `tee_colour`, still draft with stock 0. The catalog port returns no variant attributes, so the plugin reads the colour from the SKU; the seed refuses a SKU outside that scheme, and a line on a SKU with no colour is refused. The E1 size-only SKUs stay in seeded databases and are refused ("variant has no tee colour"); Shopanda cannot archive or delete one variant, so the README gives the one SQL delete to run before launch. The SKU is the only colour source: S5 filters sizes with the same rule. `white_tee_enabled` stays as the page switch for the white tee; the cart no longer reads it.
 
 ### Track I — Plugin copy (proposed)
 

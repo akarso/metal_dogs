@@ -37,11 +37,11 @@ The tee product gets colour × size variants, so a white-tee design can be sold 
 
 - SKU scheme `<parent_sku>-<BLK|WHT>-<size>`. The plugin parses `^MDOGS-TEE-(BLK|WHT)-[A-Z0-9]+$`; anything else under `mdogs-tee` has no colour and is a mismatch.
 - `products.csv` gains a `tee_colour` column; the loader refuses a colour other than `black`/`white` and a SKU that is not `<parent_sku>-<code>-<size>`.
-- The old five SKUs (`MDOGS-TEE-S` … `XXL`) stay in already-seeded databases as drafts; they read as no colour and are refused. Runbook: archive them.
+- The old five SKUs (`MDOGS-TEE-S` … `XXL`) stay in already-seeded databases as drafts; they read as no colour and are refused. Shopanda cannot archive or delete one variant, so the README gives one SQL delete (review round 2).
 - `white_tee_enabled` stays as the page switch for offering the white tee (white-ink quality gate). It no longer decides what the cart accepts.
 - The blanket `TeeColourOnSale` refusal is removed. Message for the mismatch: `tee colour does not match the design`.
 
 ## Left to the builder
 
-- Variant names (my call: `Black S`, `White S`).
+- Variant names (my call: `Czarna S`, `Biała S`; changed from English in review, the shop is Polish).
 - Where the SKU parse lives (my call: `domain`, pure function).
