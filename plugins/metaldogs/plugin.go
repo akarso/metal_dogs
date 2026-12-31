@@ -166,6 +166,9 @@ func (p *Plugin) Init(h pluginsdk.Host) error {
 	maxAttempts := settings.MaxAttemptsPerDesign
 	cooldownSecs := settings.CooldownSeconds
 
+	if err := registerDesignLabelField(h); err != nil {
+		return err
+	}
 	if err := registerDesignIDField(h); err != nil {
 		return fmt.Errorf("metaldogs plugin: design field: %w", err)
 	}

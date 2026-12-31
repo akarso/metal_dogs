@@ -54,6 +54,8 @@ func TestTemplate_Validate_Table(t *testing.T) {
 		wantErr string
 	}{
 		{name: "ok", mutate: func(*domain.Template) {}},
+		{name: "dog_name max_length 40", mutate: func(t *domain.Template) { t.TextFields.Editable[0].MaxLength = 40 }},
+		{name: "dog_name max_length 41", mutate: func(t *domain.Template) { t.TextFields.Editable[0].MaxLength = 41 }, wantErr: "top_name max_length must be 1-40"},
 		{name: "bad slug", mutate: func(t *domain.Template) { t.Slug = "Bad Slug" }, wantErr: "invalid slug"},
 		{name: "missing pose", mutate: func(t *domain.Template) { t.PhotoRequirements.Pose = "" }, wantErr: "unknown photo pose"},
 		{name: "partial WxH", mutate: func(t *domain.Template) { t.ModelParameters.Height = 0 }, wantErr: "both be set"},

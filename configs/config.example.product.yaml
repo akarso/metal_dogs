@@ -23,3 +23,38 @@
 #     blocked_words:             # optional. Env SHOPANDA_PLUGINS_METALDOGS_BLOCKED_WORDS. Comma-separated extra words that customer text (dog name, own bottom title) may not contain; added to the starter list in plugins/metaldogs/domain/blocked_words.txt, never replacing it. One comma-separated string ("word1, word2, two words"); a YAML list fails config load. Whole words (an entry of several words blocks that phrase), ignoring case and accents; stems do not match, so list each inflection. Lookalike letters are refused by the charset, not folded. Checked on save and on each generation request; a word added later does not re-check designs at approve or order. The words are never logged or returned in errors.
 #     white_tee_enabled: false   # env SHOPANDA_PLUGINS_METALDOGS_WHITE_TEE_ENABLED. Stays false in production until the black-ink artwork is approved for sale: off, templates list only the black tee and create, PATCH and generate refuse white (invalid_tee_colour/disabled; unavailable means the template has no black-ink prompt). Turn it on locally to check the black-ink artwork (G6); turning it off again strands white drafts until they are PATCHed to black. A white job already queued still draws. It stops new white designs only: approve and the cart do not read it, so a white design made while it was on can still be bought on a white variant after it is turned off (E7; any design sells only on a variant of its tee colour, design_mismatch otherwise). A bool, any case: true/yes/1, or false/no/0/empty; any other value fails config load. Product-only key: not in configs/config.example.yaml, because the plugin is not upstream.
 #     public_base_url:           # no default. Env SHOPANDA_PLUGINS_METALDOGS_PUBLIC_BASE_URL. Absolute http(s) store origin used to build order-thumbnail links, no query or fragment. The plugin cannot read server.public_base_url: Host.ConfigValue is plugin-scoped and Host.PlatformConfig allows only search.engine, cache.driver, queue.driver, and media.storage. Empty leaves the thumbnail route usable but OrderThumbnailURL returns an error when a line has a thumbnail. The order.line.display hook (email and both order pages) registers only when this origin is https. Label and alt are en, pl, de, fr, es (BCP 47 primary subtag; unknown or empty uses en). http, including http://localhost, logs metaldogs.order_line_display.public_base_url once at Init and does not register the hook. The platform also drops an image URL whose host is not public, so a local origin does not show the picture.
+# rate_limit:                    # S5, a stopgap until O4 sets the launch numbers.
+#                                # Do not add a second rate_limit key: config load fails. Merge the /customize/ entry into the
+#                                # rate_limit.per_route you already have; if you have none, copy the whole list.
+#                                # There are no built-in route rules: the first five come from configs/config.example.yaml
+#                                # (keep them in step by hand).
+#                                # Why: a cold /customize load is about 22 requests, above the default burst of 20 per address.
+#                                # Only the page's module files (/customize/js/..., /customize/css/...) move to this bucket;
+#                                # the page, /api/customizer/* and the pictures stay on the default one.
+#                                # A request that matches an entry skips the default limiter. Longest prefix wins.
+#   enabled: true
+#   per_route:
+#     - path_prefix: "/api/v1/auth/login/mfa"
+#       rate: 1.0
+#       burst: 5
+#       on_error: local
+#     - path_prefix: "/api/v1/auth/login"
+#       rate: 1.0
+#       burst: 2
+#       on_error: local
+#     - path_prefix: "/api/v1/auth/register"
+#       rate: 1.0
+#       burst: 2
+#       on_error: local
+#     - path_prefix: "/api/v1/auth/password-reset"
+#       rate: 1.0
+#       burst: 2
+#       on_error: local
+#     - path_prefix: "/back-in-stock"
+#       rate: 0.2
+#       burst: 5
+#       on_error: local
+#     - path_prefix: "/customize/"
+#       rate: 20.0
+#       burst: 60
+#       on_error: local          # with the redis driver down, keep limiting per instance like the rules above

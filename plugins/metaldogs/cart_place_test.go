@@ -1,14 +1,19 @@
 package metaldogs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
+	"strings"
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/akarso/shopanda/internal/platform/apperror"
 	"github.com/akarso/shopanda/internal/platform/pluginwrite"
@@ -407,5 +412,137 @@ func TestPlace_TeeColourMustMatchVariant(t *testing.T) {
 				t.Fatalf("cart touched: ensure=%d add=%d writes=%d", cart.ensureCalls, cart.addCalls, host.writeCalls)
 			}
 		})
+	}
+}
+
+func TestPlace_WritesDesignLabel(t *testing.T) {
+	cart := &qtyCart{}
+	host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	p := New()
+	p.host = host
+	design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": "Burek", "bottom_title": "Szef"}}
+	if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]any{}
+	for _, ext := range cart.lastOpts.Extensions {
+		got[ext.Code] = ext.Value
+	}
+	if len(got) != 2 || got[ports.DesignIDFieldCode] != "design-a" || got[ports.DesignLabelFieldCode] != "Burek" {
+		t.Fatalf("extensions = %+v", cart.lastOpts.Extensions)
+	}
+	if who, ok := pluginwrite.For(cart.addCtx, ports.DesignLabelFieldCode); !ok || who != PluginName {
+		t.Fatalf("AddItem label grant = %q ok=%v", who, ok)
+	}
+}
+
+func TestPlace_NoDogNameNoLabel(t *testing.T) {
+	for _, name := range []string{"", "   "} {
+		cart := &qtyCart{}
+		host := &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+		p := New()
+		p.host = host
+		design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": name}}
+		if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+			t.Fatal(err)
+		}
+		if len(cart.lastOpts.Extensions) != 1 || cart.lastOpts.Extensions[0].Code != ports.DesignIDFieldCode {
+			t.Fatalf("name %q: extensions = %+v", name, cart.lastOpts.Extensions)
+		}
+	}
+}
+
+// A dog name past the label field's 40 characters must not make the design unbuyable.
+func TestPlace_LongDogNameLabelCutToFieldLimit(t *testing.T) {
+	cases := []struct{ name, want string }{
+		// 46 runes; the cut keeps the first 40.
+		{"Łaciatek Żółwik Zbyszek Kazimierz Wielki Długi", "Łaciatek Żółwik Zbyszek Kazimierz Wielki"},
+		// rune 40 is a space: cut, then trimmed to 39.
+		{strings.Repeat("a", 39) + " bbbbb", strings.Repeat("a", 39)},
+	}
+	re := regexp.MustCompile(designLabelPattern)
+	for _, tc := range cases {
+		cart := &qtyCart{}
+		p := New()
+		p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+		design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": tc.name}}
+		if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+			t.Fatal(err)
+		}
+		var label string
+		for _, ext := range cart.lastOpts.Extensions {
+			if ext.Code == ports.DesignLabelFieldCode {
+				label, _ = ext.Value.(string)
+			}
+		}
+		if label != tc.want || !re.MatchString(label) {
+			t.Fatalf("name %q: label %q (%d runes), want %q", tc.name, label, utf8.RuneCountInString(label), tc.want)
+		}
+	}
+}
+
+// A not-found from the cart port: only a cart that is really gone is unavailable (the page keeps the
+// design and offers another try); a missing variant or product row is unprocessable, which a retry
+// does not fix. Neither is not_found, which the page reads as a gone design.
+func TestPlace_CartPortNotFound(t *testing.T) {
+	notFound := apperror.NotFound("x not found")
+	cases := []struct {
+		name     string
+		cart     *qtyCart
+		want     string
+		discards int
+	}{
+		{"ensure not found", &qtyCart{ensureErr: notFound}, application.DesignErrUnavailable, 0},
+		{"add: cart gone", &qtyCart{addErr: notFound, missing: true, ensureView: &extapi.CartView{ID: "cart-1", CustomerID: "c"}}, application.DesignErrUnavailable, 0},
+		{"add: cart there, product row missing", &qtyCart{addErr: notFound, persisted: &extapi.CartView{ID: "cart-1"}, ensureView: &extapi.CartView{ID: "cart-1", CustomerID: "c"}}, application.DesignErrUnprocessable, 0},
+		// The empty guest cart is read before it is discarded, so the discard does not make it look gone.
+		{"add on empty guest cart: product row missing", &qtyCart{addErr: notFound, persisted: &extapi.CartView{ID: "cart-1"}}, application.DesignErrUnprocessable, 1},
+		{"add on empty guest cart: discard fails too", &qtyCart{addErr: notFound, persisted: &extapi.CartView{ID: "cart-1"}, discardErr: errors.New("db down")}, application.DesignErrUnprocessable, 1},
+	}
+	for _, tc := range cases {
+		p := New()
+		p.host = &surface{cart: tc.cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+		_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+		var de *application.DesignError
+		if !errors.As(err, &de) || de.Code != tc.want {
+			t.Fatalf("%s: err=%v, want %s", tc.name, err, tc.want)
+		}
+		if tc.cart.discardCalls != tc.discards {
+			t.Fatalf("%s: discards=%d, want %d", tc.name, tc.cart.discardCalls, tc.discards)
+		}
+	}
+}
+
+// The answer is decided by the re-read; its own failure and the refusal must reach the log.
+func TestPlace_AddNotFoundClassificationIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(prevFlags) })
+	customer := &extapi.CartView{ID: "cart-1", CustomerID: "c"}
+
+	// Re-read fails for another reason: unavailable, and the cause carries both errors.
+	cart := &qtyCart{addErr: apperror.NotFound("variant not found"), getErr: errors.New("db down"), ensureView: customer}
+	p := New()
+	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+	var de *application.DesignError
+	if !errors.As(err, &de) || de.Code != application.DesignErrUnavailable || !strings.Contains(err.Error(), "db down") || !strings.Contains(err.Error(), "variant not found") {
+		t.Fatalf("err=%v", err)
+	}
+
+	// Cart still there: unprocessable, logged with the cart and the variant.
+	cart = &qtyCart{addErr: apperror.NotFound("product for variant \"v\" not found"), persisted: customer, ensureView: customer}
+	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	_, err = p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+	if !errors.As(err, &de) || de.Code != application.DesignErrUnprocessable {
+		t.Fatalf("err=%v", err)
+	}
+	got := buf.String()
+	for _, want := range []string{"metaldogs.cart.add_refused", "cart_id=cart-1", "variant_id=v", "product for variant"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("log %q lacks %q", got, want)
+		}
 	}
 }

@@ -79,6 +79,7 @@ const (
 const (
 	DefaultBottomTitleMaxLength = 30
 	MaxBottomTitleLength        = 40
+	MaxDogNameLength            = 40 // also the cart-line label's limit (S5)
 	MaxBottomTitleOptions       = 12
 )
 
@@ -501,6 +502,9 @@ func validateEditableRole(e EditableText) error {
 		}
 		if e.AllowCustom {
 			return fmt.Errorf("template: top_name takes no allow_custom")
+		}
+		if e.MaxLength > MaxDogNameLength {
+			return fmt.Errorf("template: top_name max_length must be 1-%d (got %d)", MaxDogNameLength, e.MaxLength)
 		}
 		return nil
 	default: // RoleBottomTitle; Validate has already refused other roles

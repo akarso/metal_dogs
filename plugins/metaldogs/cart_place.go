@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -50,7 +51,7 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 	}
 	cart, err := port.EnsureStorefrontCart(ctx, w, r, "")
 	if err != nil {
-		return "", cartPlaceErr(err)
+		return "", cartPortErr(err)
 	}
 	if cart == nil || strings.TrimSpace(cart.ID) == "" {
 		return "", cartUnavailable(nil)
@@ -66,25 +67,66 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		}
 		return "", &application.DesignError{Code: application.DesignErrConflict, Message: "conflict"}
 	}
-	writeCtx := p.host.WithPluginWrite(ctx, PluginName, ports.DesignIDFieldCode)
+	extensions := []pluginsdk.CartExtensionValue{{Code: ports.DesignIDFieldCode, Value: designID}}
+	if label := designLabel(design); label != "" {
+		extensions = append(extensions, pluginsdk.CartExtensionValue{Code: ports.DesignLabelFieldCode, Value: label})
+	}
+	writeCtx := p.host.WithPluginWrite(ctx, PluginName, ports.DesignIDFieldCode, ports.DesignLabelFieldCode)
 	if err := port.AddItem(writeCtx, cart.ID, cart.CustomerID, variantID, 1, pluginsdk.CartAddItemOpts{
-		Extensions: []pluginsdk.CartExtensionValue{{
-			Code:  ports.DesignIDFieldCode,
-			Value: designID,
-		}},
-		UpdatedBy: cartLineActor(cart.CustomerID),
+		Extensions: extensions,
+		UpdatedBy:  cartLineActor(cart.CustomerID),
 	}); err != nil {
+		// Classify before a discard, which would make the cart look gone.
+		placeErr := addItemErr(ctx, port, cart, variantID, err)
 		if len(cart.Items) == 0 && strings.TrimSpace(cart.CustomerID) == "" {
 			discardCtx, cancel := context.WithTimeout(context.Background(), cartValidateTimeout)
 			defer cancel()
 			if derr := port.DiscardEmptyGuestCart(discardCtx, w, r, cart.ID); derr != nil {
-				return "", cartPlaceErr(fmt.Errorf("%w (also discard empty guest cart: %v)", err, derr))
+				log.Printf("metaldogs.cart.discard_failed cart_id=%s: %v (after add: %v)", cart.ID, derr, err)
 			}
 		}
-		return "", cartPlaceErr(err)
+		return "", placeErr
 	}
 	finishGuestCookie(w, r, cart)
 	return cartPagePath, nil
+}
+
+// designLabel is the cart-line label: the design's dog name, "" when there is none.
+// A name over the field's limit is cut, a safeguard only: templates refuse a longer dog name.
+func designLabel(d domain.Design) string {
+	name := []rune(domain.NormalizeText(d.Texts["dog_name"]))
+	if len(name) > designLabelMaxRunes {
+		name = name[:designLabelMaxRunes]
+	}
+	return strings.TrimSpace(string(name))
+}
+
+// cartPortErr maps an EnsureStorefrontCart failure. A missing cart is not a missing design, so it is
+// unavailable (the page offers another try) rather than not_found (the page drops the design).
+func cartPortErr(err error) error {
+	if pluginsdk.IsNotFound(err) {
+		return cartUnavailable(err)
+	}
+	return cartPlaceErr(err)
+}
+
+// addItemErr maps an AddItem failure. AddItem's not-found also covers a variant deleted since the
+// catalog read and a cart line whose product row is gone; a re-read tells those (unprocessable,
+// a retry does not help; logged, since an operator may have data to fix) from a cart that is gone
+// or cannot be read (unavailable; the HTTP layer logs the cause).
+func addItemErr(ctx context.Context, port pluginsdk.CartPort, cart *extapi.CartView, variantID string, err error) error {
+	if !pluginsdk.IsNotFound(err) {
+		return cartPlaceErr(err)
+	}
+	view, gerr := port.Get(ctx, cart.ID, cart.CustomerID)
+	if gerr != nil {
+		return cartUnavailable(fmt.Errorf("%w (re-read cart: %v)", err, gerr))
+	}
+	if view == nil {
+		return cartUnavailable(err)
+	}
+	log.Printf("metaldogs.cart.add_refused cart_id=%s variant_id=%s: %v", cart.ID, variantID, err)
+	return &application.DesignError{Code: application.DesignErrUnprocessable, Message: "product is not available", Cause: err}
 }
 
 // findTeeVariant looks the variant up; it is non-nil when the class is ProductSlugMatch.

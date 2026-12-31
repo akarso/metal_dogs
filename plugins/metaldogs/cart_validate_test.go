@@ -284,6 +284,9 @@ type qtyCart struct {
 	ensureView   *extapi.CartView
 	lastOpts     pluginsdk.CartAddItemOpts
 	addErr       error
+	ensureErr    error
+	discardErr   error
+	getErr       error
 }
 
 func (q *qtyCart) AddItem(ctx context.Context, _, _, _ string, _ int, opts pluginsdk.CartAddItemOpts) error {
@@ -295,6 +298,9 @@ func (q *qtyCart) AddItem(ctx context.Context, _, _, _ string, _ int, opts plugi
 
 func (q *qtyCart) Get(context.Context, string, string) (*extapi.CartView, error) {
 	q.getCalls++
+	if q.getErr != nil {
+		return nil, q.getErr
+	}
 	if q.missing {
 		return nil, apperror.NotFound("cart not found")
 	}
@@ -308,6 +314,9 @@ func (q *qtyCart) EnsureActive(context.Context, string, string) (*extapi.CartVie
 func (q *qtyCart) EnsureStorefrontCart(ctx context.Context, _ http.ResponseWriter, _ *http.Request, _ string) (*extapi.CartView, error) {
 	q.ensureCalls++
 	q.ensureCtx = ctx
+	if q.ensureErr != nil {
+		return nil, q.ensureErr
+	}
 	if q.ensureView != nil {
 		return q.ensureView, nil
 	}
@@ -322,7 +331,7 @@ func (q *qtyCart) DeleteLineExtension(context.Context, string, string, string, s
 func (q *qtyCart) DiscardEmptyGuestCart(_ context.Context, _ http.ResponseWriter, _ *http.Request, cartID string) error {
 	q.discardCalls++
 	q.discardID = cartID
-	return nil
+	return q.discardErr
 }
 func (q *qtyCart) UpsertLineExtension(context.Context, string, string, string, []pluginsdk.CartExtensionValue, string) error {
 	q.upsertCalls++

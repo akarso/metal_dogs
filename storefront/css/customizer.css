@@ -421,3 +421,62 @@ h2 {
     scroll-behavior: auto !important;
   }
 }
+
+/* S5: size picker under an approved design. The radios stay in the page for keyboard and screen
+   readers; the label is the visible pill. */
+.sizes {
+  display: grid;
+  gap: 0.75rem;
+  margin: 1rem 0;
+}
+
+.size-picker {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+.size-picker legend {
+  margin-bottom: 0.5rem;
+  font-weight: 600;
+}
+
+.size-picker input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+
+.size {
+  min-width: 3rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--muted);
+  border-radius: var(--radius);
+  text-align: center;
+  cursor: pointer;
+}
+
+.size-picker input:checked + .size {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--bg);
+}
+
+.size-picker input:focus-visible + .size {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.size-picker input:disabled + .size {
+  color: var(--muted);
+  border-style: dashed;
+  cursor: not-allowed;
+}
+
+.sizes-status:empty {
+  display: none;
+}

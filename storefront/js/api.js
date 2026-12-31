@@ -308,3 +308,60 @@ export async function approveDesign({ designId, ownerToken }, fetchFn = globalTh
   const data = await authed(fetchFn, "POST", `${designPath(designId)}/approve`, ownerToken);
   return toDesignState(data?.design);
 }
+
+// The tee's variants (S5). A variant's tee colour is read from its SKU, the same rule the cart
+// uses (ADR-0010): the tee_colour attribute is display only. A SKU outside the scheme (an E1
+// size-only SKU, one renamed in the admin) is never offered.
+const TEE_SKU = /^MDOGS-TEE-(BLK|WHT)-([A-Z0-9]+)$/;
+const TEE_CODE = { black: "BLK", white: "WHT" };
+const SIZE_ORDER = ["S", "M", "L", "XL", "XXL"];
+const sizeRank = (size) => {
+  const i = SIZE_ORDER.indexOf(size);
+  return i === -1 ? SIZE_ORDER.length : i;
+};
+
+// listTeeSizes lists the sizes of the tee in the design's colour ("" = black, before C8), in size
+// order. inStock: the offer says it can be sold now or on backorder. 404: the tee is not on sale.
+export async function listTeeSizes({ teeColour }, fetchFn = globalThis.fetch) {
+  const code = TEE_CODE[teeColour || "black"];
+  const timeout = timeoutSignal(REQUEST_TIMEOUT_MS);
+  let res;
+  let body;
+  try {
+    res = await fetchFn("/api/v1/products/mdogs-tee/variants?limit=100", {
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+      signal: timeout.signal,
+    });
+    body = await res.json().catch((err) => {
+      if (isAbort(err)) throw err;
+      return undefined;
+    });
+  } catch (err) {
+    throw new ApiError("network", String(err?.message ?? err), err);
+  } finally {
+    timeout.clear();
+  }
+  if (!res.ok) throw new ApiError("server", `status ${res.status}`, undefined, { status: res.status });
+  const variants = body?.data?.variants;
+  if (!Array.isArray(variants)) throw missing(res.status);
+  const offers = body.data.offers ?? {};
+  return variants
+    .map((v) => ({ id: str(v?.ID), match: TEE_SKU.exec(str(v?.SKU)) }))
+    .filter(({ id, match }) => id !== "" && match !== null && match[1] === code)
+    .map(({ id, match }) => ({ variantId: id, size: match[2], inStock: offers[id]?.in_stock === true || offers[id]?.backorder === true }))
+    .sort((a, b) => sizeRank(a.size) - sizeRank(b.size) || a.size.localeCompare(b.size));
+}
+
+// cartPath keeps a same-origin path; anything else goes to the cart page.
+function cartPath(v) {
+  const s = str(v);
+  return s.startsWith("/") && s[1] !== "/" && s[1] !== "\\" ? s : "/cart";
+}
+
+// addToCart puts the approved design on the session cart as one line of variantId (E2). The
+// answer sets the cart cookie; cartUrl is where to go next.
+export async function addToCart({ designId, ownerToken, variantId }, fetchFn = globalThis.fetch) {
+  const data = await authed(fetchFn, "POST", `${designPath(designId)}/add-to-cart`, ownerToken, { body: { variant_id: variantId } });
+  return { cartUrl: cartPath(data?.cart_url) };
+}

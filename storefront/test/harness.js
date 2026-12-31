@@ -66,8 +66,8 @@ export function fakeTimers() {
   };
 }
 
-const recorded = ["uploadPhoto", "createDesign", "startGeneration", "getJob", "getDesign", "patchDesignPhoto", "approveDesign"];
-const callName = { uploadPhoto: "upload", createDesign: "create", startGeneration: "generate", getJob: "job", getDesign: "design", patchDesignPhoto: "patch", approveDesign: "approve" };
+const recorded = ["uploadPhoto", "createDesign", "startGeneration", "getJob", "getDesign", "patchDesignPhoto", "approveDesign", "listTeeSizes", "addToCart"];
+const callName = { uploadPhoto: "upload", createDesign: "create", startGeneration: "generate", getJob: "job", getDesign: "design", patchDesignPhoto: "patch", approveDesign: "approve", listTeeSizes: "sizes", addToCart: "add" };
 
 let instance = 0;
 
@@ -94,9 +94,11 @@ export async function mount({ storage = memoryStorage(), prepare, tmpl = templat
   let keys = 0;
   const busy = [];
   const root = document.createElement("div");
+  const went = [];
   const handle = mountForm(root, tmpl, {
     storage,
     api,
+    navigate: (url) => went.push(url),
     onBusy: (on) => busy.push(on),
     timers,
     now: timers.now,
@@ -129,7 +131,7 @@ export async function mount({ storage = memoryStorage(), prepare, tmpl = templat
     $(id).click();
     await flush();
   };
-  return { root, handle, calls, busy, storage, timers, $, status, typeName, pickPhoto, submit, settle, click };
+  return { root, handle, calls, busy, storage, timers, went, $, status, typeName, pickPhoto, submit, settle, click };
 }
 
 export async function filled(opts) {

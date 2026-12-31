@@ -486,11 +486,12 @@ The customizer is a vanilla HTML/CSS/JS application served under the shop origin
 - **Goal:** Side-by-side or tabbed views clearly labelled *Artwork* and *On the tee* (the tee in the design's colour, G6); regenerate (remaining count); approve with explicit confirmation copy that the artwork is final; approved view locked.
 - **Tests:** E2E approve; unit tests for view state.
 
-#### S5 · Size selection and add to cart — size M
+#### S5 · Size selection and add to cart — size M — **DONE** (CR-55, 2026-12-30)
 
 - **Goal:** Size picker from Shopanda variants in the design's tee colour (E1, E7); add to cart through E2; redirect to Shopanda cart page; design thumbnail visible in cart line via UI slot `cart.items` if feasible (**verify**), otherwise text label.
 - **Tests:** E2E through to the Shopanda cart page with design attached (fake provider, test DB).
 - **Safe delivery:** Hidden route until E2 and E3 are also enabled.
+- **As shipped:** text label, not a thumbnail. The cart line carries public field `metaldogs.design_label` ("Projekt: <dog name>", snapshot, so the order line has it too). The approved view lists sizes in the design's tee colour by the SKU rule, adds the picked one and opens `/cart`; no price on the page. The page smoke runs through to the cart page. [CR-55](cr-rounds/CR-55-s5-size-add-to-cart.md).
 
 #### S6 · Mobile and accessibility hardening — size M
 
@@ -650,7 +651,7 @@ Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
 - **Tests:** Feature tests with injected clock.
 - **Before launch (hard gate, from S4 / CR-53):** approve must name the artwork the customer saw. The design answer carries the latest artwork's id, approve sends it back, and the server answers `409` on a mismatch. Today two tabs on one design can regenerate in one and approve the newer artwork in the other.
 - **Before launch (hard gate, from S4 / CR-53):** check `customizer_image_hosts` against the store. The customizer health check signs a probe key and compares its host with the list; a mismatch is reported, not silent. Until that exists, run the page smoke once against an https S3 endpoint before turning `customizer_public` on.
-- **Before launch (hard gate, from S2 / CR-50):** the default limiter is per IP and counts the customizer's own files (`/customize` is not under `/static/`, so `IsStaticAssetRequest` does not skip them): one page load is about 12 requests against the local burst of 20. Mobile carriers put many phones behind one address (CGNAT). Exempt the customizer's static files and set limits for upload and design creation that a shared address survives, then check them with a phone on mobile data.
+- **Before launch (hard gate, from S2 / CR-50):** the default limiter is per IP and counts the customizer's own files (`/customize` is not under `/static/`, so `IsStaticAssetRequest` does not skip them): one page load is about 12 requests against the local burst of 20 (about 22 since S5: the size list and the cart round trip; the product config example gives the page's module files their own bucket as a stopgap, CR-55). Mobile carriers put many phones behind one address (CGNAT). Exempt the customizer's static files and set limits for upload and design creation that a shared address survives, then check them with a phone on mobile data.
 
 #### O5 · Monitoring and game day — size M
 
@@ -665,7 +666,7 @@ Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
 ### Track X — Expansion (after M4)
 
 - **X1 · Template authoring at scale** — bulk import/validation CLI, preview rendering with the fake provider, publish/retire workflow, version migration for in-flight designs (pinned versions mean no migration is needed; document the policy). Target 100+ templates with no per-template code.
-- **X2 · Hoodies** — second product with its own mockup and print area; template output configuration per product; POD spec per product.
+- **X2 · Hoodies** — second product with its own mockup and print area; template output configuration per product; POD spec per product. Any new `cart.validate` check must also be made in add-to-cart (`Place`) before the add: a check that blocks only in the hook reaches the shopper as `503` with "try again" (CR-55), because the SDK cannot yet recognise the cart's blocked-validation error.
 - **X3 · Etsy channel** — decide between manual order transfer and pipeline reuse (project question 9); ADR.
 - **X4 · Customer accounts and design history** — only if conversion data shows need.
 - **X5 · SSE for job status** — only if polling cost or UX measurably justifies it.
