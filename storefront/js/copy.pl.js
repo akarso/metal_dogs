@@ -93,6 +93,7 @@ export const copy = Object.freeze({
   addToCart: "Dodaj do koszyka",
   addingToCart: "Dodajemy do koszyka…",
   cartConflict: "Ten rozmiar jest już w koszyku z innym projektem. Usuń go z koszyka albo wybierz inny rozmiar.",
+  cartRefused: "Tego rozmiaru nie można teraz dodać do koszyka. Wybierz inny rozmiar.",
   cartFailed: "Nie udało się dodać do koszyka. Spróbuj ponownie.",
   genAttemptsLeft: "Pozostałe próby: {n}",
   genFailedHeading: "Nie udało się utworzyć grafiki",

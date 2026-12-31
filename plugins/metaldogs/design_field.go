@@ -14,8 +14,8 @@ const designIDFieldCode = ports.DesignIDFieldCode
 // Same 8-4-4-4-12 hex shape as httpapi.looksLikeUUID.
 const designIDPattern = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
 
-// designLabelMaxRunes bounds the label. Templates refuse a longer dog name (domain.MaxDogNameLength);
-// designLabel still cuts one saved under an older template, so the line adds.
+// designLabelMaxRunes bounds the label. Templates refuse a longer dog name (domain.MaxDogNameLength),
+// so no shipped template reaches it; designLabel's cut is only a safeguard against an add failing on it.
 const designLabelMaxRunes = domain.MaxDogNameLength
 
 var designLabelPattern = fmt.Sprintf(`^.{1,%d}$`, designLabelMaxRunes)

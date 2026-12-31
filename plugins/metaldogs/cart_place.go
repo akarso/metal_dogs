@@ -3,6 +3,7 @@ package metaldogs
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"strings"
@@ -76,7 +77,7 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		UpdatedBy:  cartLineActor(cart.CustomerID),
 	}); err != nil {
 		// Classify before a discard, which would make the cart look gone.
-		placeErr := addItemErr(ctx, port, cart, err)
+		placeErr := addItemErr(ctx, port, cart, variantID, err)
 		if len(cart.Items) == 0 && strings.TrimSpace(cart.CustomerID) == "" {
 			discardCtx, cancel := context.WithTimeout(context.Background(), cartValidateTimeout)
 			defer cancel()
@@ -91,7 +92,7 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 }
 
 // designLabel is the cart-line label: the design's dog name, "" when there is none.
-// A template may allow a longer name than the field takes; the label is then cut, so the line still adds.
+// A name over the field's limit is cut, a safeguard only: templates refuse a longer dog name.
 func designLabel(d domain.Design) string {
 	name := []rune(domain.NormalizeText(d.Texts["dog_name"]))
 	if len(name) > designLabelMaxRunes {
@@ -111,14 +112,20 @@ func cartPortErr(err error) error {
 
 // addItemErr maps an AddItem failure. AddItem's not-found also covers a variant deleted since the
 // catalog read and a cart line whose product row is gone; a re-read tells those (unprocessable,
-// a retry does not help) from a cart that is gone (unavailable).
-func addItemErr(ctx context.Context, port pluginsdk.CartPort, cart *extapi.CartView, err error) error {
+// a retry does not help; logged, since an operator may have data to fix) from a cart that is gone
+// or cannot be read (unavailable; the HTTP layer logs the cause).
+func addItemErr(ctx context.Context, port pluginsdk.CartPort, cart *extapi.CartView, variantID string, err error) error {
 	if !pluginsdk.IsNotFound(err) {
 		return cartPlaceErr(err)
 	}
-	if view, gerr := port.Get(ctx, cart.ID, cart.CustomerID); gerr != nil || view == nil {
+	view, gerr := port.Get(ctx, cart.ID, cart.CustomerID)
+	if gerr != nil {
+		return cartUnavailable(fmt.Errorf("%w (re-read cart: %v)", err, gerr))
+	}
+	if view == nil {
 		return cartUnavailable(err)
 	}
+	log.Printf("metaldogs.cart.add_refused cart_id=%s variant_id=%s: %v", cart.ID, variantID, err)
 	return &application.DesignError{Code: application.DesignErrUnprocessable, Message: "product is not available", Cause: err}
 }
 

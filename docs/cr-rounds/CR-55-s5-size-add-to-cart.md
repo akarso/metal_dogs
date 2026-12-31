@@ -42,10 +42,19 @@ Deferred (minor):
 
 No blockers. Acted on (tests failed first unless noted):
 
-- **The not-found mapping caught more than a missing cart.** AddItem also answers not-found for a variant deleted since the catalog read and for a cart line whose product row is gone; a retry fixes neither. On an AddItem not-found the plugin now re-reads the cart: gone is `503` `unavailable`, still there is `422` `unprocessable` ("product is not available"). The re-read runs before an empty guest cart is discarded, so the discard cannot make the cart look gone; a failed discard is logged and no longer changes the answer. A not-found from Ensure stays `503`. Tests cover Ensure, AddItem with the cart gone and present, and both empty-guest paths.
+- **The not-found mapping caught more than a missing cart.** AddItem also answers not-found for a variant deleted since the catalog read and for a cart line whose product row is gone; a retry fixes neither. On an AddItem not-found the plugin now re-reads the cart: gone is `503` `unavailable`, still there is `422` `unprocessable`. (The page still showed the retry message for that `422` and nothing logged it; fixed in round 3.) The re-read runs before an empty guest cart is discarded, so the discard cannot make the cart look gone; a failed discard is logged and no longer changes the answer. A not-found from Ensure stays `503`. Tests cover Ensure, AddItem with the cart gone and present, and both empty-guest paths.
 - **The cause of a `503` was not logged.** `metaldogs.design.error` now logs every `unavailable` answer that carries a cause, not only those with a job id.
 - **One limit, one place.** Templates now refuse a dog-name `max_length` above 40 (`domain.MaxDogNameLength`), so a mismatch fails at template load. The label pattern is built from the same constant. The cut stays, for a name saved under an older template.
 - **Tighter label tests:** the exact 40-character cut, and a cut landing on a space (trimmed to 39). These passed at once: they tighten what the first test let through, they do not show a new bug.
 - **Rate-limit example:** the comment is split into short lines, leads with "no second `rate_limit` key", says the copied rules are kept in step by hand, and the `/customize/` entry sets `on_error: local` like the others. No test (commented YAML). Checked: a config with a second `rate_limit` key fails at load ("mapping key \"rate_limit\" already defined").
 - **Smoke rerun:** the page smoke passes on an app built with this round's changes (2026-12-31), through to the cart line "Projekt: Burek".
+
+## Review round 3 (pasted review, 2026-12-31)
+
+No blockers. Acted on (tests failed first):
+
+- **The shopper was still told to retry.** Round 2 changed the status code, not the page: a `422` on add showed "Spróbuj ponownie" like a `503`, and "product is not available" never left the server. The page now says "Tego rozmiaru nie można teraz dodać do koszyka. Wybierz inny rozmiar." and reads the sizes again, so a size that is gone disappears; the message stays after the reload. Every `422` on this route is one a retry does not fix.
+- **The `422` left no trace.** The plugin logs `metaldogs.cart.add_refused` with the cart id, the variant id and the cause when it answers `422` after the re-read.
+- **A failed re-read was hidden.** A re-read that fails for another reason is still `503`, and the cause now carries both the not-found and the re-read error, so the `metaldogs.design.error` line shows the real fault. Test added.
+- **The label cut was described as a live case.** The code comments and `api.md` now call it a safeguard: templates refuse a dog name over 40.
 

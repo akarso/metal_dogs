@@ -286,6 +286,7 @@ type qtyCart struct {
 	addErr       error
 	ensureErr    error
 	discardErr   error
+	getErr       error
 }
 
 func (q *qtyCart) AddItem(ctx context.Context, _, _, _ string, _ int, opts pluginsdk.CartAddItemOpts) error {
@@ -297,6 +298,9 @@ func (q *qtyCart) AddItem(ctx context.Context, _, _, _ string, _ int, opts plugi
 
 func (q *qtyCart) Get(context.Context, string, string) (*extapi.CartView, error) {
 	q.getCalls++
+	if q.getErr != nil {
+		return nil, q.getErr
+	}
 	if q.missing {
 		return nil, apperror.NotFound("cart not found")
 	}

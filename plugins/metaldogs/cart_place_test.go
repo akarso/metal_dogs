@@ -1,9 +1,11 @@
 package metaldogs
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -507,6 +509,40 @@ func TestPlace_CartPortNotFound(t *testing.T) {
 		}
 		if tc.cart.discardCalls != tc.discards {
 			t.Fatalf("%s: discards=%d, want %d", tc.name, tc.cart.discardCalls, tc.discards)
+		}
+	}
+}
+
+// The answer is decided by the re-read; its own failure and the refusal must reach the log.
+func TestPlace_AddNotFoundClassificationIsLogged(t *testing.T) {
+	var buf bytes.Buffer
+	prev, prevFlags := log.Writer(), log.Flags()
+	log.SetOutput(&buf)
+	log.SetFlags(0)
+	t.Cleanup(func() { log.SetOutput(prev); log.SetFlags(prevFlags) })
+	customer := &extapi.CartView{ID: "cart-1", CustomerID: "c"}
+
+	// Re-read fails for another reason: unavailable, and the cause carries both errors.
+	cart := &qtyCart{addErr: apperror.NotFound("variant not found"), getErr: errors.New("db down"), ensureView: customer}
+	p := New()
+	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+	var de *application.DesignError
+	if !errors.As(err, &de) || de.Code != application.DesignErrUnavailable || !strings.Contains(err.Error(), "db down") || !strings.Contains(err.Error(), "variant not found") {
+		t.Fatalf("err=%v", err)
+	}
+
+	// Cart still there: unprocessable, logged with the cart and the variant.
+	cart = &qtyCart{addErr: apperror.NotFound("product for variant \"v\" not found"), persisted: customer, ensureView: customer}
+	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+	_, err = p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+	if !errors.As(err, &de) || de.Code != application.DesignErrUnprocessable {
+		t.Fatalf("err=%v", err)
+	}
+	got := buf.String()
+	for _, want := range []string{"metaldogs.cart.add_refused", "cart_id=cart-1", "variant_id=v", "product for variant"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("log %q lacks %q", got, want)
 		}
 	}
 }

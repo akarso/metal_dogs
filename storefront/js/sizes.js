@@ -31,9 +31,10 @@ export function mountSizes(slot, { api, auth, teeColour, navigate, onGone, onSta
     if (status.textContent !== text) status.textContent = text;
   };
 
-  async function load() {
+  // note stays shown once the list is back (after a refused add).
+  async function load(note = "") {
     box.replaceChildren(status);
-    say(copy.sizesLoading);
+    say(note || copy.sizesLoading);
     let list;
     try {
       list = await api.listTeeSizes({ teeColour });
@@ -46,7 +47,7 @@ export function mountSizes(slot, { api, auth, teeColour, navigate, onGone, onSta
       const retry = el("button", "button button-secondary", copy.sizesRetry);
       retry.type = "button";
       retry.id = "sizes-retry";
-      retry.addEventListener("click", () => load());
+      retry.addEventListener("click", () => load(note));
       box.replaceChildren(status, retry);
       say(copy.sizesFailed);
       return;
@@ -56,10 +57,10 @@ export function mountSizes(slot, { api, auth, teeColour, navigate, onGone, onSta
       say(copy.sizesNone);
       return;
     }
-    render(list);
+    render(list, note);
   }
 
-  function render(list) {
+  function render(list, note) {
     const picker = el("fieldset", "size-picker");
     picker.id = "size-picker";
     picker.append(el("legend", "", copy.sizesLegend));
@@ -86,7 +87,7 @@ export function mountSizes(slot, { api, auth, teeColour, navigate, onGone, onSta
     }
     add.addEventListener("click", () => submit(chosen, picker, add));
     box.replaceChildren(picker, status, add);
-    say("");
+    say(note);
   }
 
   async function submit(variantId, picker, add) {
@@ -107,6 +108,12 @@ export function mountSizes(slot, { api, auth, teeColour, navigate, onGone, onSta
       }
       if (err instanceof ApiError && err.status === 409 && err.code === "invalid_transition") {
         onStale();
+        return;
+      }
+      // 422: the size or the product cannot be sold now; a retry does not help. Read the sizes
+      // again, so a size that is gone disappears.
+      if (err instanceof ApiError && err.status === 422) {
+        load(copy.cartRefused);
         return;
       }
       picker.disabled = false;
