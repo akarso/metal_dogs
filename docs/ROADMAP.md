@@ -666,7 +666,7 @@ Not on the milestone graph. Not part of M3 or M4. E6b does not cover this track.
 ### Track X — Expansion (after M4)
 
 - **X1 · Template authoring at scale** — bulk import/validation CLI, preview rendering with the fake provider, publish/retire workflow, version migration for in-flight designs (pinned versions mean no migration is needed; document the policy). Target 100+ templates with no per-template code.
-- **X2 · Hoodies** — second product with its own mockup and print area; template output configuration per product; POD spec per product.
+- **X2 · Hoodies** — second product with its own mockup and print area; template output configuration per product; POD spec per product. Any new `cart.validate` check must also be made in add-to-cart (`Place`) before the add: a check that blocks only in the hook reaches the shopper as `503` with "try again" (CR-55), because the SDK cannot yet recognise the cart's blocked-validation error.
 - **X3 · Etsy channel** — decide between manual order transfer and pipeline reuse (project question 9); ADR.
 - **X4 · Customer accounts and design history** — only if conversion data shows need.
 - **X5 · SSE for job status** — only if polling cost or UX measurably justifies it.

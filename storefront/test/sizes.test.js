@@ -110,7 +110,7 @@ test("a size already in the cart with another design: says so, and the picker co
 });
 
 test("any other refusal or no answer: a retryable failure", async () => {
-  for (const err of [server(503, "unavailable"), server(409, "design_mismatch"), new ApiError("network", "x")]) {
+  for (const err of [server(503, "unavailable"), new ApiError("network", "x")]) {
     const f = setup();
     await f.settle(f.calls.sizes[0], sizes);
     f.pick("size-v-s");
@@ -121,12 +121,12 @@ test("any other refusal or no answer: a retryable failure", async () => {
   }
 });
 
-test("a 422 on add: says the size cannot be added, without retry advice, and reloads the sizes", async () => {
+for (const err of [server(422, "unprocessable"), server(409, "design_mismatch")]) test(`a refused add (${err.status} ${err.code}): says the size cannot be added, without retry advice, and reloads the sizes`, async () => {
   const f = setup();
   await f.settle(f.calls.sizes[0], sizes);
   f.pick("size-v-s");
   f.$("add-to-cart").click();
-  await f.settle(f.calls.add[0], server(422, "unprocessable"));
+  await f.settle(f.calls.add[0], err);
   assert.equal(f.calls.sizes.length, 2, "the size list is read again");
   assert.equal(statusText(f), copy.cartRefused);
   await f.settle(f.calls.sizes[1], sizes.filter((s) => s.variantId !== "v-s"));
@@ -135,6 +135,31 @@ test("a 422 on add: says the size cannot be added, without retry advice, and rel
   assert.equal(statusText(f), copy.cartRefused, "the message stays after the reload");
   assert.equal(f.$("add-to-cart").disabled, true, "nothing picked after the reload");
   assert.equal(f.calls.add.length, 1);
+});
+
+test("a refused add whose size reload fails: the retry brings the refusal back with the sizes", async () => {
+  const f = setup();
+  await f.settle(f.calls.sizes[0], sizes);
+  f.pick("size-v-s");
+  f.$("add-to-cart").click();
+  await f.settle(f.calls.add[0], server(422, "unprocessable"));
+  await f.settle(f.calls.sizes[1], server(503, "unavailable"));
+  assert.equal(statusText(f), copy.sizesFailed);
+  f.$("sizes-retry").click();
+  await f.settle(f.calls.sizes[2], sizes);
+  assert.ok(f.$("size-v-m"));
+  assert.equal(statusText(f), copy.cartRefused);
+});
+
+test("a refused add whose size reload has nothing in stock: says no size is available", async () => {
+  const f = setup();
+  await f.settle(f.calls.sizes[0], sizes);
+  f.pick("size-v-s");
+  f.$("add-to-cart").click();
+  await f.settle(f.calls.add[0], server(422, "unprocessable"));
+  await f.settle(f.calls.sizes[1], sizes.map((s) => ({ ...s, inStock: false })));
+  assert.equal(statusText(f), copy.sizesNone);
+  assert.equal(f.$("size-picker"), null);
 });
 
 test("an expired design hands over; a design no longer approved re-reads the design", async () => {

@@ -110,9 +110,10 @@ export function mountSizes(slot, { api, auth, teeColour, navigate, onGone, onSta
         onStale();
         return;
       }
-      // 422: the size or the product cannot be sold now; a retry does not help. Read the sizes
-      // again, so a size that is gone disappears.
-      if (err instanceof ApiError && err.status === 422) {
+      // 422 (the size or the product cannot be sold now) or 409 design_mismatch (the size is not in
+      // the design's colour): a retry does not help. Read the sizes again, so a size that is gone
+      // disappears.
+      if (err instanceof ApiError && (err.status === 422 || (err.status === 409 && err.code === "design_mismatch"))) {
         load(copy.cartRefused);
         return;
       }

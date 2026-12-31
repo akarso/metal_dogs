@@ -50,7 +50,8 @@ test("counted copy takes its number", () => {
   assert.ok(copy.approveYesIn.includes("{s}"));
 });
 
-test("a refused add does not tell the shopper to try again", () => {
-  assert.ok(!/spróbuj ponownie/i.test(copy.cartRefused));
+test("a refused add gives no instruction that may not work (retry, another size)", () => {
+  assert.ok(copy.cartRefused);
+  assert.ok(!/spróbuj ponownie|wybierz inny/i.test(copy.cartRefused));
 });
 

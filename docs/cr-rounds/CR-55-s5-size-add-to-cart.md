@@ -37,6 +37,7 @@ Deferred (minor):
 - The label is "Projekt" on non-Polish orders and emails.
 - No DB test of the `/cart` HTML (only the JSON API and the opt-in smoke), and the smoke matches "Projekt:" and "Burek" anywhere on the page.
 - The label field's Init error is not wrapped like the design-id one.
+- **A blocked `cart.validate` during the add answers `503` ("try again")** and logs as `unavailable`. The cart returns its own blocked-validation error, which the SDK's `IsValidation` does not recognise, so `Place` cannot tell it from an outage. Today every plugin check in the hook is also made in `Place` first, so only a race (the design expires mid-request) or another plugin's validator reaches it. Fix upstream: a helper next to `IsValidation`. Until then, any new `cart.validate` check is mirrored in `Place` (noted under X2 in the roadmap). Found in review round 4.
 
 ## Review round 2 (pasted review, 2026-12-31)
 
@@ -57,4 +58,12 @@ No blockers. Acted on (tests failed first):
 - **The `422` left no trace.** The plugin logs `metaldogs.cart.add_refused` with the cart id, the variant id and the cause when it answers `422` after the re-read.
 - **A failed re-read was hidden.** A re-read that fails for another reason is still `503`, and the cause now carries both the not-found and the re-read error, so the `metaldogs.design.error` line shows the real fault. Test added.
 - **The label cut was described as a live case.** The code comments and `api.md` now call it a safeguard: templates refuse a dog name over 40.
+
+## Review round 4 (pasted review, 2026-12-31)
+
+No blockers. The blocked-validation `503` is recorded under Deferred, with the rule in the X2 notes. Acted on:
+
+- **The refusal copy no longer says "Wybierz inny rozmiar"**: a `422` also covers a tee taken off sale and a broken line elsewhere in the cart, where no size works. It now reads "Tego rozmiaru nie można teraz dodać do koszyka." Test failed first.
+- **`409 design_mismatch` is a refusal, not a retry**: same message and a size reload. Test failed first.
+- **The two reload branches after a refusal are tested**: the reload fails, then its retry brings back the refusal message with the sizes; the reload finds nothing in stock and says so. Both passed at once: the behaviour was there, only untested.
 
