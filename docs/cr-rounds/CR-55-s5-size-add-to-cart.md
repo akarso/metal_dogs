@@ -67,3 +67,11 @@ No blockers. The blocked-validation `503` is recorded under Deferred, with the r
 - **`409 design_mismatch` is a refusal, not a retry**: same message and a size reload. Test failed first.
 - **The two reload branches after a refusal are tested**: the reload fails, then its retry brings back the refusal message with the sizes; the reload finds nothing in stock and says so. Both passed at once: the behaviour was there, only untested.
 
+## Review round 5 (pasted review, 2026-12-31)
+
+No blockers or major concerns. Acted on:
+
+- **The mirroring rule is now at the code:** a comment on the `cart.validate` hook says any check added there (or in `validateDesignLine`) must also run in `Place` before the add, until the SDK can recognise a blocked validation. The roadmap note stays. Comment only, no test.
+
+Accepted as is: the refusal message gives no next step for the rare broken-cart-line case.
+

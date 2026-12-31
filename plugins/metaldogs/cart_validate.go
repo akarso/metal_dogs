@@ -30,6 +30,10 @@ func registerCartValidation(hooks pluginsdk.HookAPI, p *Plugin) error {
 	return hooks.Register(extapi.HookCartValidate, 100, p.onCartValidate)
 }
 
+// onCartValidate blocks custom-tee lines that may not be sold (rules in validateDesignLine).
+// Any check added here, or in validateDesignLine, must also run in Place before AddItem: a check
+// that blocks only here reaches the add-to-cart shopper as 503 "try again", because the SDK cannot
+// yet recognise the cart's blocked-validation error (CR-55, deferred).
 func (p *Plugin) onCartValidate(hctx *extapi.HookContext) error {
 	if hctx == nil {
 		return nil
