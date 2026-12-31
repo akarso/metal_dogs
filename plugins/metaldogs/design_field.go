@@ -1,8 +1,11 @@
 package metaldogs
 
 import (
+	"fmt"
+
 	"github.com/akarso/shopanda/pkg/extapi"
 	"github.com/akarso/shopanda/pkg/pluginsdk"
+	"github.com/akarso/shopanda/plugins/metaldogs/domain"
 	"github.com/akarso/shopanda/plugins/metaldogs/ports"
 )
 
@@ -11,11 +14,11 @@ const designIDFieldCode = ports.DesignIDFieldCode
 // Same 8-4-4-4-12 hex shape as httpapi.looksLikeUUID.
 const designIDPattern = `^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`
 
-// designLabelMaxRunes bounds the label. Templates cap the dog name themselves (16 at most today);
-// designLabel cuts a longer one to this length.
-const designLabelMaxRunes = 40
+// designLabelMaxRunes bounds the label. Templates refuse a longer dog name (domain.MaxDogNameLength);
+// designLabel still cuts one saved under an older template, so the line adds.
+const designLabelMaxRunes = domain.MaxDogNameLength
 
-const designLabelPattern = `^.{1,40}$`
+var designLabelPattern = fmt.Sprintf(`^.{1,%d}$`, designLabelMaxRunes)
 
 // registerDesignLabelField registers the public cart-line label (S5). Only the plugin writes it.
 func registerDesignLabelField(h pluginsdk.Host) error {

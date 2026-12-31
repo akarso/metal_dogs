@@ -19,7 +19,7 @@ Docs: plugin README (current surface, page), `api.md` add-to-cart, storefront RE
 
 ## Final review
 
-Fresh reviewer, 2026-12-30. No critical findings. Fixed (tests failed first):
+Fresh reviewer, 2026-12-30. No critical findings. Fixed (the two code fixes with a test that failed first; the rate-limit example is a commented block with no test, checked by reading the limiter and config code):
 
 - **A long dog name made the design unbuyable.** Templates cap the dog name themselves with no upper limit, and the label field takes at most 40 characters, so a template allowing more would turn every add into `422`. The label is now cut to 40 characters.
 - **A vanished cart read as a gone design.** A "not found" from the session cart (Ensure or AddItem) was answered `404`, and the page then drops the design from the tab. It is now `503` `unavailable`: the page offers another try and keeps the design.
@@ -37,3 +37,15 @@ Deferred (minor):
 - The label is "Projekt" on non-Polish orders and emails.
 - No DB test of the `/cart` HTML (only the JSON API and the opt-in smoke), and the smoke matches "Projekt:" and "Burek" anywhere on the page.
 - The label field's Init error is not wrapped like the design-id one.
+
+## Review round 2 (pasted review, 2026-12-31)
+
+No blockers. Acted on (tests failed first unless noted):
+
+- **The not-found mapping caught more than a missing cart.** AddItem also answers not-found for a variant deleted since the catalog read and for a cart line whose product row is gone; a retry fixes neither. On an AddItem not-found the plugin now re-reads the cart: gone is `503` `unavailable`, still there is `422` `unprocessable` ("product is not available"). The re-read runs before an empty guest cart is discarded, so the discard cannot make the cart look gone; a failed discard is logged and no longer changes the answer. A not-found from Ensure stays `503`. Tests cover Ensure, AddItem with the cart gone and present, and both empty-guest paths.
+- **The cause of a `503` was not logged.** `metaldogs.design.error` now logs every `unavailable` answer that carries a cause, not only those with a job id.
+- **One limit, one place.** Templates now refuse a dog-name `max_length` above 40 (`domain.MaxDogNameLength`), so a mismatch fails at template load. The label pattern is built from the same constant. The cut stays, for a name saved under an older template.
+- **Tighter label tests:** the exact 40-character cut, and a cut landing on a space (trimmed to 39). These passed at once: they tighten what the first test let through, they do not show a new bug.
+- **Rate-limit example:** the comment is split into short lines, leads with "no second `rate_limit` key", says the copied rules are kept in step by hand, and the `/customize/` entry sets `on_error: local` like the others. No test (commented YAML). Checked: a config with a second `rate_limit` key fails at load ("mapping key \"rate_limit\" already defined").
+- **Smoke rerun:** the page smoke passes on an app built with this round's changes (2026-12-31), through to the cart line "Projekt: Burek".
+

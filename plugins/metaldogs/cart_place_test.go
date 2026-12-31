@@ -452,34 +452,61 @@ func TestPlace_NoDogNameNoLabel(t *testing.T) {
 
 // A dog name past the label field's 40 characters must not make the design unbuyable.
 func TestPlace_LongDogNameLabelCutToFieldLimit(t *testing.T) {
-	cart := &qtyCart{}
-	p := New()
-	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
-	name := "Łaciatek " + "Żółwik Zbyszek Kazimierz Wielki Długi" // 45 runes
-	design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": name}}
-	if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
-		t.Fatal(err)
-	}
-	var label string
-	for _, ext := range cart.lastOpts.Extensions {
-		if ext.Code == ports.DesignLabelFieldCode {
-			label, _ = ext.Value.(string)
-		}
+	cases := []struct{ name, want string }{
+		// 46 runes; the cut keeps the first 40.
+		{"Łaciatek Żółwik Zbyszek Kazimierz Wielki Długi", "Łaciatek Żółwik Zbyszek Kazimierz Wielki"},
+		// rune 40 is a space: cut, then trimmed to 39.
+		{strings.Repeat("a", 39) + " bbbbb", strings.Repeat("a", 39)},
 	}
 	re := regexp.MustCompile(designLabelPattern)
-	if !re.MatchString(label) || label != strings.TrimSpace(label) || !strings.HasPrefix(name, label) {
-		t.Fatalf("label %q (%d runes) does not fit %s", label, utf8.RuneCountInString(label), designLabelPattern)
+	for _, tc := range cases {
+		cart := &qtyCart{}
+		p := New()
+		p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+		design := domain.Design{ID: "design-a", TeeColour: domain.TeeBlack, Texts: map[string]string{"dog_name": tc.name}}
+		if _, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", design); err != nil {
+			t.Fatal(err)
+		}
+		var label string
+		for _, ext := range cart.lastOpts.Extensions {
+			if ext.Code == ports.DesignLabelFieldCode {
+				label, _ = ext.Value.(string)
+			}
+		}
+		if label != tc.want || !re.MatchString(label) {
+			t.Fatalf("name %q: label %q (%d runes), want %q", tc.name, label, utf8.RuneCountInString(label), tc.want)
+		}
 	}
 }
 
-// A cart that vanished is not a gone design: the page must not drop the shopper's design.
-func TestPlace_CartNotFoundIsUnavailable(t *testing.T) {
-	cart := &qtyCart{addErr: apperror.NotFound("cart not found")}
-	p := New()
-	p.host = &surface{cart: cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
-	_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
-	var de *application.DesignError
-	if !errors.As(err, &de) || de.Code != application.DesignErrUnavailable {
-		t.Fatalf("err=%v", err)
+// A not-found from the cart port: only a cart that is really gone is unavailable (the page keeps the
+// design and offers another try); a missing variant or product row is unprocessable, which a retry
+// does not fix. Neither is not_found, which the page reads as a gone design.
+func TestPlace_CartPortNotFound(t *testing.T) {
+	notFound := apperror.NotFound("x not found")
+	cases := []struct {
+		name     string
+		cart     *qtyCart
+		want     string
+		discards int
+	}{
+		{"ensure not found", &qtyCart{ensureErr: notFound}, application.DesignErrUnavailable, 0},
+		{"add: cart gone", &qtyCart{addErr: notFound, missing: true, ensureView: &extapi.CartView{ID: "cart-1", CustomerID: "c"}}, application.DesignErrUnavailable, 0},
+		{"add: cart there, product row missing", &qtyCart{addErr: notFound, persisted: &extapi.CartView{ID: "cart-1"}, ensureView: &extapi.CartView{ID: "cart-1", CustomerID: "c"}}, application.DesignErrUnprocessable, 0},
+		// The empty guest cart is read before it is discarded, so the discard does not make it look gone.
+		{"add on empty guest cart: product row missing", &qtyCart{addErr: notFound, persisted: &extapi.CartView{ID: "cart-1"}}, application.DesignErrUnprocessable, 1},
+		{"add on empty guest cart: discard fails too", &qtyCart{addErr: notFound, persisted: &extapi.CartView{ID: "cart-1"}, discardErr: errors.New("db down")}, application.DesignErrUnprocessable, 1},
+	}
+	for _, tc := range cases {
+		p := New()
+		p.host = &surface{cart: tc.cart, catalog: &slugCatalog{slugs: map[string]string{"v": customTeeSlug}}}
+		_, err := p.Place(context.Background(), httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/", nil), "v", domain.Design{ID: "design-a", TeeColour: domain.TeeBlack})
+		var de *application.DesignError
+		if !errors.As(err, &de) || de.Code != tc.want {
+			t.Fatalf("%s: err=%v, want %s", tc.name, err, tc.want)
+		}
+		if tc.cart.discardCalls != tc.discards {
+			t.Fatalf("%s: discards=%d, want %d", tc.name, tc.cart.discardCalls, tc.discards)
+		}
 	}
 }

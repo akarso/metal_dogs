@@ -3,7 +3,7 @@ package metaldogs
 import (
 	"context"
 	"errors"
-	"fmt"
+	"log"
 	"net/http"
 	"strings"
 
@@ -75,14 +75,16 @@ func (p *Plugin) Place(ctx context.Context, w http.ResponseWriter, r *http.Reque
 		Extensions: extensions,
 		UpdatedBy:  cartLineActor(cart.CustomerID),
 	}); err != nil {
+		// Classify before a discard, which would make the cart look gone.
+		placeErr := addItemErr(ctx, port, cart, err)
 		if len(cart.Items) == 0 && strings.TrimSpace(cart.CustomerID) == "" {
 			discardCtx, cancel := context.WithTimeout(context.Background(), cartValidateTimeout)
 			defer cancel()
 			if derr := port.DiscardEmptyGuestCart(discardCtx, w, r, cart.ID); derr != nil {
-				return "", cartPortErr(fmt.Errorf("%w (also discard empty guest cart: %v)", err, derr))
+				log.Printf("metaldogs.cart.discard_failed cart_id=%s: %v (after add: %v)", cart.ID, derr, err)
 			}
 		}
-		return "", cartPortErr(err)
+		return "", placeErr
 	}
 	finishGuestCookie(w, r, cart)
 	return cartPagePath, nil
@@ -98,13 +100,26 @@ func designLabel(d domain.Design) string {
 	return strings.TrimSpace(string(name))
 }
 
-// cartPortErr maps a cart port failure. A missing cart is not a missing design, so it is unavailable
-// (the page offers another try) rather than not_found (the page drops the design).
+// cartPortErr maps an EnsureStorefrontCart failure. A missing cart is not a missing design, so it is
+// unavailable (the page offers another try) rather than not_found (the page drops the design).
 func cartPortErr(err error) error {
 	if pluginsdk.IsNotFound(err) {
 		return cartUnavailable(err)
 	}
 	return cartPlaceErr(err)
+}
+
+// addItemErr maps an AddItem failure. AddItem's not-found also covers a variant deleted since the
+// catalog read and a cart line whose product row is gone; a re-read tells those (unprocessable,
+// a retry does not help) from a cart that is gone (unavailable).
+func addItemErr(ctx context.Context, port pluginsdk.CartPort, cart *extapi.CartView, err error) error {
+	if !pluginsdk.IsNotFound(err) {
+		return cartPlaceErr(err)
+	}
+	if view, gerr := port.Get(ctx, cart.ID, cart.CustomerID); gerr != nil || view == nil {
+		return cartUnavailable(err)
+	}
+	return &application.DesignError{Code: application.DesignErrUnprocessable, Message: "product is not available", Cause: err}
 }
 
 // findTeeVariant looks the variant up; it is non-nil when the class is ProductSlugMatch.

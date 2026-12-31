@@ -366,7 +366,7 @@ func optionalString(s string) *string {
 func writeDesignError(w http.ResponseWriter, err error) {
 	var de *application.DesignError
 	if errors.As(err, &de) {
-		if de.Code == application.DesignErrUnavailable && de.JobID != "" {
+		if de.Code == application.DesignErrUnavailable && (de.JobID != "" || de.Cause != nil) {
 			log.Printf("metaldogs.design.error code=%s design_id=%s job_id=%s version_id=%s: %v",
 				de.Code, de.DesignID, de.JobID, de.VersionID, err)
 		}
